@@ -109,7 +109,7 @@ class TestPinningConditions:
             patch("maxim.runtime.lane_backends._write_persisted_model", side_effect=_fake_write),
             patch("maxim.utils.paths.data_home", return_value=home),
         ):
-            _maybe_pin_pre_upgrade_profile(caps, logger)
+            _maybe_pin_pre_upgrade_profile(caps, logger, has_peer_config=False)
 
         # Should have pinned to llama-2-13b-chat (the 14GB+ tier)
         assert written_profile.get("value") == "llama-2-13b-chat"
@@ -132,10 +132,12 @@ class TestPinningConditions:
             patch("maxim.runtime.lane_backends._write_persisted_model", side_effect=write_called),
             patch("maxim.utils.paths.data_home", return_value=home),
         ):
-            _maybe_pin_pre_upgrade_profile(caps, logger)
+            _maybe_pin_pre_upgrade_profile(caps, logger, has_peer_config=False)
 
         write_called.assert_not_called()
         assert "MAXIM_LLM_PROFILE" not in os.environ
+        # A fresh install is on the current table from its first run: marked now, before its own writes fill util/
+        assert (home / "util" / "tier_pinned_at_upgrade").exists()
 
     def test_skips_when_util_dir_empty(self, tmp_path):
         # Edge case: util/ exists but has no content (newly-created
@@ -151,9 +153,10 @@ class TestPinningConditions:
             patch("maxim.runtime.lane_backends._write_persisted_model", side_effect=write_called),
             patch("maxim.utils.paths.data_home", return_value=home),
         ):
-            _maybe_pin_pre_upgrade_profile(caps, None)
+            _maybe_pin_pre_upgrade_profile(caps, None, has_peer_config=False)
 
         write_called.assert_not_called()
+        assert (util / "tier_pinned_at_upgrade").exists()
 
     def test_skips_when_marker_exists(self, tmp_path):
         home = _prepare_existing_install(tmp_path)
@@ -167,7 +170,7 @@ class TestPinningConditions:
             patch("maxim.runtime.lane_backends._write_persisted_model", side_effect=write_called),
             patch("maxim.utils.paths.data_home", return_value=home),
         ):
-            _maybe_pin_pre_upgrade_profile(caps, None)
+            _maybe_pin_pre_upgrade_profile(caps, None, has_peer_config=False)
 
         # Pinning skipped because marker already present
         write_called.assert_not_called()
@@ -186,7 +189,7 @@ class TestPinningConditions:
             patch("maxim.runtime.lane_backends._write_persisted_model", side_effect=write_called),
             patch("maxim.utils.paths.data_home", return_value=home),
         ):
-            _maybe_pin_pre_upgrade_profile(caps, None)
+            _maybe_pin_pre_upgrade_profile(caps, None, has_peer_config=False)
 
         # Persisted model exists → nothing to pin, but marker is still
         # written so we skip future runs
@@ -204,7 +207,7 @@ class TestPinningConditions:
             patch("maxim.runtime.lane_backends._write_persisted_model", side_effect=write_called),
             patch("maxim.utils.paths.data_home", return_value=home),
         ):
-            _maybe_pin_pre_upgrade_profile(caps, None)
+            _maybe_pin_pre_upgrade_profile(caps, None, has_peer_config=False)
 
         # User explicitly set a profile → don't override
         write_called.assert_not_called()
@@ -224,7 +227,7 @@ class TestPinningConditions:
             patch("maxim.runtime.lane_backends._write_persisted_model", side_effect=write_called),
             patch("maxim.utils.paths.data_home", return_value=home),
         ):
-            _maybe_pin_pre_upgrade_profile(caps, None)
+            _maybe_pin_pre_upgrade_profile(caps, None, has_peer_config=False)
 
         write_called.assert_not_called()
         assert "MAXIM_LLM_PROFILE" not in os.environ
@@ -243,7 +246,7 @@ class TestPinningConditions:
             patch("maxim.runtime.lane_backends._write_persisted_model", side_effect=write_called),
             patch("maxim.utils.paths.data_home", return_value=home),
         ):
-            _maybe_pin_pre_upgrade_profile(caps, None)
+            _maybe_pin_pre_upgrade_profile(caps, None, has_peer_config=False)
 
         write_called.assert_not_called()
         assert (home / "util" / "tier_pinned_at_upgrade").exists()
@@ -264,7 +267,7 @@ class TestPinningConditions:
             patch("maxim.utils.paths.data_home", return_value=home),
         ):
             # Must not raise
-            _maybe_pin_pre_upgrade_profile(caps, logger)
+            _maybe_pin_pre_upgrade_profile(caps, logger, has_peer_config=False)
 
         logger.debug.assert_called()
 
@@ -294,7 +297,7 @@ class TestPinningIntegration:
             patch("maxim.runtime.lane_backends._write_persisted_model", side_effect=_fake_write),
             patch("maxim.utils.paths.data_home", return_value=home),
         ):
-            _maybe_pin_pre_upgrade_profile(caps, None)
+            _maybe_pin_pre_upgrade_profile(caps, None, has_peer_config=False)
 
         # Both paths must be consistent: the persisted file got the
         # same profile that the env var now names.

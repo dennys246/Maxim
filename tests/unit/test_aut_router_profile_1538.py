@@ -142,9 +142,11 @@ def test_a_build_handed_a_profile_runs_no_pre_upgrade_pin(monkeypatch: pytest.Mo
     monkeypatch.setattr(paths, "data_home", lambda: tmp_path)
     monkeypatch.setattr(LB, "_read_persisted_model", lambda: "persisted-model")  # stops at (2): marker written
     marker = tmp_path / "util" / "tier_pinned_at_upgrade"
-    LB._maybe_pin_pre_upgrade_profile(None, None, profile="orch-aut")
+    LB._maybe_pin_pre_upgrade_profile(None, None, has_peer_config=False, profile="orch-aut")
     assert not marker.exists()
-    LB._maybe_pin_pre_upgrade_profile(None, None)  # without one, it reaches the persisted check and marks
+    LB._maybe_pin_pre_upgrade_profile(
+        None, None, has_peer_config=False
+    )  # without one, it reaches the persisted check and marks
     assert marker.exists()
 
 

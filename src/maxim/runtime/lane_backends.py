@@ -825,7 +825,12 @@ def _project_peer_yml_fallback(logger_obj: Any | None) -> bool:
 
 
 def _maybe_pin_pre_upgrade_profile(
-    capabilities: Any | None, logger_obj: Any | None, *, derived_at: int | None = None, profile: str | None = None
+    capabilities: Any | None,
+    logger_obj: Any | None,
+    *,
+    has_peer_config: bool,
+    derived_at: int | None = None,
+    profile: str | None = None,
 ) -> None:
     """Pin the leader to its pre-upgrade profile on first post-upgrade run.
 
@@ -835,11 +840,14 @@ def _maybe_pin_pre_upgrade_profile(
 
     1. The user has NOT set MAXIM_LLM_PROFILE (no explicit current-session
        override), and the build was not handed a ``profile`` (#1538).
-    2. The persisted-model file is absent (nothing has pinned it yet), and no setup saved in config.json answers
-       the large lane (a placement or a leader URL, :func:`_a_saved_setup_answers`; #2075).
+    2. The persisted-model file is absent (nothing has pinned it yet), and no setup answers the large lane for
+       this build (a saved large placement, or a remote URL on any tier from env, config.json or peer.yml, the
+       build's own ``has_peer_config``: :func:`_setup_outranks_local`; #2075). That skip writes no marker: the
+       setup may be gone next run, when an upgraded machine is still owed its pin.
     3. The pin marker file is absent (this migration has not run before).
-    4. The data_home has at least one non-hidden child (indicates this
-       machine has run Maxim before — new installs are skipped).
+    4. ``util/`` has content when this runs (this machine ran Maxim before). Checked first: a fresh install writes
+       the marker, for its first run is already on the current table. Without that, the first build's own files
+       read as an earlier run, and a second build or run pinned a fresh install (#2075 delta round).
 
     Best-effort: swallows all exceptions because pinning failure must
     not block startup. If the pin doesn't happen, the worst case is the
@@ -856,16 +864,27 @@ def _maybe_pin_pre_upgrade_profile(
         if marker.exists():
             return
 
+        # (4) A fresh install has no util/ (utils/paths creates it lazily on first write), or an empty one. It is
+        # on the current tier table from its first run, so it never owes the migration: mark it now, before this
+        # build's own writes make util/ look like an earlier run's.
+        try:
+            has_content = util_dir.exists() and any(util_dir.iterdir())
+        except OSError:
+            has_content = False
+        if not has_content:
+            _write_pin_marker(marker)
+            return
+
         # (1) Skip if the build was handed a profile, or the user set an explicit one via env
         if _build_profile(profile):
             return
 
-        # (1b) Skip, for good, when a saved setup answers the large lane: the pin exports MAXIM_LLM_PROFILE, which
-        # would go before a saved placement or leader for this run and keep a local model in the persisted file.
-        # Without it a second build in one process (util/ filled by the first) pinned a local model over a cloud
-        # placement just set up (#2075 delta round).
-        if _a_saved_setup_answers(_lane_env_has_remote):
-            _write_pin_marker(marker)
+        # (1b) Skip this build when a setup answers the large lane: the pin exports MAXIM_LLM_PROFILE, which would
+        # go before a saved placement or leader for this run and keep a local model in the persisted file (#2075).
+        # No marker: a transient URL or a setup removed later leaves an upgraded machine still owed its pin.
+        with _lane_env_lock:
+            cfg = _lane_env_cfg
+        if _setup_outranks_local(cfg, has_peer_config):
             return
 
         # (2) Skip if a persisted model already exists (existing pin)
@@ -873,19 +892,6 @@ def _maybe_pin_pre_upgrade_profile(
         if persisted:
             # Still record the marker so we don't re-check this path.
             _write_pin_marker(marker)
-            return
-
-        # (4) Skip fresh installs. Heuristic: util/ must exist with at
-        # least one file. A brand-new install has no util/ directory at
-        # all (utils/paths creates it lazily on first write), so the
-        # absence of util/ is our proxy for "never run before".
-        if not util_dir.exists():
-            return
-        try:
-            has_content = any(util_dir.iterdir())
-        except OSError:
-            has_content = False
-        if not has_content:
             return
 
         # Compute what the pre-P4a tier table would have picked.
@@ -2563,13 +2569,18 @@ def _build_profile(profile: str | None) -> str:
     return build_profile(profile)
 
 
+def _setup_outranks_local(cfg: Any | None, has_remote: bool) -> bool:
+    """The one test of whether a setup goes before any local profile Maxim picks for itself (#2075): a saved
+    large-lane placement in ``cfg``, or ``has_remote``, a remote URL on ANY tier (env, config.json or the peer.yml
+    fallback, as the projection resolves it). Read by :func:`_a_saved_setup_answers` (the restore),
+    :func:`_maybe_pin_pre_upgrade_profile` and :func:`persisted_model_in_use` (what doctor reports)."""
+    return bool(has_remote or (cfg is not None and cfg.lanes.large.placement))
+
+
 def _a_saved_setup_answers(has_peer_config: bool) -> bool:
-    """Whether a setup saved in config.json answers the large lane, so no local profile Maxim picks for itself may go
-    before it: a remote URL on any tier (``has_peer_config``, the projection's result) or a saved large-lane
-    placement in the config this projection read (#2075). Read by :func:`_restore_persisted_profile` and
-    :func:`_maybe_pin_pre_upgrade_profile`."""
+    """:func:`_setup_outranks_local` on the config this projection read, for :func:`_restore_persisted_profile`."""
     with _lane_env_lock:
-        return bool(has_peer_config or (_lane_env_cfg is not None and _lane_env_cfg.lanes.large.placement))
+        return _setup_outranks_local(_lane_env_cfg, has_peer_config)
 
 
 def _restore_persisted_profile(has_peer_config: bool, logger: Any | None) -> None:
@@ -2638,11 +2649,19 @@ def persisted_model_in_use(config: Any | None = None) -> str | None:
     except (ConfigurationError, OSError) as e:
         logger.info("config.json not read while naming the remembered model: %s", e)
         return persisted
-    if cfg.lanes.large.placement or any(
+    has_remote = any(
         resolve_setting(f"lanes.{tier}.remote_url", config=cfg)[0] for tier in ("large", "medium", "small")
-    ):  # the restore's own test: a remote URL on any tier (``_apply_lane_config_to_env_locked``)
-        return None
-    return persisted
+    )
+    if not has_remote:  # the projection's peer.yml fallback (``_project_peer_yml_fallback``)
+        from maxim.peer.config import read_peer_config
+
+        try:
+            peer_cfg = read_peer_config()
+        except (ConfigurationError, OSError) as e:
+            logger.info("peer.yml not read while naming the remembered model: %s", e)
+            return persisted
+        has_remote = peer_cfg is not None
+    return None if _setup_outranks_local(cfg, has_remote) else persisted
 
 
 def _require_valid_user_profiles() -> None:
@@ -2896,7 +2915,9 @@ def build_primary_router(
     #   3. Has NO explicit MAXIM_LLM_PROFILE in env (user didn't override)
     #   4. Has NOT already run the pin (marker file absent)
     # The marker file prevents repeat execution across future restarts.
-    _maybe_pin_pre_upgrade_profile(capabilities, logger, derived_at=_derived_at, profile=profile)
+    _maybe_pin_pre_upgrade_profile(
+        capabilities, logger, has_peer_config=_has_peer_config, derived_at=_derived_at, profile=profile
+    )
 
     # Note: the old "reconcile --language-model with peer remote config"
     # block used to live here. It rewrote `--llm <local>` into
