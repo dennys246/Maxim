@@ -236,3 +236,15 @@ def test_the_model_list_names_a_saved_cloud_lane_that_is_switched_off(capsys, mo
     _handle_list_models()
     (active,) = [line for line in capsys.readouterr().out.splitlines() if "Active:" in line]
     assert "mistral" not in active and "cloud" in active
+
+
+def test_a_remote_url_on_another_tier_stops_naming_the_remembered_model() -> None:
+    """The restore skips the remembered model when any tier has a remote URL; so does what doctor reports (#2075
+    delta review)."""
+    from maxim.runtime.lane_backends import persisted_model_in_use
+    from maxim.runtime.llm_server import write_persisted_model
+
+    write_persisted_model(LOCAL)
+    assert persisted_model_in_use() == LOCAL
+    set_field("lanes.medium.remote_url", LEADER)
+    assert persisted_model_in_use() is None
