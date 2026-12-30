@@ -180,7 +180,7 @@ class TestAutoSpawnStamp:
         monkeypatch.setattr("maxim.runtime.local_server_spawner.verify_llm_server_exposure", lambda *a, **k: None)
         cfg = LaneConfig(name="large", max_workers=1, model_profile="mistral-7b")
         with _m.patch("maxim.models.language.config.load_llm_config") as mock_cfg:
-            mock_cfg.return_value = types.SimpleNamespace(model_path=str(gguf))
+            mock_cfg.return_value = types.SimpleNamespace(model_path=str(gguf), prompt_style="chatml")
             with _m.patch("maxim.runtime.llm_server.check_existing_llm_server", return_value="reuse"):
                 out = lb._maybe_auto_spawn_server(_Caps(), {"large": cfg}, None)
         return out["large"]
