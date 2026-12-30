@@ -775,7 +775,8 @@ def _own_session(
     """The session this spawn wrote -- found by run id among the directories new since ``before``, never the
     newest one -- with its evidence and that of every session the home inherited (``depends_on``). A resume
     whose report says the prior state did not load (``provenance.resume.resume_loaded`` false: a prefix
-    ``--resume-sim`` that restored no memory, a store that failed to load, #1009) fails: the arm would
+    ``--resume-sim`` that restored no memory, #1009; a store that fails to load now stops the sub-sim with exit 2
+    before any report, #2066) fails: the arm would
     measure a run that never resumed. See ``simulation/report.py::save_action_log`` for the actions.jsonl
     Stage-0b header contract: the first line is ``{"_record_kind": "header", ...}`` and is skipped."""
     session_dir, report = _provenance.spawn_evidence(data_home, run_id, before, returncode=returncode)

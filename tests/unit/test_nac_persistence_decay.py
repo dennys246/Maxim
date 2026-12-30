@@ -23,6 +23,7 @@ import json
 import pytest
 
 from maxim.decisions.nac import _NAC_FORMAT_VERSION, NAc, NACConfig, Valence
+from maxim.exceptions import ResumeStoreUnloadable
 
 DAY_S = 86400.0
 WEEK_S = 604800.0
@@ -373,11 +374,11 @@ def test_the_resume_restore_loads_a_real_nac_today(tmp_path, monkeypatch):
 
 @pytest.mark.xfail(
     strict=True,
-    raises=AssertionError,
+    raises=ResumeStoreUnloadable,
     reason="flips at S3a, which removes apply_decay= from sim_aut_build._restore_aut_from_session (moved there "
     "verbatim by the build_aut slice; S3a is unowned and must land before any 1.5 cut); until "
-    "then a 1.5 version makes NAc.load raise TypeError there, _restore catches it at DEBUG as failed:TypeError, "
-    "and a --resume-sim silently starts with an empty NAc",
+    "then a 1.5 version makes NAc.load raise TypeError there, and the restore refuses the --resume-sim with "
+    "ResumeStoreUnloadable (#2066; before it, the run silently started with an empty NAc)",
 )
 @pytest.mark.single_agent_only
 def test_the_resume_restore_still_loads_the_nac_at_1_5(tmp_path, monkeypatch):
@@ -388,7 +389,12 @@ def test_the_resume_restore_still_loads_the_nac_at_1_5(tmp_path, monkeypatch):
     _resume_dir_with_a_saved_nac(tmp_path, "prior")
     monkeypatch.setattr(maxim, "__version__", "1.5.0")
     nac = NAc(NACConfig())
-    record = _restore_aut_from_session(
-        "prior", persistent_agent=None, aut_hippocampus=None, aut_nac=nac, aut_memory_hub=None
-    )
+    try:
+        record = _restore_aut_from_session(
+            "prior", persistent_agent=None, aut_hippocampus=None, aut_nac=nac, aut_memory_hub=None
+        )
+    except ResumeStoreUnloadable as refused:
+        # Red for the reason the gate names only: NAc.load's 1.5 TypeError, not some other load failure (#2066 review).
+        assert isinstance(refused.__cause__, TypeError) and "apply_decay" in str(refused.__cause__), refused.__cause__
+        raise
     assert record["stores"]["nac"] == "loaded", record["stores"]
