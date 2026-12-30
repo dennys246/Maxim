@@ -230,7 +230,7 @@ These tools are also available without `--interactive` but behave differently â€
 maxim --sim "continue testing" --resume-sim 20260403_142315
 ```
 
-This restores the AUT's memory and causal links from the previous run, and tells the orchestrator what was already found. A prefix works when it matches exactly one session (`--resume-sim 20260403`); a prefix of several sessions, or a session that does not exist, is an error before the run starts. Only a goal string and `--sim agent` resume; `--resume-sim` with a scenario YAML, `benchmark` or `interactive` is refused (exit 1).
+This restores the AUT's memory and causal links from the previous run, and tells the orchestrator what was already found. A prefix works when it matches exactly one session (`--resume-sim 20260403`); a prefix of several sessions, or a session that does not exist, is an error before the run starts. If a memory store the session saved fails to load, the run refuses to start (exit 2, `ResumeStoreUnloadable`, naming each store and its file) rather than continue with part of its memory, and so does a `/new` run whose carried memory fails to load (#2066). Only a goal string and `--sim agent` resume; `--resume-sim` with a scenario YAML, `benchmark` or `interactive` is refused (exit 1).
 
 ### Session Reports
 
