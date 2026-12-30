@@ -100,3 +100,13 @@ class TestDormantPin:
         with patch("maxim.utils.paths.data_home", side_effect=OSError("read-only file system")):
             _maybe_pin_pre_upgrade_profile()
         assert "MAXIM_LLM_PROFILE" not in os.environ
+
+    def test_a_util_dir_that_cannot_be_searched_does_not_stop_the_build(self, tmp_path):
+        """``Path.exists`` raises PermissionError on EACCES (3.12+); the marker is a record and never aborts a build."""
+        home = _prepare_existing_install(tmp_path)
+        with (
+            patch("maxim.utils.paths.data_home", return_value=home),
+            patch.object(Path, "exists", side_effect=PermissionError("search denied")),
+        ):
+            _maybe_pin_pre_upgrade_profile()
+        assert "MAXIM_LLM_PROFILE" not in os.environ

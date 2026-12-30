@@ -21,8 +21,8 @@
     already picked the default). A saved `llm.profile` still goes first.
   - The one-time pre-upgrade pin is retired (owner decision, 2026-12-30). It fixed the model of a machine that ran
     Maxim before the larger tier table (April 2026) and guessed that from files in `~/.maxim/util/`, which this
-    version writes too. So a new install with a GPU was given the old default (`llama-2-13b-chat`) for good, with
-    no notice, over the tier table and over a cloud placement or leader set up: at the second router build in one
+    version writes too. So a new install with a GPU was given the old default (`llama-2-13b-chat`) for good, without
+    a warning, over the tier table and over a cloud placement or leader set up: at the second router build in one
     process (the Console, `maxim serve`), at the second run, or at the first run after `maxim doctor`. The pin now
     only records itself as done; a machine upgrading from before April picks from the current tier table, as a new
     install does.

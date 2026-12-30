@@ -112,7 +112,7 @@ NOT_CONTROL_PLANE: dict[str, str] = {
     "util/download.lock": "a download lock file",
     "util/download-tts-{}.lock": "a download lock file",
     "util/tier_pinned_at_upgrade": (
-        "a one-shot migration marker; writing it only skips a profile pin whose absence is the documented default"
+        "a spent-migration marker (the pre-upgrade pin, dormant since 2026-12-30): writing it pins nothing"
     ),
     # outside the data home: <passwd home>/.maxim/run/llm_server (utils/paths.py::llm_spawn_record_dir)
     "run/llm_server": (

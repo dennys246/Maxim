@@ -150,10 +150,9 @@ def _safe_float_env(
 # ─── Pre-upgrade tier snapshot (peer_leader_flexibility_plan F0.3) ──────
 #
 # Frozen snapshot of `_INFER_VRAM_TIERS` as of the commit that introduced
-# the pinning-migration logic. Used ONLY by `_maybe_pin_pre_upgrade_profile`
-# to compute what an existing leader would have picked before the tier
-# table expanded — so we can pin it to that choice and prevent silent
-# model swaps on upgrade.
+# the pinning-migration logic. `_maybe_pin_pre_upgrade_profile` used it to
+# compute what an existing leader would have picked before the tier table
+# expanded, and pinned it to that choice (dormant since 2026-12-30: below).
 #
 # When `_INFER_VRAM_TIERS` changes (e.g., P4a adds a qwen2.5-14b row),
 # THIS snapshot stays frozen. That's the whole point of the migration
@@ -176,7 +175,7 @@ def _pick_pre_upgrade_infer_profile(vram_gb: float) -> str:
     """Walk the frozen pre-P4a tier table for a given VRAM budget. Dormant since 2026-12-30, with the pin.
 
     Returns the profile a pre-P4a leader would have picked for its
-    large/infer tier. Used only by the pinning migration path.
+    large/infer tier. The pinning migration used it; dormant, unread.
     """
     for min_vram, profile in _PRE_P4A_INFER_VRAM_TIERS:
         if vram_gb >= min_vram:
@@ -481,7 +480,7 @@ def restart_environ() -> dict[str, str]:
 
 
 def _project_env_if_current(name: str, value: str, *, derived_at: int | None, **kwargs: Any) -> bool:
-    """:func:`_project_env` for a writer OUTSIDE the projection (the pre-upgrade pin, the CLOUD-cap bump), only while
+    """:func:`_project_env` for a writer OUTSIDE the projection (the CLOUD-cap bump), only while
     the config generation its value was derived at (``derived_at``, from :func:`_project_lane_env_for_build`) is still
     the current one: after a config write the next build re-derives it, so a slow build never writes a stale value
     into the new config's state. ``derived_at=None`` (called outside a router build) writes. True when it wrote
@@ -664,7 +663,7 @@ def _apply_lane_config_to_env_locked(logger_obj: Any | None) -> bool:
     # router falls back to the profile's default backend (e.g.,
     # ``_AnthropicBackend`` for ``claude-sonnet-*``).
     _disable_peer = _os.environ.get("MAXIM_DISABLE_PEER_CONFIG", "").strip().lower()
-    if _disable_peer in ("1", "true", "yes", "on"):
+    if _peer_config_disabled():
         if logger_obj is not None:
             logger_obj.info(
                 "MAXIM_DISABLE_PEER_CONFIG=%s — skipping peer.yml + config.json "
@@ -701,7 +700,7 @@ def _apply_lane_config_to_env_locked(logger_obj: Any | None) -> bool:
     # MAXIM_LLM_N_CTX, MAXIM_AUTO_DOWNLOAD_MODELS — were resolved by
     # ``resolve_setting`` (so they appeared in C5's "Resolved Config"
     # section) but never reached the legacy env-var-reading code at
-    # detect_tiers / _maybe_pin_pre_upgrade_profile / llama-cpp-server
+    # detect_tiers / the pre-upgrade pin (dormant since 2026-12-30) / llama-cpp-server
     # spawn. Result: a Mac Mini with config.json::llm.profile=
     # mistral-small-24b would still spawn qwen2.5-14b because tier
     # detection picked the hardware-best heuristic. Fix here mirrors
@@ -835,17 +834,19 @@ def _maybe_pin_pre_upgrade_profile() -> None:
     too (a first router build, ``maxim doctor``'s advisory cache, the probe cache), so a new GPU install was pinned
     to ``llama-2-13b-chat`` for good, with no notice, over the tier table and over a cloud or leader setup. A missed
     pin only means a machine picks from today's table, as any new install does. Still called by every router build;
-    the marker (``util/tier_pinned_at_upgrade``) records that the migration is spent. Resurrecting the pin needs a
-    signal only an older version left, not ``util/`` content.
+    the marker (``util/tier_pinned_at_upgrade``) records that the migration is spent, so an older Maxim run on the
+    same data home (a downgrade, a second install) skips its pin too. Resurrecting the pin needs a signal only an
+    older version left, not ``util/`` content.
     """
     from maxim.utils.paths import data_home
 
     try:
         marker = data_home() / "util" / "tier_pinned_at_upgrade"
-    except OSError as e:  # a data home that cannot be made: the build reports it where it writes
+        written = marker.exists()
+    except OSError as e:  # a data home that cannot be made or searched: the build reports it where it writes
         logger.debug("Pre-upgrade pin marker not resolved: %s", e)
         return
-    if not marker.exists():
+    if not written:
         _write_pin_marker(marker)
 
 
@@ -2553,16 +2554,23 @@ def persisted_model_in_use(config: Any | None = None) -> str | None:
     return None if _setup_outranks_local(cfg, has_remote) else persisted
 
 
+def _peer_config_disabled() -> bool:
+    """``MAXIM_DISABLE_PEER_CONFIG`` is set: the projection routes no lane remote and applies no config placement.
+    Read by :func:`_apply_lane_config_to_env_locked` and :func:`_resolves_remote_routing`."""
+    from maxim._offline import truthy
+
+    return truthy(os.environ.get("MAXIM_DISABLE_PEER_CONFIG"))
+
+
 def _resolves_remote_routing(cfg: Any) -> bool:
     """What :func:`_apply_lane_config_to_env_locked` would return as ``has_remote``, read-only: False under
     ``MAXIM_DISABLE_PEER_CONFIG`` (the projection routes no lane remote then), else a remote URL on any tier (env or
     config.json) or, failing that, a peer.yml (the ``_project_peer_yml_fallback`` test). For
     :func:`persisted_model_in_use`; raises what ``read_peer_config`` raises."""
-    from maxim._offline import truthy
     from maxim.peer.config import read_peer_config
     from maxim.runtime.config_loader import resolve_setting
 
-    if truthy(os.environ.get("MAXIM_DISABLE_PEER_CONFIG")):
+    if _peer_config_disabled():
         return False
     if any(resolve_setting(f"lanes.{tier}.remote_url", config=cfg)[0] for tier in ("large", "medium", "small")):
         return True

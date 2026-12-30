@@ -672,8 +672,8 @@ def _isolate_maxim_llm_profile_env():
     """Save and restore ``MAXIM_LLM_PROFILE`` across every test.
 
     Several paths in ``build_primary_router`` (the persisted-model
-    restore at lane_backends.py:~741, the ``_maybe_pin_pre_upgrade_profile``
-    migration, and ``_apply_local_llm_override``) read, set, or clear
+    restore, the GPU-less default's re-export, and
+    ``_apply_local_llm_override``) read, set, or clear
     this env var as intentional side effects on the running process.
     Without isolation, a test that calls ``build_primary_router`` on a
     developer machine with a real ``~/.maxim/util/active_llm_model.txt``
