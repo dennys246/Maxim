@@ -31,6 +31,7 @@ sys.path.insert(0, str(REPO / "scripts"))
 
 import _evidence_records as R  # noqa: E402
 import o19_verdict as V  # noqa: E402
+from maxim.runtime.server_chat_format import CHATML
 
 AUT_ID = "sim_aut"
 SHA = "a" * 64
@@ -599,7 +600,7 @@ def test_g10_the_spawner_stats_its_model_before_it_launches(tmp_path, monkeypatc
         return None  # "registry closed": start() returns without a process
 
     monkeypatch.setattr(LSS, "spawn_registered", launch)
-    spawner = LSS.LocalServerSpawner(model_path=str(gguf), port=1)
+    spawner = LSS.LocalServerSpawner(chat_format=CHATML, model_path=str(gguf), port=1)
     assert spawner.start(timeout_s=1) is None
     assert seen["stat"] == file_stat(str(gguf)) is not None
 

@@ -69,6 +69,11 @@ NOT_CONTROL_PLANE: dict[str, str] = {
         "the last fallback for prompt templates (after the bundled data, the repo and the working directory): "
         "steers wording, not a capability, budget, network rule, routing or robot identity"
     ),
+    "util/chat_templates/{}.json": (
+        "#2071: a model file's own chat template with the system text moved into the user message. Like prompts, it "
+        "steers wording. Rewritten from the model file just before each server start, so an edit does not last; "
+        "residual, stated: an edit in the moment between that write and the server reading it"
+    ),
     "campaigns": "console campaign definitions (operator content, served by the console)",
     "oasis": "Oasis working files; bundles are verified by signature, never trusted by location",
     "shared/outputs": "agent outputs, written by the agent by design",
