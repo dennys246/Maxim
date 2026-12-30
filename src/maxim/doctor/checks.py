@@ -324,14 +324,14 @@ def check_llm_model_active() -> CheckResult:
         # model name, never the live one.
         import maxim.runtime.llm_server as _server_mod
         from maxim.runtime.config_loader import resolve_setting
-        from maxim.runtime.lane_backends import _read_persisted_model
+        from maxim.runtime.lane_backends import persisted_model_in_use
 
         active = _server_mod._active_model
         try:
             configured, configured_source = resolve_setting("llm.profile")
         except Exception:
             configured, configured_source = None, "default"
-        persisted = _read_persisted_model()
+        persisted = persisted_model_in_use()  # not one a saved placement or leader outranks (#2075)
 
         if active:
             return CheckResult(
@@ -1388,9 +1388,9 @@ def check_env_config(info: PlatformInfo, role: str | None = None) -> list["Check
         else:
             # Fallback: check persisted-model file (legacy state)
             try:
-                from maxim.runtime.lane_backends import _read_persisted_model
+                from maxim.runtime.lane_backends import persisted_model_in_use
 
-                persisted = _read_persisted_model()
+                persisted = persisted_model_in_use()  # not one a saved placement or leader outranks (#2075)
             except Exception:
                 persisted = None
             if persisted:

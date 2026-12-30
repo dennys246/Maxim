@@ -212,6 +212,9 @@ def classify_self_hosted_lane(remote_url: str | None, source: str) -> bool:
 # get the original result without re-running the side-effect path.
 _lane_env_applied: bool = False
 _lane_env_has_remote: bool = False
+# The config.json the last projection read (None: it read none), so the persisted-profile restore in the same lock
+# hold decides on that config, not a second read (#2075 review).
+_lane_env_cfg: Any = None
 # #1411: which config.json generation the projection ran against, and every env var it wrote, with the value that
 # was there before (None = unset) and the value it wrote. A config write moves the generation; the next projection
 # first restores exactly these (only where the value is still the one it wrote), then projects the new config.
@@ -233,17 +236,24 @@ def record_auto_detect_env(name: str, value: str) -> None:
 
 def _withdraw_cloud_auto_detect(cfg: Any, logger_obj: Any | None) -> None:
     """Unset what the cloud auto-detect exported once a leader is configured, as a restart would: its cloud profile
-    otherwise clears the leader's URL in this process. A value changed since is the operator's and stays."""
+    otherwise clears the leader's URL in this process. A value changed since is the operator's and stays. Once a
+    large-lane placement is saved, only its profile is withdrawn: as a build profile it outranked the placement's own
+    model (#2075 review), and the placement's setup saved the cloud switches it needs."""
     from maxim.runtime.config_loader import resolve_setting
 
-    if not _auto_detect_env or not resolve_setting("lanes.large.remote_url", config=cfg)[0]:
+    if not _auto_detect_env:
         return
-    for name, value in _auto_detect_env.items():
-        if os.environ.get(name) == value:
+    if resolve_setting("lanes.large.remote_url", config=cfg)[0]:
+        names = list(_auto_detect_env)
+    elif cfg is not None and cfg.lanes.large.placement and "MAXIM_LLM_PROFILE" in _auto_detect_env:
+        names = ["MAXIM_LLM_PROFILE"]
+    else:
+        return
+    for name in names:
+        if os.environ.get(name) == _auto_detect_env.pop(name):
             del os.environ[name]
     if logger_obj is not None:
-        logger_obj.info("A leader is configured: withdrew the cloud auto-detect (%s)", ", ".join(_auto_detect_env))
-    _auto_detect_env.clear()
+        logger_obj.info("A leader or placement is configured: withdrew the cloud auto-detect (%s)", ", ".join(names))
 
 
 def _reset_lane_env_applied() -> None:
@@ -254,9 +264,10 @@ def _reset_lane_env_applied() -> None:
     """
     from maxim.runtime.config_loader import forget_derived_env
 
-    global _lane_env_applied, _lane_env_has_remote, _lane_env_generation, _peer_yml_key_warned
+    global _lane_env_applied, _lane_env_has_remote, _lane_env_generation, _peer_yml_key_warned, _lane_env_cfg
     _lane_env_applied = False
     _lane_env_has_remote = False
+    _lane_env_cfg = None
     _lane_env_generation = None
     _peer_yml_key_warned = False
     for name in _lane_env_written:  # only this module's marks: it is their one writer
@@ -470,7 +481,7 @@ def _apply_lane_config_to_env_locked(logger_obj: Any | None) -> bool:
 
     from maxim.runtime.config_loader import config_generation
 
-    global _lane_env_applied, _lane_env_has_remote, _lane_env_generation
+    global _lane_env_applied, _lane_env_has_remote, _lane_env_generation, _lane_env_cfg
     if _lane_env_applied and _lane_env_generation == config_generation():
         return _lane_env_has_remote
     # config.json was written since (#1411), or a writer before the first build recorded one (the GPU-less fallback's
@@ -479,6 +490,7 @@ def _apply_lane_config_to_env_locked(logger_obj: Any | None) -> bool:
         _undo_lane_env_projection()
     _lane_env_applied = True
     _lane_env_generation = config_generation()
+    _lane_env_cfg = None
 
     # Cloud-dispatch escape hatch (Exp 37 fix 2026-06-07): when the harness
     # spawns a sub-sim with a cloud LARGE-tier profile (claude-*, gpt-*,
@@ -519,6 +531,7 @@ def _apply_lane_config_to_env_locked(logger_obj: Any | None) -> bool:
     # config.json migration conditions match (config.json absent +
     # peer.yml present + cloudflared absent).
     cfg, _lane_env_generation = _load_config_at_a_generation(load_config, logger_obj)
+    _lane_env_cfg = cfg
     _withdraw_cloud_auto_detect(cfg, logger_obj)
 
     # Post-implementation field-coverage fold (2026-06-02): C4's
@@ -2293,12 +2306,13 @@ def _apply_local_llm_override(
         return lane_configs
 
     try:
-        from maxim.models.language.config import get_profile
+        from maxim.models.language.config import profile_cloud_flag
     except Exception:
         return lane_configs
 
-    profile_data = get_profile(profile_name) or {}
-    if profile_data.get("cloud"):
+    # The one reading, aliases resolved: ``get_profile`` alone took a short cloud name (``claude-sonnet``) for a local
+    # model and put it in front of a saved cloud placement (#2075 review).
+    if profile_cloud_flag(profile_name) is True:
         # Cloud profiles are handled by _apply_cloud_cli_overrides and
         # also by the existing cloud-backend construction path. This
         # override is for LOCAL profiles only — "run this model here".
@@ -2385,15 +2399,34 @@ def _restore_persisted_profile(has_peer_config: bool, logger: Any | None) -> Non
     _persisted = _read_persisted_model()
     if not _persisted:
         return
-    from maxim.runtime.config_loader import load_config
-
-    if load_config().lanes.large.placement:
+    if _lane_env_cfg is not None and _lane_env_cfg.lanes.large.placement:  # the config this projection read
         if logger is not None:
             logger.info("Persisted model preference %s not restored: a large-lane placement is saved", _persisted)
         return
     _project_env("MAXIM_LLM_PROFILE", _persisted)
     if logger is not None:
         logger.info("Restored persisted model preference: %s", _persisted)
+
+
+def persisted_model_in_use(config: Any | None = None) -> str | None:
+    """The remembered ``--llm`` model when a router build would serve it, else None: none is restored when
+    config.json saves the large lane's placement (#2075) or a leader URL resolves (:func:`_restore_persisted_profile`).
+    For what ``maxim doctor`` and ``--list-models`` report; a ``MAXIM_LLM_PROFILE`` outranks it and is the caller's to
+    check. A config.json that does not load is reported by its own check, so the remembered model is named then."""
+    from maxim.exceptions import ConfigurationError
+    from maxim.runtime.config_loader import load_config, resolve_setting
+
+    persisted = _read_persisted_model()
+    if not persisted:
+        return None
+    try:
+        cfg = config if config is not None else load_config()
+    except (ConfigurationError, OSError) as e:
+        logger.info("config.json not read while naming the remembered model: %s", e)
+        return persisted
+    if cfg.lanes.large.placement or resolve_setting("lanes.large.remote_url", config=cfg)[0]:
+        return None
+    return persisted
 
 
 def _require_valid_user_profiles() -> None:

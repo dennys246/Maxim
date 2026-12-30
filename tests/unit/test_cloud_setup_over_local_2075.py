@@ -5,6 +5,8 @@ These build the real router from what the setup writers save; no request is made
 
 from __future__ import annotations
 
+from pathlib import Path
+
 import pytest
 
 from maxim.runtime.config_writer import apply_cloud_setup, apply_mesh_setup, placement_resolvable, set_field
@@ -101,21 +103,31 @@ def test_a_local_llm_profile_set_after_the_cloud_setup_wins() -> None:
     assert placement_resolvable()[:2] == (True, "local")
 
 
-def test_a_cloud_llm_profile_is_kept_by_the_cloud_setup() -> None:
+@pytest.mark.parametrize("name", ["claude-haiku", "claude-haiku-4-5-20251001"], ids=["short-name", "full-id"])
+def test_a_cloud_llm_profile_is_kept_by_the_cloud_setup(name) -> None:
+    """A cloud ``llm.profile`` never goes before a placement, its short name included (#2075 review)."""
     from maxim.runtime.config_loader import load_config
 
-    set_field("llm.profile", "claude-haiku")
+    set_field("llm.profile", name)
     _cloud()
-    assert load_config().llm.profile == "claude-haiku"
+    assert load_config().llm.profile == name
+    assert _large()[0] == ("cloud", "claude-sonnet")
+    assert placement_resolvable()[:2] == (True, "cloud")
 
 
-def test_a_local_llm_profile_kept_by_a_leader_setup_is_reported() -> None:
-    """A leader setup keeps a local ``llm.profile`` (``test_mesh_setup_over_cloud``), which then goes first: the answer
-    names it rather than the leader."""
+@pytest.mark.parametrize("name", ["claude-sonnet", "gpt4o"])
+def test_a_short_cloud_name_in_the_environment_is_not_run_as_a_local_model(monkeypatch, name) -> None:
+    _cloud()
+    monkeypatch.setenv("MAXIM_LLM_PROFILE", name)
+    assert _large()[0][0] == "cloud"
+
+
+def test_a_leader_chosen_after_a_local_llm_profile_serves_the_large_lane() -> None:
+    """The same rule from the leader's side (owner decision 2026-12-30)."""
     set_field("llm.profile", LOCAL)
     apply_mesh_setup(LEADER, MESH_KEY)
-    assert _large()[0][0] == "local"
-    assert placement_resolvable()[:2] == (True, "local")
+    assert _large()[0][0] == "peer"
+    assert placement_resolvable()[:2] == (True, "mesh")
 
 
 def test_an_environment_profile_over_a_leader_is_reported(monkeypatch) -> None:
@@ -144,3 +156,62 @@ def test_a_local_profile_with_cloud_on_is_reported_local(monkeypatch) -> None:
     monkeypatch.setenv("MAXIM_LLM_PROFILE", LOCAL)
     monkeypatch.setenv("MAXIM_LLM_CLOUD_ENABLED", "1")
     assert placement_resolvable()[:2] == (True, "local")
+
+
+# ── review folds: the cloud auto-detect, and what doctor and --list-models report ──────────────────────────────────
+
+
+def test_the_cloud_auto_detect_does_not_outrank_the_placement_set_up(monkeypatch) -> None:
+    """``ANTHROPIC_API_KEY`` in the shell, an OpenAI model set up in the Console: the OpenAI model answers."""
+    import logging
+
+    from maxim.cli_utils import configure_cloud_solo_auto_detect
+
+    apply_cloud_setup("openai", "gpt-4o-mini", "sk-test")
+    monkeypatch.setenv("MAXIM_ROLE", "solo")
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-ant-test")
+    configure_cloud_solo_auto_detect(logging.getLogger("test"))
+    assert not __import__("os").environ.get("MAXIM_LLM_PROFILE")
+    assert _large()[0] == ("cloud", "gpt-4o-mini")
+
+
+def test_an_auto_detected_profile_is_withdrawn_by_a_later_cloud_setup(monkeypatch) -> None:
+    """A long-lived process (``maxim serve``): the setup comes after the startup auto-detect."""
+    import logging
+
+    from maxim.cli_utils import configure_cloud_solo_auto_detect
+
+    monkeypatch.setenv("MAXIM_ROLE", "solo")
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-ant-test")
+    configure_cloud_solo_auto_detect(logging.getLogger("test"))
+    assert __import__("os").environ.get("MAXIM_LLM_PROFILE")
+    apply_cloud_setup("openai", "gpt-4o-mini", "sk-test")
+    assert _large()[0] == ("cloud", "gpt-4o-mini")
+
+
+def test_doctor_and_the_model_list_do_not_name_a_remembered_model_the_placement_outranks(capsys) -> None:
+    from maxim.cli import _handle_list_models
+    from maxim.doctor.checks import check_llm_model_active
+    from maxim.runtime.lane_backends import persisted_model_in_use
+    from maxim.runtime.llm_server import write_persisted_model
+
+    write_persisted_model(LOCAL)
+    assert persisted_model_in_use() == LOCAL
+    _cloud()
+    assert persisted_model_in_use() is None
+    assert LOCAL not in check_llm_model_active().message
+    _handle_list_models()
+    active = [line for line in capsys.readouterr().out.splitlines() if "Active:" in line]
+    assert active and "claude-sonnet" in active[0]
+
+
+def test_a_malformed_config_does_not_stop_the_projection_restore(tmp_path) -> None:
+    """The restore decides on the config the projection read; it reads none of its own (#2075 review)."""
+    from maxim.runtime.config_loader import config_path
+    from maxim.runtime.lane_backends import _apply_lane_config_to_env
+    from maxim.runtime.llm_server import write_persisted_model
+
+    write_persisted_model(LOCAL)
+    Path(config_path()).parent.mkdir(parents=True, exist_ok=True)
+    Path(config_path()).write_text("{ not json")
+    _apply_lane_config_to_env(None, restore_persisted=True)  # the projection logs a bad file and carries on

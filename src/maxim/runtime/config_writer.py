@@ -757,15 +757,16 @@ def apply_mesh_setup(
 
 
 def _choices_a_leader_replaces(current: MaximConfig) -> frozenset[str]:
-    """The saved settings that would keep text away from a leader chosen now: the large lane's placement, a cloud
-    ``llm.profile``, and with either of those cloud models the ``cloud.enabled=true`` that opened them. An explicit
-    ``cloud.enabled=false`` is the operator's off-switch and stays."""
+    """The saved settings that would keep text away from a leader chosen now: the large lane's placement, any
+    ``llm.profile`` (a cloud one outranks ``remote_url``, and ``lane_backends._apply_local_llm_override`` puts a local
+    one first, #2075, owner decision 2026-12-30), and with a cloud model the ``cloud.enabled=true`` that opened it. An
+    explicit ``cloud.enabled=false`` is the operator's off-switch and stays."""
     from maxim.models.language.config import profile_cloud_flag
 
     paths = {"lanes.large.placement"}
     profile = current.llm.profile
     cloud_profile = profile is not None and profile != "" and profile_cloud_flag(profile) is True
-    if cloud_profile:
+    if profile:
         paths.add("llm.profile")
     if current.cloud.enabled and (cloud_profile or any(p.origin == "cloud" for p in current.lanes.large.placement)):
         paths.add("cloud.enabled")
