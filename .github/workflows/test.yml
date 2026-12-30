@@ -1163,6 +1163,7 @@ jobs:
             | grep -vE "^tests/unit/test_cloud_setup_over_local_2075\.py:" \
             | grep -vE "^tests/unit/test_cpu_default_keeps_leader\.py:" \
             | grep -vE "^tests/unit/test_leader_report\.py:" \
+            | grep -vE "^tests/unit/test_save_leader_model_2078\.py:" \
             || true)
           if [ -n "$SETUP_VERB_MATCHES" ]; then
             echo "ERROR: new caller of apply_mesh_setup / apply_cloud_setup detected (single-writer boundary, post-merge round 2026-07-26)"
