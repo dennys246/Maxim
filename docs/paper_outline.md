@@ -135,6 +135,8 @@ trials. The Exp 44b confirmatory and any Exp 38/40 re-fire run on the fixed path
 ### 4.4 The gradient: prior strength gates substrate influence
 - Exp 37 cross-model pattern (explicitly exploratory; the amendments disclosed): substrate
   signal only where prior entropy leaves headroom.
+  *(2026-12-29, #2071: not cited until re-run; two of the models were, or probably were, prompted in the wrong chat
+  format: [decision](experiments/chat_format_2071_affected_results.md#decision-owner-2026-12-29).)*
 - 44b's weak/strong-prior slices as the pre-registered, within-experiment version.
 - Falsifiable form for future work: pre-registered held-out-model bucket prediction from
   measured prior entropy (state as the follow-up, or run it — cheap via cached captures).

@@ -314,7 +314,8 @@ The combined cross-scale story is genuinely informative:
 ## Results — 2026-06-11 Mistral24B fire (cross-model family-axis follow-up)
 
 > **Note 2026-12-29 (#2071):** this model, and R1-Distill, were or probably were prompted in the wrong chat format.
-> Recorded numbers unchanged. [Affected results](chat_format_2071_affected_results.md).
+> Recorded numbers unchanged. **Owner decision, same date: do not cite the comparisons between models until re-run**
+> ([decision](chat_format_2071_affected_results.md#decision-owner-2026-12-29)).
 
 **Verdict: PARTIAL — investigation gate** (null on primary; ceiling effect). Full analyzer output at [data/37_results_mistral24b.md](data/37_results_mistral24b.md); per-trial JSONL at [data/37_results_mistral24b.jsonl](data/37_results_mistral24b.jsonl). **The cross-cutting interpretation lives in the dedicated [37_cross_model_results.md](37_cross_model_results.md) doc — this section records the per-fire verdict only.**
 

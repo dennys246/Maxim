@@ -46,6 +46,10 @@ Sonnet 4.6, GPT-4o, DeepSeek-V3, and DeepSeek-R1-Distill-Qwen-32B — 60 paired 
 
 ### Three nuances that make it a finding, not a flop
 
+> **Note 2026-12-29 (#2071): do not reuse the comparisons between models in points 1 and 2**, or their short form above.
+> DeepSeek-R1-Distill was, and Mistral-24B probably was, prompted in the wrong chat format
+> ([decision](../experiments/chat_format_2071_affected_results.md#decision-owner-2026-12-29)). The text is kept as published.
+
 1. **The Goldilocks zone — and what kills it.** On the prior-aligned benchmark a signal *was* detectable — but only where the model's priors leave headroom. Qwen-14B (below, −0.06 SD), Qwen-32B (in the zone, **+1.43 SD**), Mistral-24B (above — a fresh agent already maxes the task); the band tracks training method as much as scale (a 24B hit a ceiling a 32B didn't). Then we ran the counter-prior at Qwen-32B itself — the one model where the signal lived — and it **collapsed to dominance** (interaction +0.04 SD; the resumed agent warmed the harmful hearth as readily as a fresh one). Same model, same substrate, prior flipped, opposite result: **prior-agreement is the gating variable, not scale.** The signal survives only when the task agrees with what the model already knows.
 
 2. **Reasoning amplifies the substrate.** Distilling reasoning into the same 32B base made the substrate the largest-magnitude, cleanest-attributable effect in the dataset — the first clean single-mechanism ablation across all models. Reasoning models *use* the carried signal. The catch: they amplify the carried *prior*, not the corrective *experience* — confidently wrong against a counter-prior. Same mechanism, two faces. This opens the most actionable 1.1+ direction: substrate-aware reasoning.

@@ -1,6 +1,6 @@
 # Results produced with the wrong chat format (#2071)
 
-**Written 2026-12-29. This is a list, not a verdict: no status, number or claim is changed here.**
+**Written 2026-12-29. The owner's decision on each result is below, same date. No recorded number or ledger status changes.**
 
 Until #2071 was fixed, every model server Maxim started was told to use ChatML. A model trained on another format got
 its prompts in markers it did not know. Qwen models are ChatML, so their results are not affected. A model run inside
@@ -36,4 +36,15 @@ It is not right for R1-Distill-Qwen: Exp 37's setup declares it as ChatML, so th
   records do include the agent's own replies, so the format is not proven irrelevant. The claim stands for the setup as it
   ran; a re-run on current code sends a different prompt.
 
-Whether each result stands, needs a re-run or needs narrower wording is the owner's decision.
+## Decision (owner, 2026-12-29)
+
+| Result | Decision |
+|---|---|
+| Exp 63, 63b, 63c (T1-16) | **Stands**, with the note above: it holds for the setup as it ran. |
+| Exp 37, comparisons between models | **Not cited until re-run.** This covers "reasoning amplifies substrate", the Mistral-24B ceiling and the "Goldilocks" band drawn across models. |
+| Exp 38, R1-Distill | **Not cited until re-run.** |
+| Exp 09/10 re-runs, 1.1 Sim-Short heartbeat, hippocampal recall 2026-04-06, Exp 48 as first published | **Kept as a record, not used as new evidence.** |
+| Exp 48 heartbeat and bisect runs, Exp 52, Exp 54 | Not affected. |
+
+Exp 37's results within one Qwen model are not touched by this: Qwen got its own format. No re-run is scheduled
+([outstanding.md](../plans/outstanding.md), O15).
