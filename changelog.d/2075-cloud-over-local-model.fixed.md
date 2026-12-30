@@ -19,10 +19,16 @@
     all: at startup with a leader saved in `config.json` and a cloud provider key in the shell, and in a running
     process after a setup or `maxim config unset llm.profile` cleared a saved `llm.profile` (where a restart
     already picked the default). A saved `llm.profile` still goes first.
-  - On a machine with a GPU, a second router build in one process (the Console, `maxim serve`) no longer replaces
-    a saved cloud placement or leader with a local model. The one-time pre-upgrade pin read the first build's files
-    as an earlier run and exported a local model over the setup; it now leaves a machine with a saved placement or
-    leader alone.
+  - The one-time pre-upgrade pin is retired (owner decision, 2026-12-30). It fixed the model of a machine that ran
+    Maxim before the larger tier table (April 2026) and guessed that from files in `~/.maxim/util/`, which this
+    version writes too. So a new install with a GPU was given the old default (`llama-2-13b-chat`) for good, without
+    a warning, over the tier table and over a cloud placement or leader set up: at the second router build in one
+    process (the Console, `maxim serve`), at the second run, or at the first run after `maxim doctor`. The pin now
+    only records itself as done; a machine upgrading from before April picks from the current tier table, as a new
+    install does.
+  - A leader still read from the deprecated `peer.yml` (kept when a cloudflared config is present) now also stops
+    `maxim doctor` and `maxim --list-models` naming the remembered model, as it already stopped the build using it.
+    With `MAXIM_DISABLE_PEER_CONFIG` set they name it again, as the build then restores it.
   - Still open: `maxim.run()` and the other Python entry points pass the remembered model, or their default, as
     the run's model, so it still goes before a saved placement there.
 - **`placement_resolvable()` names the model that will run** (#2075, #2046): a local model that goes before a saved

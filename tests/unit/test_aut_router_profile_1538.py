@@ -132,22 +132,6 @@ def test_a_build_handed_a_profile_restores_no_persisted_model(monkeypatch: pytes
     os.environ.pop("MAXIM_LLM_PROFILE", None)
 
 
-def test_a_build_handed_a_profile_runs_no_pre_upgrade_pin(monkeypatch: pytest.MonkeyPatch, tmp_path: Any) -> None:
-    import maxim.runtime.lane_backends as LB
-    import maxim.utils.paths as paths
-
-    monkeypatch.delenv("MAXIM_LLM_PROFILE", raising=False)
-    (tmp_path / "util").mkdir()
-    (tmp_path / "util" / "something").write_text("x")
-    monkeypatch.setattr(paths, "data_home", lambda: tmp_path)
-    monkeypatch.setattr(LB, "_read_persisted_model", lambda: "persisted-model")  # stops at (2): marker written
-    marker = tmp_path / "util" / "tier_pinned_at_upgrade"
-    LB._maybe_pin_pre_upgrade_profile(None, None, profile="orch-aut")
-    assert not marker.exists()
-    LB._maybe_pin_pre_upgrade_profile(None, None)  # without one, it reaches the persisted check and marks
-    assert marker.exists()
-
-
 def test_a_build_handed_a_profile_leaves_an_unset_env_unset(monkeypatch: pytest.MonkeyPatch) -> None:
     """No session profile, a persisted model, no peer config: the build that is handed a profile writes no
     MAXIM_LLM_PROFILE (neither its own nor the persisted one) and serves its own."""
@@ -226,12 +210,12 @@ def test_a_remote_lane_takes_the_builds_profile_config(monkeypatch: pytest.Monke
     assert router.cfg.profile != load_llm_config().profile  # the env's is a different model (not vacuous)
 
 
-def test_the_build_hands_its_profile_to_the_tier_table_the_rewalk_and_the_pin(
+def test_the_build_hands_its_profile_to_the_tier_table_and_the_rewalk(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Any
 ) -> None:
     """Through ``build_primary_router`` itself, on a GPU box with no session profile, a used data home and no pin
-    marker: the tier table picks the build's profile, the re-walk is handed it, and the pre-upgrade pin does not run
-    (it would write MAXIM_LLM_PROFILE and the marker)."""
+    marker: the tier table picks the build's profile, the re-walk is handed it, and the pre-upgrade pin, dormant since
+    2026-12-30 (#2075), only records itself as spent and writes no MAXIM_LLM_PROFILE."""
     import maxim.runtime.lane_backends as LB
     import maxim.utils.paths as paths
     from maxim.runtime.capabilities import RuntimeCapabilities
@@ -255,7 +239,7 @@ def test_the_build_hands_its_profile_to_the_tier_table_the_rewalk_and_the_pin(
     caps = RuntimeCapabilities(has_gpu=True, gpu_type="cuda", vram_gb=24.0)
     LB.build_primary_router(caps, profile="orch-aut", logger=None)
     assert seen == {"large": "orch-aut", "rewalk": "orch-aut"}
-    assert not (tmp_path / "util" / "tier_pinned_at_upgrade").exists()
+    assert (tmp_path / "util" / "tier_pinned_at_upgrade").exists()
     assert "MAXIM_LLM_PROFILE" not in os.environ
 
 
@@ -272,7 +256,6 @@ PROFILE_ENV_WRITERS = {
     "maxim/runtime/lane_backends.py::export_cpu_default_profile",  # GPU-less fallbacks; again after a projection
     "maxim/runtime/lane_backends.py::_project_pin_over_cpu_default",  # recorded (#1411)
     "maxim/runtime/lane_backends.py::apply_llm_profile_pin",  # recorded (#1411); GPU-less fallbacks, re-run after a projection
-    "maxim/runtime/lane_backends.py::_maybe_pin_pre_upgrade_profile",  # recorded (#1411)
     "maxim/runtime/lane_backends.py::_restore_persisted_profile",  # recorded (#1411)
 }
 

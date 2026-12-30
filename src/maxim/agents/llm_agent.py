@@ -26,7 +26,12 @@ from maxim.models.language.config import (
 )
 from maxim.models.language.json_parser import _extract_json_object
 from maxim.models.language.llama_backend import _LlamaCppBackend
-from maxim.models.language.prompt_formats import _build_prompt, list_prompt_styles
+from maxim.models.language.prompt_formats import (
+    DEFAULT_PROMPT_STYLE,
+    _build_prompt,
+    list_prompt_styles,
+    warn_style_never_set,
+)
 from maxim.utils.logging import warn
 
 
@@ -173,7 +178,10 @@ class LLMAgent(Agent):
 
         profile = normalize_llm_profile(self._agent_config.profile)
         builtin = get_profile(profile) or {}
-        prompt_style = builtin.get("prompt_style", "mistral_instruct")
+        prompt_style = builtin.get("prompt_style")
+        if not prompt_style:
+            prompt_style = DEFAULT_PROMPT_STYLE
+            warn_style_never_set(model_path, prompt_style, "in this profile in profiles.yml")  # llm.json's is not read
         stop = tuple(builtin.get("stop", ["</s>"]))
         n_ctx = builtin.get("n_ctx", self._agent_config.n_ctx)
 

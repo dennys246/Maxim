@@ -84,7 +84,7 @@ _VALID_BACKENDS: frozenset[str] = frozenset({"llama_cpp", "pytorch"})
 
 # Drawn from the existing prompt_style values used by built-in profiles.
 # A new value must be wired into the chat-template dispatch layer
-# (currently in models/language/prompts.py) before being added here.
+# (models/language/prompt_formats.py) before being added here.
 _VALID_PROMPT_STYLES: frozenset[str] = frozenset(
     {
         "chatml",

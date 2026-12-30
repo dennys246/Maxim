@@ -269,7 +269,7 @@ Each stage is one PR or more and goes through the reviews its kind requires.
   T1-2 STALE, provided the README, the site and the release notes all show T1-2 as STALE. The evidence gate holds one
   release per clause, so each such patch still commits its own `release-1.3.x-T1-2` clause before its bump, citing
   the rule (1.3.6's is `release-1.3.6-T1-2`). **If B4 has not run by the next patch,** that patch (1.3.7, planned
-  mid-January, then 1.3.8 and 1.3.9) ships under the same rule; 1.4.0 (planned April) takes no exception and waits
+  mid-January, then 1.3.8 and 1.3.9) ships under the same rule *(2026-12-30: open for 1.3.8, since T3-9 moved: [outstanding.md](outstanding.md) O24.)*; 1.4.0 (planned April) takes no exception and waits
   for B4. So T1-2 must move on B4's evidence before 1.4.0, and only
   evidence that passes the B4 prereg's §Row integrity counts (CLAUDE.md, weak evidence never gates). The path, in
   dependency order:
