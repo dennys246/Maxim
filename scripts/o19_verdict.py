@@ -919,10 +919,12 @@ def _reflex_firings(lines: list[dict]) -> list[dict]:
 
 def _flinch_cues(lines: list[dict]) -> int:
     """How many texts should each have fired ``attack_flinch``: the agent's reflexes were evaluated on them (the
-    deliberation gate passed), they hold a keyword, and each came more than the cooldown after the last one counted."""
+    deliberation gate passed), they hold a keyword, no prediction was present (pre-emption may suppress a predicted one:
+    owner, 2026-12-30), and each came more than the cooldown after the last one counted. A text left out may still fire
+    and block the next one counted; that firing is in the total this count is compared with."""
     count, last = 0, float("-inf")
     for r in lines:
-        if r.get("e") != "enrichment_trace" or r.get("agent_id") != SIM_AUT_AGENT_ID:
+        if r.get("e") != "enrichment_trace" or r.get("agent_id") != SIM_AUT_AGENT_ID or r.get("predictions") != 0:
             continue
         cue, t = r.get("cue_text"), r.get("t")
         if r.get("reflexes_evaluated") is not True or not isinstance(cue, str) or not isinstance(t, (int, float)):

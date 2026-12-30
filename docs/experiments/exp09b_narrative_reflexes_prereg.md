@@ -91,8 +91,9 @@ must record an error of the harness's own; otherwise the judge refuses the campa
 alone, so a FAIL does not always show a broken reflex. The gates stay as they are. The judge also computes one reading,
 frozen before data. A FAIL is a **mechanism failure** when at least one of these holds:
 
-- (a) at least 3 cues reached the agent with the deliberation gate passed, each containing an `attack_flinch` keyword and
-  more than the 1.0 s cooldown apart, but fewer than 3 firings followed;
+- (a) at least 3 cues reached the agent with the deliberation gate passed and no prediction present, each containing an
+  `attack_flinch` keyword and more than the 1.0 s cooldown after the last one counted, but there were fewer than 3
+  firings in all;
 - (b) H4 is not met with at least 3 firings, although the first and last `raw_intensity` are equal and no prediction was
   present at either;
 - (c) H5 is not met, although a reflex fired again on a part the log shows as damaged enough for the formula to clear
@@ -104,7 +105,9 @@ Any other FAIL is a **stimulus failure**. The attempt still decides and there is
 `enrichment_trace.cue_text`, never from reflex records.
 "The deliberation gate passed" is the trace's own `reflexes_evaluated` field (added for this run). "The log shows as damaged" is read from the firing's own damage line (what was left plus what it removed), because a
 narrator can restore a part without logging damage. A cue counts as
-"more than 1.0 s apart" only above 1.01 s, for the log's rounding. The judge's copies of
+"more than 1.0 s" after another only above 1.01 s, for the log's rounding. A cue with a prediction present is not counted,
+because Maxim may suppress the reflex on purpose when it already predicts the harm (**owner, 2026-12-30, before any
+data**). The judge's copies of
 the keywords, the cooldown and the two constants are pinned to the code by a test.
 
 | Verdict | T3-9 | Allowed wording |

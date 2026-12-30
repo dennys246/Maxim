@@ -8,6 +8,7 @@ import ast
 import gzip
 import inspect
 import json
+import random
 import re
 import sys
 from fractions import Fraction
@@ -343,10 +344,38 @@ def test_a_cues_that_did_not_fire_are_a_mechanism_failure() -> None:
         _trace(10.0, cue="The dragon watches you."),
         _trace(10.0, agent_id="someone_else"),
         {**_trace(10.0), "cue_text": None},
+        _trace(10.0, predictions=1),  # pre-emption may have suppressed it
+        {k: x for k, x in _trace(10.0).items() if k != "predictions"},
     ],
 )
 def test_a_text_that_need_not_fire_is_not_a_cue(third) -> None:
     assert _reading([_trace(0.0), _trace(5.0), third]) == ("stimulus", [])
+
+
+def test_a_never_holds_on_the_real_reflexes() -> None:
+    """Whatever the cues' timing and predictions, the shipped reflex fires at least as often as the judge counts."""
+    from maxim.embodiment import reflex
+    from maxim.integration.bio_enrichment import CausalPrediction
+
+    rng, counted, suppressed = random.Random(9), 0, 0
+    specs = tuple(s for s in reflex.load_archetype_reflexes("humanoid") if s.name == "attack_flinch")
+    for _ in range(2000):
+        now = [0.0]
+        registry = reflex.ReflexRegistry(specs, clock=lambda now=now: now[0])
+        lines, fired = [], 0
+        for _cue in range(rng.randint(1, 8)):
+            now[0] += rng.choice((0.3, 0.6, 0.995, 1.004, 1.02, 5.0)) + rng.random() / 100
+            sure = rng.choice((None, None, 0.3, 0.95, 1.0))
+            predictions = () if sure is None else (CausalPrediction("attack", "harm", sure, "negative"),)
+            text = rng.choice(("The dragon attacks you.", "A light attack."))
+            outcomes = [f.outcome for f in registry.evaluate(text, predictions=predictions)]
+            fired += outcomes.count("dry_run")
+            suppressed += outcomes.count("suppressed")
+            lines.append(_trace(round(now[0], 2), cue=text, predictions=len(predictions)))
+        cues = v._flinch_cues(lines)
+        assert cues <= fired, lines
+        counted += cues
+    assert counted > 2000 and suppressed > 500  # the draws reach both sides
 
 
 def test_a_reflex_record_is_never_the_cue() -> None:
