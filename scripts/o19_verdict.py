@@ -1970,6 +1970,10 @@ def exp63b_r3a(per_turn: dict, turns: dict, records: dict[str, dict], carried: s
 B0_IDENTITY_SOURCES = frozenset({"local_file", "local_file_late", "server_reported", "provider_name"})
 B0_SHA_SOURCES = frozenset({"local_file", "local_file_late"})
 B0_OUTCOMES = ("success", "exhausted", "budget_reject", "raised")
+# #2096 (schema >= 6): the gate's ``judge_chat_formats``, restated (C4'' pattern; a test pins the two).
+CHAT_FORMAT_SOURCES = frozenset({"profile", "default", "model_file", "model_file_folded", "unknown"})
+CHAT_FORMAT_FILE_SOURCES = frozenset({"model_file", "model_file_folded"})
+ONE_MODEL_FIELDS = ("identity", "identity_source", "model", "served_id", "chat_format", "chat_format_source")
 _HEX64 = re.compile(r"^[0-9a-f]{64}$")
 # B0b (schema >= 3): the gate's ``judge_b0b_attribution`` + ``b0b_refusals``, restated (C4'' pattern; a test pins the
 # three: this, the gate and the writer's ``serving_provenance.aut_attribution``).
@@ -2028,6 +2032,30 @@ def b0_problems(sim: dict, label: str) -> list[str]:
             p.append(f"{label}: {role}_router_serial {serial!r} is not a router in llm_calls")
     for serial, r in calls.items():
         p += _b0_router_problems(r, f"{label} router {serial}")
+        if schema >= 6:
+            p += _chat_format_problems(r, f"{label} router {serial}")
+    return p
+
+
+def _chat_format_problems(r, label: str) -> list[str]:
+    p: list[str] = []
+    entries = r.get("entries") if isinstance(r, dict) else None
+    for e in entries if isinstance(entries, list) else []:
+        if not isinstance(e, dict):
+            continue  # malformed: _b0_router_problems reports it
+        source, name = e.get("chat_format_source"), e.get("chat_format")
+        hashed = e.get("identity_source") in B0_SHA_SOURCES
+        if not isinstance(source, str) or source not in CHAT_FORMAT_SOURCES:
+            p.append(f"{label}: chat_format_source {source!r} is not one the writer stamps")
+            continue
+        if source == "unknown":
+            if hashed or "chat_format" not in e or name is not None:
+                p.append(f"{label}: unknown chat format on a hashed local file, or one that names a format")
+            continue
+        if not isinstance(name, str) or not name:
+            p.append(f"{label}: no chat_format (source {source})")
+        elif source in CHAT_FORMAT_FILE_SOURCES and not hashed:
+            p.append(f"{label}: chat format from a model file that was not hashed")
     return p
 
 
@@ -2138,11 +2166,8 @@ def _b0b_refused(sim: dict) -> set[str]:
             if "local_file_late" in kinds:
                 out.add("aut_identity_late")
             if (
-                len(
-                    {(e.get("identity"), e.get("identity_source"), e.get("model"), e.get("served_id")) for e in entries}
-                )
-                > 1
-            ):
+                len({repr([e.get(k) for k in ONE_MODEL_FIELDS]) for e in entries}) > 1
+            ):  # repr: a malformed value may be a list
                 out.add("multiple_aut_identities")
     if not completed:
         out.add("no_completed_aut_dispatch")

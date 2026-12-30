@@ -391,6 +391,11 @@ PROVENANCE_SCHEMA_NAME = "PROVENANCE_SCHEMA"
 B0_IDENTITY_SOURCES = frozenset({"local_file", "local_file_late", "server_reported", "provider_name"})
 B0_SHA_SOURCES = frozenset({"local_file", "local_file_late"})
 B0_OUTCOMES = ("success", "exhausted", "budget_reject", "raised")
+# #2096 (schema >= 6): where a call's chat format came from, restated from ``call_accounting.CHAT_FORMAT_SOURCES`` (a
+# parity test pins the two). Only a server Maxim started, whose file it hashed, can prove a format from the model file.
+CHAT_FORMAT_SOURCES = frozenset({"profile", "default", "model_file", "model_file_folded", "unknown"})
+CHAT_FORMAT_FILE_SOURCES = frozenset({"model_file", "model_file_folded"})
+ONE_MODEL_FIELDS = ("identity", "identity_source", "model", "served_id", "chat_format", "chat_format_source")
 UNPARSEABLE = "unparseable"
 # B0b (docs/plans/baseline_floors_b0b_approach.md §4): the closed verdict values and refusal reasons, restated from
 # ``src/maxim/simulation/serving_provenance.py::AttributionRefusal`` (a parity test pins the two).
@@ -571,6 +576,8 @@ def judge_b0_fields(sim: dict, j: Judgement, ctx: Ctx, label: str, executed: str
             j.fail(f"{label}: {role}_router_serial {serial!r} is not a router in llm_calls")
     for serial, r in calls.items():
         judge_b0_router(r, j, f"{label} router {serial}")
+        if value >= 6:
+            judge_chat_formats(r, j, f"{label} router {serial}")
 
 
 def judge_b0_router(r, j: Judgement, label: str) -> None:
@@ -600,11 +607,34 @@ def judge_b0_router(r, j: Judgement, label: str) -> None:
             j.fail(f"{label}: seed_honoured {e.get('seed_honoured')!r}")
 
 
+def judge_chat_formats(r, j: Judgement, label: str) -> None:
+    """Every served call names its chat format and where it came from (#2096, schema >= 6). ``None`` exactly when the
+    source is ``unknown``; a hashed local file is never ``unknown`` (Maxim loaded or started it, so it knew), and a
+    format from the model file needs that hashed file. A malformed router is :func:`judge_b0_router`'s failure."""
+    entries = r.get("entries") if isinstance(r, dict) else None
+    for e in entries if isinstance(entries, list) else []:
+        if not isinstance(e, dict):
+            continue
+        source, name = e.get("chat_format_source"), e.get("chat_format")
+        hashed = e.get("identity_source") in B0_SHA_SOURCES
+        if not isinstance(source, str) or source not in CHAT_FORMAT_SOURCES:
+            j.fail(f"{label}: chat_format_source {source!r} is not one the writer stamps")
+        elif source == "unknown":
+            if "chat_format" not in e or name is not None:
+                j.fail(f"{label}: chat_format {name!r} with an unknown source")
+            if hashed:
+                j.fail(f"{label}: a hashed local file with an unknown chat format")
+        elif not (isinstance(name, str) and name):
+            j.fail(f"{label}: no chat_format (source {source})")
+        elif source in CHAT_FORMAT_FILE_SOURCES and not hashed:
+            j.fail(f"{label}: chat format from a model file that was not hashed")
+
+
 def b0b_refusals(sim: dict) -> set[str]:
     """B0b's refusals recomputed from the record alone (AT3 (a), R2-DSF3), with this gate's own code: I7's six
     clauses, the identity-sum balance, AT1 (every AUT-serial entry ``local_file``; ``local_file_late`` is its own
-    reason), AT2 (one distinct (identity, identity_source, model, served_id)), AT6 (``session_index == 0``), the window
-    flags and a citable ``finish_reason``. ``aut_worker_router_mismatch`` is writer-only and never recomputed."""
+    reason), AT2 (one distinct ``ONE_MODEL_FIELDS``; the chat-format pair is absent before schema 6, so equal),
+    AT6 (``session_index == 0``), the window flags and a citable ``finish_reason``. ``aut_worker_router_mismatch`` is writer-only and never recomputed."""
     out: set[str] = set()
     if sim.get("serving_captured") is not True:
         out.add("serving_not_captured")
@@ -668,11 +698,8 @@ def b0b_refusals(sim: dict) -> set[str]:
             if "local_file_late" in sources:
                 out.add("aut_identity_late")
             if (
-                len(
-                    {(e.get("identity"), e.get("identity_source"), e.get("model"), e.get("served_id")) for e in entries}
-                )
-                > 1
-            ):
+                len({repr([e.get(k) for k in ONE_MODEL_FIELDS]) for e in entries}) > 1
+            ):  # repr: a malformed value may be a list
                 out.add("multiple_aut_identities")
     if not done:
         out.add("no_completed_aut_dispatch")

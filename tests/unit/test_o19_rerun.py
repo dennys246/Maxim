@@ -3784,15 +3784,18 @@ def test_c4_double_prime_restates_the_gate_functions_it_was_pinned_against() -> 
         for f in (
             R.judge_b0_fields,
             R.judge_b0_router,
+            R.judge_chat_formats,
             R.judge_b0b_attribution,
             R.b0b_refusals,
             R.judge_run_evidence_shape,
         )
     )
     assert (
-        hashlib.sha256(src.encode()).hexdigest() == "4220a824ad48751ad30f47a8a5b8b6beeadc3eaaf8887d1b217346704e3b10ba"
+        hashlib.sha256(src.encode()).hexdigest() == "2ce95f94d214b71702ab035ab8a490ef5b0b54d0e8a085e713e24c4d3bedab30"
     )
     assert v.B0_OUTCOMES == R.B0_OUTCOMES and v.B0_IDENTITY_SOURCES == R.B0_IDENTITY_SOURCES
+    assert v.CHAT_FORMAT_SOURCES == R.CHAT_FORMAT_SOURCES and v.ONE_MODEL_FIELDS == R.ONE_MODEL_FIELDS
+    assert v.CHAT_FORMAT_FILE_SOURCES == R.CHAT_FORMAT_FILE_SOURCES
     assert v.B0_SHA_SOURCES == R.B0_SHA_SOURCES and v.B0B_VALUES == R.B0B_VALUES
     assert v.B0B_REASONS == set(R.B0B_REASONS) and v._B0B_COLLIDING == R.B0B_COLLIDING_IDS
     assert v.RUN_EVIDENCE_KEYS == R.RUN_EVIDENCE_KEYS and v.RUN_EVIDENCE_CHANNEL_KEYS == R.RUN_EVIDENCE_CHANNEL_KEYS
