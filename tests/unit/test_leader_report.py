@@ -385,6 +385,17 @@ def test_an_odd_llm_json_neither_raises_nor_reports(content, capsys) -> None:
     assert "cloud provider" not in _shown(capsys)
 
 
+def test_an_unknown_prompt_style_does_not_silence_it(monkeypatch) -> None:
+    """Its own check refuses the run (#2097); this report must still name the cloud model."""
+    from maxim.runtime.config_loader import load_config
+    from maxim.runtime.leader_report import cloud_report
+
+    apply_mesh_setup(DOWN, MESH_KEY)
+    _llm_json(**OPEN, profile=CLOUD)
+    monkeypatch.setenv("MAXIM_LLM_PROMPT_STYLE", "llama3")
+    assert cloud_report(load_config()) is not None
+
+
 def test_the_machine_the_build_was_given_decides(caplog) -> None:
     from maxim.runtime.capabilities import RuntimeCapabilities
     from maxim.runtime.config_loader import load_config

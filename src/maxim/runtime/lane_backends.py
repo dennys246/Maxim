@@ -1949,6 +1949,7 @@ def _placement_entry_to_provider(entry: ProviderPlacement, key: str) -> tuple[di
         "model_path": lc.model_path,
         "n_ctx": lc.n_ctx,
         "prompt_style": lc.prompt_style,
+        "prompt_style_omitted": lc.prompt_style_omitted,  # the router warns (#2097)
     }
     if entry.timeout_s is not None:
         prov["timeout_s"] = float(entry.timeout_s)

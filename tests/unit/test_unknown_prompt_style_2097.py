@@ -150,10 +150,81 @@ def test_a_call_with_an_unknown_style_raises_and_never_tries_the_next_provider()
     assert first.prompts == second.prompts == []
 
 
-def test_a_blank_provider_style_uses_the_models_own() -> None:
+def test_a_blank_provider_setting_uses_the_sessions_own() -> None:
     router, (first, _second) = _two_provider_router("  ")
     assert router.generate("hi") == "text"
     assert "<|im_start|>" in first.prompts[0]
+    fields = ("model", "model_base", "model_path", "prompt_style")
+    for blank in ("  ", "", None):
+        built = router._build_provider_config({"type": "llama_cpp", **dict.fromkeys(fields, blank)})
+        assert [getattr(built, f) for f in fields] == [getattr(router.cfg, f) for f in fields]
+
+
+@pytest.fixture
+def style_warnings(monkeypatch, caplog):
+    monkeypatch.setattr("maxim.models.language.prompt_formats._warned_files", set())
+    caplog.set_level(logging.WARNING)
+
+    def build(cfg: LLMConfig) -> list[str]:
+        """The warnings a router gives when it builds each of its backends (no model is loaded)."""
+        caplog.clear()
+        router = LLMRouter(dataclasses.replace(cfg, enabled=True))
+        for key in router._providers:
+            router._get_backend_for_provider(key)
+        return [r.getMessage() for r in caplog.records if "No prompt_style is set" in r.getMessage()]
+
+    return build
+
+
+def test_a_model_file_with_no_style_is_warned_about_once(llm_json, style_warnings) -> None:
+    llm_json({"profiles": {"mine": {"model_path": "/m/mine.gguf"}}})
+    cfg = load_llm_config(profile_override="mine")
+    assert cfg.prompt_style == "mistral_instruct"  # unchanged: only the silence is gone
+    (said,) = style_warnings(cfg)
+    assert "/m/mine.gguf" in said and "'mistral_instruct'" in said and "chatml" in said
+    assert style_warnings(cfg) == []
+
+
+def test_a_provider_with_its_own_file_and_no_style_is_warned_about(llm_json, style_warnings) -> None:
+    llm_json({"providers": {"own": {"type": "llama_cpp", "model_path": "/m/own.gguf"}}})
+    (said,) = style_warnings(load_llm_config(profile_override=_profile("chatml")))
+    assert "/m/own.gguf" in said and "'chatml'" in said
+
+
+@pytest.mark.parametrize(
+    ("payload", "profile"),
+    [
+        ({}, None),
+        ({}, "no-such-profile"),
+        ({"profiles": {"mine": {"model_path": "/m/a.gguf", "prompt_style": "chatml"}}}, "mine"),
+        ({"prompt_style": "chatml", "profiles": {"mine": {"model_path": "/m/a.gguf"}}}, "mine"),
+        ({"providers": {"p": {"type": "llama_cpp", "model_path": "/m/a.gguf", "prompt_style": "phi"}}}, None),
+        (
+            {
+                "profiles": {"mine": {"model_path": "/m/a.gguf"}},
+                "providers": {"s": {"type": "maxim_peer", "base_url": "http://127.0.0.1:1/v1", "model": "m"}},
+            },
+            "mine",
+        ),
+    ],
+    ids=["default", "typo", "own-style", "root-style", "provider-style", "served"],
+)
+def test_no_style_warning_when_the_format_is_right_or_unused(llm_json, style_warnings, payload, profile) -> None:
+    llm_json(payload)
+    assert style_warnings(load_llm_config(profile_override=profile)) == []
+
+
+def test_a_fallback_placement_keeps_the_omission(llm_json, style_warnings) -> None:
+    from maxim.runtime.lane_backends import _placement_entry_to_provider
+    from maxim.runtime.worker_pool import Origin, ProviderPlacement
+
+    llm_json({"profiles": {"mine": {"model_path": "/m/mine.gguf"}}})
+    placement = ProviderPlacement(origin=Origin.LOCAL, model="mine")
+    provider, is_cloud = _placement_entry_to_provider(placement, "fallback-1")
+    assert not is_cloud
+    session = load_llm_config(profile_override=_profile("chatml"))
+    (said,) = style_warnings(dataclasses.replace(session, providers={"fallback-1": provider}))
+    assert "/m/mine.gguf" in said and "'mistral_instruct'" in said
 
 
 def test_a_router_built_outside_a_lane_manager_is_refused_too(monkeypatch) -> None:
@@ -163,13 +234,6 @@ def test_a_router_built_outside_a_lane_manager_is_refused_too(monkeypatch) -> No
     with pytest.raises(PromptStyleUnknown):
         consented_router(dataclasses.replace(LLMConfig(), enabled=True), interactive=False)
     assert consented_router(dataclasses.replace(LLMConfig(), enabled=False), interactive=False) == (None, LLM_DISABLED)
-
-
-def test_the_leader_report_still_reads_the_tiers(llm_json, monkeypatch) -> None:
-    from maxim.runtime.lane_models import require_valid_llm_sections
-
-    monkeypatch.setenv("MAXIM_LLM_PROMPT_STYLE", "llama3")
-    assert require_valid_llm_sections() == ({}, {})
 
 
 def test_every_start_path_refuses_and_doctor_reports(llm_json, monkeypatch) -> None:

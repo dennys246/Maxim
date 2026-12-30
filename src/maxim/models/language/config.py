@@ -917,6 +917,9 @@ class LLMConfig:
     # at the backend stays env > this field, matching CLI > env > config.
     # Never persisted; runtime-ephemeral (config.json stores only refs).
     api_key: str = field(default="", repr=False)  # a credential: never in a repr
+    # No source set a style for the model file this config names, so ``prompt_style`` is only the default (#2097). The
+    # router warns when it builds an in-process backend from it.
+    prompt_style_omitted: bool = False
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -1191,10 +1194,19 @@ def _stop_tokens(value: Any, default: tuple[str, ...]) -> tuple[str, ...]:
 
 def _first_set(env_name: str, key: str, sources: tuple[dict[str, Any], ...]) -> str:
     """The first value that is set: the env var, then ``key`` in each source (llm.json's profile entry, its root, the
-    built-in profile); "" when none is. Blank or null is not a choice: a blank env var used to replace the profile's own
-    prompt style, model or file with the default Mistral model's (#2097)."""
+    built-in profile); "" when none is. A blank, null or false one is not a choice: a blank env var used to replace the
+    profile's own value with a default (#2097)."""
     choices = (os.getenv(env_name), *(src.get(key) for src in sources))
-    return next((text for c in choices if c is not None and (text := str(c).strip())), "")
+    return next((text for c in choices if c and (text := str(c).strip())), "")
+
+
+def _prompt_style(sources: tuple[dict[str, Any], ...]) -> tuple[str, bool]:
+    """The prompt style, and whether it was omitted for a model file the config names: nothing says that file expects
+    the default (Mistral) format. With no file named, the default model is used and the default format is right."""
+    if style := _first_set("MAXIM_LLM_PROMPT_STYLE", "prompt_style", sources):
+        return style, False
+    names_a_file = any(_first_set(f"MAXIM_LLM_{key.upper()}", key, sources) for key in ("model_path", "model_base"))
+    return LLMConfig().prompt_style, names_a_file
 
 
 _warned_quantizations: set[str] = set()
@@ -1379,7 +1391,7 @@ def load_llm_config(profile_override: str | None = None, *, backend_override: st
         except Exception:
             n_threads = None
 
-    prompt_style = _first_set("MAXIM_LLM_PROMPT_STYLE", "prompt_style", sources) or default.prompt_style
+    prompt_style, prompt_style_omitted = _prompt_style(sources)
 
     stop = _stop_tokens(profile_cfg.get("stop", raw.get("stop", builtin.get("stop"))), default.stop)
 
@@ -1419,6 +1431,7 @@ def load_llm_config(profile_override: str | None = None, *, backend_override: st
         model_path=model_path or default.model_path,
         quantization=quantization,
         prompt_style=prompt_style,
+        prompt_style_omitted=prompt_style_omitted,
         stop=stop or default.stop,
         n_ctx=int(n_ctx),
         max_tokens=int(max_tokens),

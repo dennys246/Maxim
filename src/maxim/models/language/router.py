@@ -33,7 +33,7 @@ from maxim.models.language.token_counter import (
     TokenCounter,
     _LazyTokenCounter,
 )
-from maxim.models.language.prompt_formats import PROMPT_SEGMENT_DELIMITER, _build_prompt
+from maxim.models.language.prompt_formats import PROMPT_SEGMENT_DELIMITER, _build_prompt, warn_if_style_was_never_set
 from maxim.models.language.json_parser import _extract_json_object
 from maxim.models.language.llama_backend import _LlamaCppBackend
 from maxim.models.language.config import LLMConfig, load_llm_config
@@ -684,16 +684,18 @@ class LLMRouter:
             stop = tuple(s.strip() for s in stop_val.split(",") if s.strip())
         else:
             stop = tuple(self.cfg.stop)
-        return replace(
+        built = replace(
             self.cfg,
             backend=str(backend or self.cfg.backend),
-            model=str(model or self.cfg.model),
-            model_base=str(model_base or self.cfg.model_base),
-            model_path=str(model_path or self.cfg.model_path),
+            model=str(model or "").strip() or self.cfg.model,
+            model_base=str(model_base or "").strip() or self.cfg.model_base,
+            model_path=str(model_path or "").strip() or self.cfg.model_path,
             n_ctx=int(n_ctx or self.cfg.n_ctx),
             prompt_style=str(prompt_style or "").strip() or self.cfg.prompt_style,
             stop=stop,
         )
+        warn_if_style_was_never_set(built, provider_cfg, self.cfg)
+        return built
 
     def _default_provider(self) -> str:
         if self._routing_policy.provider_priority:
@@ -1766,7 +1768,7 @@ class LLMRouter:
             )
             if text:
                 return text, usage, "success"
-        except (OptionalDependencyError, PromptStyleUnknown):  # PromptStyleUnknown: a setup error too (#2097)
+        except (OptionalDependencyError, PromptStyleUnknown):  # PromptStyleUnknown: a config error, no fallback (#2097)
             # A requested backend's optional dependency is NOT installed. This
             # is a SETUP error, categorically different from the transient
             # BackendError failures below (which all mean "try the next
@@ -2580,8 +2582,8 @@ Return JSON exactly like:
 
         Raises:
             ModelInferenceError: the router is disabled, the dispatch raised, or it produced no text (every provider
-                failed, the session cost ceiling, a held inference lock). ``LeaderRefusal`` and ``OfflineRefusal``
-                propagate as themselves.
+                failed, the session cost ceiling, a held inference lock). ``LeaderRefusal``, ``OfflineRefusal`` and
+                ``PromptStyleUnknown`` propagate as themselves.
             LLMCallStopped: (a ``ModelInferenceError``) no text while a process stop is requested: the call was
                 refused or abandoned at the stop (#1438 PR 1c). A real failure that coincides with a stop reads as
                 one too; the process is stopping either way.
