@@ -2596,8 +2596,8 @@ def _chosen_profile(cfg: Any) -> str | None:
 
     with _lane_env_lock:
         written = _lane_env_written.get("MAXIM_LLM_PROFILE")
-        outdated = written is not None and _lane_env_generation != config_generation()
-    if outdated and os.environ.get("MAXIM_LLM_PROFILE") == written[1]:
+        outdated = _lane_env_generation != config_generation()
+    if outdated and written is not None and os.environ.get("MAXIM_LLM_PROFILE") == written[1]:
         return (written[0] or "").strip() or cfg.llm.profile
     return resolve_setting("llm.profile", config=cfg)[0]
 
@@ -2648,8 +2648,8 @@ def saved_cloud_model_refusal() -> str | None:
     saved = f"The cloud model you set up, {placed[0].model!r},"
     if cloud_switch() is False:
         return f"{saved} is switched off.\n  Fix: maxim config set cloud.enabled true, or pass model= a local one"
-    others = [chosen, os.environ.get("MAXIM_CLOUD_FALLBACK_MODEL", "").strip()]
-    others = [get_profile(normalize_llm_profile(name)) for name in others if name]
+    names = [chosen, os.environ.get("MAXIM_CLOUD_FALLBACK_MODEL", "").strip()]
+    others = [get_profile(normalize_llm_profile(name)) for name in names if name]
     if placed[0].url or any(other and cloud_profile_refusal(other) is None for other in others):
         return None
     profile = dict(get_profile(normalize_llm_profile(placed[0].model)) or {})
