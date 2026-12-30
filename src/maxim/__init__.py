@@ -100,6 +100,8 @@ _API_TYPES = {
     "RunDirAmbiguous": "maxim.exceptions",
     # Leaf, exported because a stable verb raises it: imagine(resume=) on a session that does not exist (#932).
     "RunDirNotFound": "maxim.exceptions",
+    # Leaf, exported because a stable verb raises it: imagine(resume=) whose saved memory does not load (#2066).
+    "ResumeStoreUnloadable": "maxim.exceptions",
     "PlanningError": "maxim.exceptions",
     "HardwareError": "maxim.exceptions",
     "MaximRuntimeError": "maxim.exceptions",
@@ -167,6 +169,7 @@ __all__ = [
     "StoreOverwriteRefused",
     "RunDirAmbiguous",
     "RunDirNotFound",
+    "ResumeStoreUnloadable",
     "PlanningError",
     "HardwareError",
     "MaximRuntimeError",
