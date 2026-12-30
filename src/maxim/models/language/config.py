@@ -1189,6 +1189,34 @@ def _stop_tokens(value: Any, default: tuple[str, ...]) -> tuple[str, ...]:
     return tuple(default)
 
 
+def _prompt_style(profile_cfg: dict[str, Any], raw: dict[str, Any], builtin: dict[str, Any]) -> str:
+    """The first prompt style that is set: env, llm.json's profile entry, its root, then the built-in profile. A blank
+    one is not a choice: a blank env var used to replace the profile's own style with the Mistral default (#2097)."""
+    env = os.getenv("MAXIM_LLM_PROMPT_STYLE")
+    choices = (env, *(src.get("prompt_style") for src in (profile_cfg, raw, builtin)))
+    return next((text for c in choices if c is not None and (text := str(c).strip())), "")
+
+
+def require_known_prompt_styles() -> None:
+    """Refuse a run whose ``MAXIM_LLM_PROMPT_STYLE`` or llm.json names a prompt style Maxim doesn't know (#2097).
+
+    Raises :class:`~maxim.exceptions.PromptStyleUnknown`. Called by ``runtime/lane_models.py::require_valid_llm_routing``,
+    so every run entry point and ``maxim doctor`` check it. ``profiles.yml`` styles are checked when that file loads."""
+    from maxim.models.language.prompt_formats import require_prompt_style
+
+    found: list[tuple[str, Any]] = [("MAXIM_LLM_PROMPT_STYLE", os.getenv("MAXIM_LLM_PROMPT_STYLE"))]
+    raw = _read_discovered_llm_config()
+    found.append(("llm.json prompt_style", raw.get("prompt_style")))
+    for section in ("profiles", "providers"):
+        entries = raw.get(section)
+        for name, entry in (entries if isinstance(entries, dict) else {}).items():
+            if isinstance(entry, dict):
+                found.append((f"llm.json {section}.{name}.prompt_style", entry.get("prompt_style")))
+    for source, style in found:
+        if style is not None and str(style).strip():
+            require_prompt_style(style, source)
+
+
 def load_llm_config(profile_override: str | None = None, *, backend_override: str | None = None) -> LLMConfig:
     """``backend_override`` is read instead of ``MAXIM_LLM_BACKEND`` ("" for none), for a reader that runs before a
     router build exports config.json's ``llm.backend``, or after an earlier one did (``leader_report``)."""
@@ -1365,13 +1393,7 @@ def load_llm_config(profile_override: str | None = None, *, backend_override: st
         except Exception:
             n_threads = None
 
-    prompt_style = str(
-        os.getenv(
-            "MAXIM_LLM_PROMPT_STYLE",
-            profile_cfg.get("prompt_style", raw.get("prompt_style", builtin.get("prompt_style", default.prompt_style))),
-        )
-        or default.prompt_style
-    ).strip()
+    prompt_style = _prompt_style(profile_cfg, raw, builtin) or default.prompt_style
 
     stop = _stop_tokens(profile_cfg.get("stop", raw.get("stop", builtin.get("stop"))), default.stop)
 
@@ -1410,7 +1432,7 @@ def load_llm_config(profile_override: str | None = None, *, backend_override: st
         model_base=model_base or default.model_base,
         model_path=model_path or default.model_path,
         quantization=quantization,
-        prompt_style=prompt_style or default.prompt_style,
+        prompt_style=prompt_style,
         stop=stop or default.stop,
         n_ctx=int(n_ctx),
         max_tokens=int(max_tokens),

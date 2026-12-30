@@ -112,7 +112,23 @@ def list_prompt_styles() -> list[str]:
     return sorted(_PROMPT_BUILDERS.keys())
 
 
+def _style_key(style: object) -> str:
+    return str(style or "").strip().lower().replace("-", "_")
+
+
+def require_prompt_style(style: object, source: str) -> str:
+    """``style``'s builder key, or ``PromptStyleUnknown`` naming ``source`` and the valid styles (#2097). An unknown
+    style used to get the Mistral format, so a model trained on another one was prompted wrongly without a warning."""
+    from maxim.exceptions import PromptStyleUnknown
+
+    key = _style_key(style)
+    if key not in _PROMPT_BUILDERS:
+        raise PromptStyleUnknown(
+            f"{source}: {style!r} is not a prompt style Maxim knows (one of {', '.join(list_prompt_styles())})"
+        )
+    return key
+
+
 def _build_prompt(cfg: object, system: str, user: str) -> str:
-    style = str(getattr(cfg, "prompt_style", "") or "").strip().lower().replace("-", "_")
-    builder = _PROMPT_BUILDERS.get(style, _mistral_instruct_prompt)
-    return builder(system, user)
+    style = require_prompt_style(getattr(cfg, "prompt_style", None), "the model config's prompt_style")
+    return _PROMPT_BUILDERS[style](system, user)

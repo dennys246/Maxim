@@ -643,13 +643,15 @@ def require_valid_llm_routing() -> tuple[dict[str, dict], dict[str, dict]]:
 
     Raises :class:`~maxim.exceptions.LLMRoutingConfigInvalid` for an llm.json that does not parse, a malformed
     ``tiers`` entry, a field no lane reads yet, and any ``functions`` entry: no production code asks the function
-    router for a route (#1833), so an entry there would change nothing. Its callers are the run entry points, like
+    router for a route (#1833), so an entry there would change nothing. An unknown prompt style, in llm.json or
+    ``MAXIM_LLM_PROMPT_STYLE``, raises its subclass ``PromptStyleUnknown`` (#2097). Its callers are the run entry points, like
     ``config.require_valid_user_profiles``: ``cli._main_impl`` before its mode dispatch, and
     ``lane_backends._router_build_preflight``. ``maxim doctor`` reports it instead (``doctor/checks.py``).
     """
-    from maxim.models.language.config import llm_json_routing_sections
+    from maxim.models.language.config import llm_json_routing_sections, require_known_prompt_styles
 
     tiers, functions = llm_json_routing_sections()
+    require_known_prompt_styles()
     if functions:
         raise _invalid(
             "functions",

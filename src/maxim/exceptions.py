@@ -994,6 +994,18 @@ class LLMRoutingConfigInvalid(InvalidConfigError):
     event = "llm_routing_invalid"  # the CLI's warning event for this refusal (CONFIG_REFUSALS)
 
 
+class PromptStyleUnknown(LLMRoutingConfigInvalid):
+    """A configured prompt style is not one Maxim can build a prompt in (#2097).
+
+    Raised by ``models/language/config.py::require_known_prompt_styles`` when a run starts, and by
+    ``models/language/prompt_formats.py`` for a config built in code. A :class:`LLMRoutingConfigInvalid`, so it is in
+    :data:`CONFIG_REFUSALS` and ``maxim doctor`` reports it.
+    """
+
+    fix_hint = "Use one of the listed names in the setting named above, or remove it to use the model profile's own."
+    event = "prompt_style_unknown"  # the CLI's warning event for this refusal (CONFIG_REFUSALS)
+
+
 class CloudBudgetInvalid(InvalidConfigError):
     """The cloud session budget cannot be read as an amount, so no run can know its spend cap (#2043).
 
@@ -1319,6 +1331,7 @@ __all__ = [
     "MissingConfigError",
     "InvalidConfigError",
     "LLMRoutingConfigInvalid",
+    "PromptStyleUnknown",
     "CloudLaneUnserved",
     "CloudBudgetInvalid",
     "CONFIG_REFUSALS",
