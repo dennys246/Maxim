@@ -2376,13 +2376,24 @@ def _restore_persisted_profile(has_peer_config: bool, logger: Any | None) -> Non
     Called only from :func:`_apply_lane_config_to_env`, inside its lock. The restored value is state derived from
     the config of the moment, recorded like the lane projection's own writes (#1411): a box with a persisted model whose first build ran before a mesh setup would otherwise keep the local
     profile after the setup, and _apply_local_llm_override would clear the new leader URL.
+
+    A placement saved in config.json is skipped the same way (#2075): a cloud model set up after an earlier ``--llm``
+    must answer, so the remembered model does not outrank it either. ``--llm`` typed for a run still does.
     """
-    if not os.environ.get("MAXIM_LLM_PROFILE", "").strip() and not has_peer_config:
-        _persisted = _read_persisted_model()
-        if _persisted:
-            _project_env("MAXIM_LLM_PROFILE", _persisted)
-            if logger is not None:
-                logger.info("Restored persisted model preference: %s", _persisted)
+    if os.environ.get("MAXIM_LLM_PROFILE", "").strip() or has_peer_config:
+        return
+    _persisted = _read_persisted_model()
+    if not _persisted:
+        return
+    from maxim.runtime.config_loader import load_config
+
+    if load_config().lanes.large.placement:
+        if logger is not None:
+            logger.info("Persisted model preference %s not restored: a large-lane placement is saved", _persisted)
+        return
+    _project_env("MAXIM_LLM_PROFILE", _persisted)
+    if logger is not None:
+        logger.info("Restored persisted model preference: %s", _persisted)
 
 
 def _require_valid_user_profiles() -> None:
