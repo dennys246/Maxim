@@ -1133,6 +1133,7 @@ jobs:
             | grep -vE "^tests/unit/test_1806_pr2b_ii_embody\.py:" \
             | grep -vE "^tests/unit/test_mesh_setup_over_cloud\.py:" \
             | grep -vE "^tests/unit/test_cpu_default_keeps_leader\.py:" \
+            | grep -vE "^tests/unit/test_leader_report\.py:" \
             || true)
           if [ -n "$CONFIG_WRITER_MATCHES" ]; then
             echo "ERROR: new caller of config_writer.write_config / mutate_config / set_field / downgrade_config / restore_preserved detected (config_unification.md IM2)"
@@ -1156,6 +1157,7 @@ jobs:
             | grep -vE "^tests/unit/test_console_cloud_setup_2043\.py:" \
             | grep -vE "^tests/unit/test_mesh_setup_over_cloud\.py:" \
             | grep -vE "^tests/unit/test_cpu_default_keeps_leader\.py:" \
+            | grep -vE "^tests/unit/test_leader_report\.py:" \
             || true)
           if [ -n "$SETUP_VERB_MATCHES" ]; then
             echo "ERROR: new caller of apply_mesh_setup / apply_cloud_setup detected (single-writer boundary, post-merge round 2026-07-26)"

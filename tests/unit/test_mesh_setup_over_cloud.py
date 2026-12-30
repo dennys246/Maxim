@@ -334,6 +334,7 @@ def test_a_cloud_model_set_by_hand_beside_a_leader_is_reported(caplog, capsys, p
     from maxim.runtime.config_writer import set_field
 
     apply_mesh_setup(LEADER, MESH_KEY)
+    set_field("llm.enabled", "true")  # a cloud setup leaves this on; with the LLM off nothing is sent
     set_field("llm.profile", profile)
     assert _reports(caplog) == (False, False)  # the cloud is not open
     set_field("cloud.enabled", "true")
@@ -348,6 +349,7 @@ def test_the_report_is_there_when_the_leader_is_down(caplog, monkeypatch) -> Non
     from maxim.runtime.config_writer import set_field
 
     apply_mesh_setup("http://127.0.0.1:9/v1", MESH_KEY)  # nothing listens there
+    set_field("llm.enabled", "true")
     set_field("llm.profile", "claude-sonnet-4-6")
     set_field("cloud.enabled", "true")
     monkeypatch.delenv("MAXIM_SKIP_REMOTE_PROBE")
