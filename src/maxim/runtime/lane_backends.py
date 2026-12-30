@@ -2589,24 +2589,30 @@ def _remote_url_tiers(cfg: Any) -> frozenset[str]:
     return frozenset(tiers or ({"large"} if read_peer_config() is not None else ()))
 
 
-def _config_the_build_reads() -> Any:
-    """The config a build started now projects, with that projection in place, so a question asked before the build gets
-    the build's answer: neither a newer file (written by another process, read here only after a restart) nor a
-    projection of an older one. Raises ``ConfigurationError`` for a malformed config.json, as the build does."""
-    from maxim.runtime.config_loader import get_config
+def _chosen_profile(cfg: Any) -> str | None:
+    """``llm.profile`` as the next build resolves it. A ``MAXIM_LLM_PROFILE`` that a projection of an older config wrote
+    is not the user's: the build undoes it first (:func:`_undo_lane_env_projection`), so config.json answers."""
+    from maxim.runtime.config_loader import config_generation, resolve_setting
 
-    cfg = get_config()
     with _lane_env_lock:
-        _apply_lane_config_to_env_locked(None)
-        return _lane_env_cfg if _lane_env_cfg is not None else cfg
+        written = _lane_env_written.get("MAXIM_LLM_PROFILE")
+        outdated = written is not None and _lane_env_generation != config_generation()
+    if outdated and os.environ.get("MAXIM_LLM_PROFILE") == written[1]:
+        return written[0] or cfg.llm.profile
+    return resolve_setting("llm.profile", config=cfg)[0]
 
 
 def large_lane_is_set_up() -> bool:
     """Whether the user set up what serves the large lane: a saved placement, or a leader. With one, a Python entry point
     called with no model hands its build none (#2087). Unlike :func:`_setup_outranks_local`, a URL on the medium or small
     lane alone does not count, since the build would then pick a large model of its own; and an exported large URL counts
-    while ``MAXIM_DISABLE_PEER_CONFIG`` keeps the saved leader out, since the lane reads it from the environment."""
-    cfg = _config_the_build_reads()
+    while ``MAXIM_DISABLE_PEER_CONFIG`` keeps the saved leader out, since the lane reads it from the environment.
+
+    Reads only, and reads the process's config (``get_config``), where the build takes its placements from: a config
+    another process saved is seen after a restart. A no lets the caller name a model, which any build then serves."""
+    from maxim.runtime.config_loader import get_config
+
+    cfg = get_config()
     if cfg.lanes.large.placement:
         return True
     if _peer_config_disabled():
@@ -2617,7 +2623,7 @@ def large_lane_is_set_up() -> bool:
 def saved_cloud_model_refusal() -> str | None:
     """Why the large lane's saved cloud model cannot answer, or None: the cloud switched off, no API key, or its SDK
     missing. Asked before a run, since the router builds either way and then fails every call. Not asked of a lane with
-    another way to answer: a second placement, ``cloud.fallback_model``, or an ``llm.profile`` that can run. A placement
+    another way to answer: a second placement, or a ``MAXIM_CLOUD_FALLBACK_MODEL`` or ``llm.profile`` that can run. A placement
     with its own URL needs no provider key (a gateway may take none)."""
     from maxim.models.language.config import (
         cloud_profile_refusal,
@@ -2626,21 +2632,21 @@ def saved_cloud_model_refusal() -> str | None:
         normalize_llm_profile,
         profile_cloud_flag,
     )
-    from maxim.runtime.config_loader import resolve_api_key_ref, resolve_setting
+    from maxim.runtime.config_loader import get_config, resolve_api_key_ref
 
-    cfg = _config_the_build_reads()
+    cfg = get_config()
     placed = cfg.lanes.large.placement
     if len(placed) != 1 or placed[0].origin != Origin.CLOUD.value or not placed[0].model:
         return None
-    if resolve_setting("cloud.fallback_model", config=cfg)[0]:
-        return None
-    chosen = resolve_setting("llm.profile", config=cfg)[0]
+    chosen = _chosen_profile(cfg)
     if chosen and profile_cloud_flag(chosen) is not True:
         return None
     saved = f"The cloud model you set up, {placed[0].model!r},"
     if cloud_switch() is False:
         return f"{saved} is switched off.\n  Fix: maxim config set cloud.enabled true, or pass model= a local one"
-    if placed[0].url or (chosen and cloud_profile_refusal(get_profile(normalize_llm_profile(chosen)) or {}) is None):
+    others = [chosen, os.environ.get("MAXIM_CLOUD_FALLBACK_MODEL", "").strip()]
+    others = [get_profile(normalize_llm_profile(name)) for name in others if name]
+    if placed[0].url or any(other and cloud_profile_refusal(other) is None for other in others):
         return None
     profile = dict(get_profile(normalize_llm_profile(placed[0].model)) or {})
     if resolve_api_key_ref(placed[0].api_key_ref):

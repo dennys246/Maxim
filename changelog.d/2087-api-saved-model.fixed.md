@@ -7,7 +7,8 @@
     as passed: it no longer gives way to the remembered model, and it is remembered in its place.
   - A local model in `MAXIM_LLM_PROFILE` or `llm.profile` goes before the saved setup, as on the command line. With
     nothing set up, these calls still do not read either one.
-  - A saved cloud model that is switched off, or has no API key or SDK, raises `ConfigurationError` before the run.
+  - A saved cloud model that is switched off, or has no API key or SDK, raises `ConfigurationError` before the run,
+    unless something else can answer (a second placement, a cloud fallback model) or it has its own URL.
   - With a leader set up that is down and no local model on disk, `imagine()`, `campaign()` and `research()` raise
     `LocalModelUnavailable` (a `ConfigurationError`), as before, and do not go on without a model.
   - Offline (`MAXIM_OFFLINE`, `llm.offline`), a call with no `model` is refused when a cloud model or leader is set
@@ -18,5 +19,4 @@
     `MAXIM_DISABLE_PEER_CONFIG` set too, on the command line as well. That switch is for the saved leader.
   - With no `model` passed, `Session.model` names the model that served the run. So does the orchestrator model in a
     research result, unless `aut_model` was passed (it is then empty).
-  - As elsewhere, a setup saved from another process (`maxim peer connect` beside an open notebook) is used after a
-    restart.
+  - After saving a setup from another process (`maxim peer connect` beside an open notebook), restart the notebook.

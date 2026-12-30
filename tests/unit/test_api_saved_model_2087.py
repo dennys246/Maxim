@@ -269,6 +269,11 @@ def test_a_fallback_or_a_local_choice_lifts_the_refusal(monkeypatch) -> None:
     assert saved_cloud_model_refusal()
     monkeypatch.setenv("MAXIM_CLOUD_FALLBACK_MODEL", "gpt-4o")
     assert saved_cloud_model_refusal() is None
+    monkeypatch.delenv("OPENAI_API_KEY")  # a fallback with no key answers nothing
+    assert saved_cloud_model_refusal()
+    monkeypatch.setenv("OPENAI_API_KEY", "sk-test")
+    set_field("cloud.enabled", False)
+    assert "switched off" in saved_cloud_model_refusal()
 
 
 @pytest.mark.parametrize("entry", ["imagine", "campaign", "research"])
@@ -337,6 +342,37 @@ def test_a_setup_another_process_wrote_is_not_half_seen(built) -> None:
     assert built("run")[0] == ("local", DEFAULT)
     config_path().write_bytes(after)  # behind this process's back
     assert built("run")[0] == ("local", DEFAULT)
+
+
+def test_a_cloud_model_saved_elsewhere_before_the_first_build_is_not_half_seen(built) -> None:
+    from maxim.runtime.config_loader import config_path, get_config, invalidate_config_cache
+
+    set_field("llm.auto_download", False)
+    before = config_path().read_bytes()
+    apply_cloud_setup("anthropic", "claude-sonnet", "sk-ant-test")
+    after = config_path().read_bytes()
+    config_path().write_bytes(before)
+    invalidate_config_cache()
+    get_config()  # read once, nothing built yet: the first projection reads the file, the placements this cache
+    config_path().write_bytes(after)
+    assert built("run")[0] == ("local", DEFAULT)
+
+
+@pytest.mark.parametrize("setup", [False, True])
+def test_the_question_changes_nothing(monkeypatch, setup: bool) -> None:
+    """A write before ``_enable_llm_for_run`` made ``llm.enabled: false`` switch these runs' model off."""
+    import os
+
+    from maxim.runtime.lane_backends import large_lane_is_set_up, saved_cloud_model_refusal
+
+    set_field("llm.enabled", False)
+    set_field("llm.profile", REMEMBERED)
+    if setup:
+        apply_mesh_setup(LEADER, MESH_KEY)
+    before = dict(os.environ)
+    assert large_lane_is_set_up() is setup
+    assert saved_cloud_model_refusal() is None
+    assert dict(os.environ) == before
 
 
 def test_an_older_configs_local_profile_does_not_hide_the_refusal(built) -> None:
