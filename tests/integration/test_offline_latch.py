@@ -948,6 +948,7 @@ cfg = dataclasses.replace(LLMConfig(), enabled=True, providers={"lane": {
     "allow_local_endpoints": True, "pricing_required": False}})
 router = LLMRouter(cfg)
 fake = MagicMock()
+fake.requires_prompt_formatting = False  # as the peer backend this lane names
 fake.complete.return_value = '{"ok": 1}'
 fake.complete_with_usage.return_value = ('{"ok": 1}', None)
 router._backends["lane"] = fake
