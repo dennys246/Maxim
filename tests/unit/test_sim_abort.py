@@ -486,6 +486,7 @@ def _refusals() -> list[BaseException]:
         ContainmentRootRefused,
         LeaderRefusal,
         LLMRoutingConfigInvalid,
+        ResumeStoreUnloadable,
         SandboxUnavailable,
         StopStillPending,
         UserProfilesInvalid,
@@ -502,6 +503,7 @@ def _refusals() -> list[BaseException]:
         LLMRoutingConfigInvalid("invalid"),
         CloudLaneUnserved("medium", source="--cloud-lane"),  # #1781
         CloudBudgetInvalid("invalid"),  # #2043
+        ResumeStoreUnloadable("not loaded", session="s", failures={"nac": "ValueError: corrupt"}),  # #2066
         StopStillPending("test", refused="simulation"),
         LocalModelUnavailable("some-model"),
         AutRouterUnavailable("some-aut-model", reason="refused"),

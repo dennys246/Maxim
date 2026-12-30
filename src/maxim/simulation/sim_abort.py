@@ -51,7 +51,8 @@ F = TypeVar("F", bound=Callable[..., Any])
 @functools.cache
 def setup_refusals() -> tuple[type[BaseException], ...]:
     """The typed refusals a run's setup raises, summarised at WARNING (round-1 SHOULD-FIX 2): the run stops a caller
-    expects (``EXPECTED_RUN_STOPS``: the security and config refusals, a pending stop) and the two model-build refusals
+    expects (``EXPECTED_RUN_STOPS``: the security and config refusals, a pending stop, an adventure still ending, a resume
+    whose memory did not load) and the two model-build refusals
     ``_build_run_llms`` raises. The ONE setup-refusal set: ``orchestrator._build_run_llms`` releases on exactly these.
     Not ``EXPECTED_RUN_STOPS`` widened: the CLI's campaign branch reads that one. Built on first use (delta round 1,
     D1): importing ``maxim.models.language.types`` runs that package's ``__init__``, which loads the LLM router, and

@@ -1065,6 +1065,7 @@ def imagine(
     Raises:
         RunDirNotFound: ``resume`` names no session (before any model is built; it used to start fresh, #932).
         RunDirAmbiguous: ``resume`` names more than one directory, or is a prefix of more than one session.
+        ResumeStoreUnloadable: a memory store the ``resume`` session saved fails to load; nothing runs (#2066).
     """
     _engage_offline()  # first, before any subprocess or socket (#1315 item 10)
     from maxim.session import Session
