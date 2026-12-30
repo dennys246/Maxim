@@ -951,14 +951,18 @@ def _mock_run_evidence() -> dict:
     return stamp
 
 
+# What a server that applies the model file's own template stamps on every call (#2096).
+_MOCK_CHAT_FORMAT = {"chat_format": "chat_template.default", "chat_format_source": "model_file"}
+
+
 def _mock_b0_fields(index: int, cap: int) -> dict:
     """The B0 serving fields a sim report stamps (C4''), for one router that served every turn, at the schema the writer
-    stamps (4, #1944 PR B): its per-identity counts, the window total, a verdict the gate can reproduce (one router serves
-    both roles, so ``shared_router``; a resumed phase is ``prior_state`` too), and the run-evidence stamp with nothing
-    proved (every value None, the shape the gate checks)."""
+    stamps (6, #2096: each call names its chat format): its per-identity counts, the window total, a verdict the gate
+    can reproduce (one router serves both roles, so ``shared_router``; a resumed phase is ``prior_state`` too), and the
+    run-evidence stamp with nothing proved (every value None, the shape the gate checks)."""
     counts = {"started": cap, "success": cap, "exhausted": 0, "budget_reject": 0, "raised": 0}
     return {
-        "provenance_schema": 5,
+        "provenance_schema": 6,
         "run_evidence": _mock_run_evidence(),
         "serving_captured": True,
         "concurrent_sims": False,
@@ -975,7 +979,15 @@ def _mock_b0_fields(index: int, cap: int) -> dict:
         "llm_calls": {
             "1": {
                 "counts": counts,
-                "entries": [{"n": cap, "identity_source": "local_file", "identity": "a" * 64, "seed_honoured": False}],
+                "entries": [
+                    {
+                        "n": cap,
+                        "identity_source": "local_file",
+                        "identity": "a" * 64,
+                        "seed_honoured": False,
+                        **_MOCK_CHAT_FORMAT,
+                    }
+                ],  # fmt: skip
                 "identities": [{"role": "aut", "agent_id": "sim_aut", "counts": dict(counts)}],
             }
         },
@@ -986,7 +998,7 @@ def _mock_63c_fields(index: int, cap: int) -> dict:
     """What a 63c phase's report adds: the script's content pin and S2''s serving fields on the one router."""
     served = f"/tmp/o19-home-mock/models/LLM/{v.MODEL_GGUF}"
     entry = {"n": cap, "identity_source": "local_file", "identity": v.EXP63C_GGUF_SHA256, "seed_honoured": False,
-             "backend_kind": "peer", "served_id": served}  # fmt: skip
+             "backend_kind": "peer", "served_id": served, **_MOCK_CHAT_FORMAT}  # fmt: skip
     calls = {"1": {**_mock_b0_fields(index, cap)["llm_calls"]["1"], "entries": [entry]}}
     return {"scenario_content_sha256": v.EXP63C_CONTENT_PINS[index], "llm_calls": calls}
 
