@@ -777,11 +777,20 @@ def save_leader(leader_url: str, key_ref: str, remote_model: str | None = None, 
 
     The one writer behind the console's mesh setup and ``maxim peer connect``. A saved placement outranks
     ``remote_url``, so a leader chosen after a cloud setup was ignored and text kept going to the cloud provider: the
-    same write clears what outranks it (:func:`_choices_a_leader_replaces`)."""
+    same write clears what outranks it (:func:`_choices_a_leader_replaces`). With no ``remote_model``, a model saved
+    for another leader is cleared too: calls to the new one asked for the old one's model (#2078). The same leader
+    chosen again, to paste a new key, keeps its model."""
+
+    def replaced(current: MaximConfig) -> frozenset[str]:
+        paths = set(_choices_a_leader_replaces(current))
+        saved_url = (current.lanes.large.remote_url or "").rstrip("/")
+        if not remote_model and saved_url != leader_url.rstrip("/"):
+            paths.add("lanes.large.remote_model")
+        return frozenset(paths)
 
     def mutator(current: MaximConfig) -> MaximConfig:
         new = _apply_field_to_config(current, "role", "peer")
-        for field_path in _choices_a_leader_replaces(current):
+        for field_path in replaced(current):
             new = _apply_field_to_config(new, field_path, _walk_dot_path(MaximConfig(), field_path))
         new = _apply_field_to_config(new, "lanes.large.remote_url", leader_url)
         new = _apply_field_to_config(new, "lanes.large.remote_api_key_ref", key_ref)
@@ -792,7 +801,7 @@ def save_leader(leader_url: str, key_ref: str, remote_model: str | None = None, 
     assigned = {"role", "lanes.large.remote_url", "lanes.large.remote_api_key_ref"}
     if remote_model:
         assigned.add("lanes.large.remote_model")
-    return mutate_config(mutator, path=path, assigned=frozenset(assigned), removed=_choices_a_leader_replaces)[1]
+    return mutate_config(mutator, path=path, assigned=frozenset(assigned), removed=replaced)[1]
 
 
 def _write_secret_ref(secret_path: Path, key: str) -> Path:
