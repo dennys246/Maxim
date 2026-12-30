@@ -66,7 +66,8 @@ def _handle_list_models() -> int:
     care about when picking a model.
     """
     from maxim.models.language.config import iter_profiles, profile_aliases
-    from maxim.runtime.lane_backends import _profile_has_local_file, _read_persisted_model
+    from maxim.runtime.config_writer import placement_resolvable
+    from maxim.runtime.lane_backends import _profile_has_local_file, persisted_model_in_use
 
     local_llama: list[str] = []
     local_torch: list[str] = []
@@ -146,8 +147,9 @@ def _handle_list_models() -> int:
         for line in cloud_other:
             print(line)
 
-    persisted = _read_persisted_model()
-    current = os.environ.get("MAXIM_LLM_PROFILE", "") or persisted or "mistral-7b"
+    persisted = persisted_model_in_use()  # not one a saved placement or leader outranks (#2075)
+    saved, _kind, saved_lane = placement_resolvable()  # a saved cloud model or leader, which the default would hide
+    current = os.environ.get("MAXIM_LLM_PROFILE", "") or persisted or (saved_lane if saved else "mistral-7b")
     print(f"\n═══ Active: {current} ═══")
     print("\nSet model: maxim --llm <model-name>")
     print("Download:  python -m maxim.models.download --llm <model-name>")
