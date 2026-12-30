@@ -13,21 +13,21 @@ import pytest
 
 
 from maxim.runtime.local_server_spawner import LocalServerSpawner
+from maxim.runtime.server_chat_format import CHATML, ServerChatFormat
 
 
 class TestConstruction:
     def test_defaults(self):
-        s = LocalServerSpawner(model_path="/tmp/fake.gguf")
+        s = LocalServerSpawner(chat_format=CHATML, model_path="/tmp/fake.gguf")
         assert s._port == 8100
         assert s._bind_host == "127.0.0.1"
         assert s._n_ctx == 8192
         assert s._n_gpu_layers == -1
-        assert s._chat_format == "chatml"
         assert s.base_url == "http://127.0.0.1:8100/v1"
         assert s.is_running is False
 
     def test_leader_bind_host(self):
-        s = LocalServerSpawner(model_path="/tmp/fake.gguf", bind_host="0.0.0.0")
+        s = LocalServerSpawner(chat_format=CHATML, model_path="/tmp/fake.gguf", bind_host="0.0.0.0")
         # base_url still uses loopback for local client access,
         # even though the bind is public
         assert s.base_url == "http://127.0.0.1:8100/v1"
@@ -36,7 +36,7 @@ class TestConstruction:
 
 class TestStartFailures:
     def test_missing_model_file_returns_none(self, tmp_path):
-        s = LocalServerSpawner(model_path=str(tmp_path / "does-not-exist.gguf"))
+        s = LocalServerSpawner(chat_format=CHATML, model_path=str(tmp_path / "does-not-exist.gguf"))
         url = s.start(timeout_s=1.0)
         assert url is None
         assert s.is_running is False
@@ -44,7 +44,7 @@ class TestStartFailures:
     def test_subprocess_launch_failure_returns_none(self, tmp_path):
         model = tmp_path / "fake.gguf"
         model.write_bytes(b"GGUF")
-        s = LocalServerSpawner(model_path=str(model))
+        s = LocalServerSpawner(chat_format=CHATML, model_path=str(model))
         with patch("subprocess.Popen", side_effect=OSError("command not found")):
             url = s.start(timeout_s=1.0)
         assert url is None
@@ -60,7 +60,7 @@ class TestCommandBuild:
             bind_host="0.0.0.0",
             n_ctx=4096,
             n_gpu_layers=32,
-            chat_format="llama-3",
+            chat_format=ServerChatFormat(("--chat_format", "chat_template.default"), "model_file"),
         )
         cmd = s._build_cmd()
         assert "--model" in cmd and str(model) in cmd
@@ -68,12 +68,12 @@ class TestCommandBuild:
         assert "--host" in cmd and "0.0.0.0" in cmd
         assert "--n_ctx" in cmd and "4096" in cmd
         assert "--n_gpu_layers" in cmd and "32" in cmd
-        assert "--chat_format" in cmd and "llama-3" in cmd
+        assert cmd[cmd.index("--chat_format") + 1] == "chat_template.default"
 
     def test_cmd_turns_off_request_interruption(self, tmp_path):
         """#1609: with llama-cpp-server's default, any request that takes its lock (a keyed /v1/models probe
         included) ends a running stream early. The value must be one the server's own bool parser reads as False."""
-        cmd = LocalServerSpawner(model_path=str(tmp_path / "fake.gguf"))._build_cmd()
+        cmd = LocalServerSpawner(chat_format=CHATML, model_path=str(tmp_path / "fake.gguf"))._build_cmd()
         assert cmd.count("--interrupt_requests") == 1
         value = cmd[cmd.index("--interrupt_requests") + 1]
         assert value == "false"
@@ -86,14 +86,14 @@ class TestCommandBuild:
 class TestApiKey:
     def test_api_key_not_in_cmd_by_default(self, tmp_path):
         model = tmp_path / "fake.gguf"
-        s = LocalServerSpawner(model_path=str(model))
+        s = LocalServerSpawner(chat_format=CHATML, model_path=str(model))
         cmd = s._build_cmd()
         assert "--api_key" not in cmd
 
     def test_api_key_travels_in_env_never_argv(self, tmp_path):
         """argv is world-readable through `ps` on a shared host; the child's env is not (2026-10-14)."""
         model = tmp_path / "fake.gguf"
-        s = LocalServerSpawner(model_path=str(model), api_key="secret-token-123")
+        s = LocalServerSpawner(chat_format=CHATML, model_path=str(model), api_key="secret-token-123")
         cmd = s._build_cmd()
         assert "--api_key" not in cmd
         assert not any("secret-token-123" in part for part in cmd)
@@ -108,16 +108,16 @@ class TestApiKey:
         monkeypatch.setenv("api_key", "stale-lowercase")
         monkeypatch.setenv("Api_Key", "stale-mixed")
         model = tmp_path / "fake.gguf"
-        env = LocalServerSpawner(model_path=str(model), api_key="ours")._build_subprocess_env()
+        env = LocalServerSpawner(chat_format=CHATML, model_path=str(model), api_key="ours")._build_subprocess_env()
         assert "HOST" not in env and "PORT" not in env and "CONFIG_FILE" not in env
         assert [k for k in env if k.lower() == "api_key"] == ["API_KEY"]
         assert env["API_KEY"] == "ours"
-        no_key_env = LocalServerSpawner(model_path=str(model))._build_subprocess_env()
+        no_key_env = LocalServerSpawner(chat_format=CHATML, model_path=str(model))._build_subprocess_env()
         assert not [k for k in no_key_env if k.lower() == "api_key"]
 
     def test_empty_api_key_not_added(self, tmp_path):
         model = tmp_path / "fake.gguf"
-        s = LocalServerSpawner(model_path=str(model), api_key="")
+        s = LocalServerSpawner(chat_format=CHATML, model_path=str(model), api_key="")
         assert "--api_key" not in s._build_cmd()
 
 
@@ -140,7 +140,7 @@ class TestTunnelEcho:
 
         model = tmp_path / "fake.gguf"
         model.write_bytes(b"GGUF")
-        s = LocalServerSpawner(model_path=str(model))
+        s = LocalServerSpawner(chat_format=CHATML, model_path=str(model))
         with patch("subprocess.Popen") as mock_popen:
             mock_proc = MagicMock()
             mock_proc.poll.return_value = 1  # exit immediately
@@ -157,7 +157,7 @@ class TestTunnelEcho:
         monkeypatch.setenv("MAXIM_TUNNEL_ECHO", "1")
         model = tmp_path / "fake.gguf"
         model.write_bytes(b"GGUF")
-        s = LocalServerSpawner(model_path=str(model))
+        s = LocalServerSpawner(chat_format=CHATML, model_path=str(model))
         with (
             patch("subprocess.Popen") as mock_popen,
             caplog.at_level(logging.INFO, logger="maxim.runtime.local_server_spawner"),
@@ -181,7 +181,7 @@ class TestSignalIsolation:
         doesn't kill the spawned server before Maxim's cleanup completes."""
         model = tmp_path / "fake.gguf"
         model.write_bytes(b"GGUF")
-        s = LocalServerSpawner(model_path=str(model))
+        s = LocalServerSpawner(chat_format=CHATML, model_path=str(model))
         with patch("subprocess.Popen") as mock_popen:
             mock_proc = MagicMock()
             mock_proc.poll.return_value = 1  # fake "exited" so start returns early
@@ -198,7 +198,7 @@ class TestCudaEnvRestoration:
         monkeypatch.setenv("CUDA_VISIBLE_DEVICES", "")
         with patch("maxim.runtime.local_server_spawner.get_original_cuda_devices") as mock_orig:
             mock_orig.return_value = "0"
-            s = LocalServerSpawner(model_path="/tmp/fake.gguf")
+            s = LocalServerSpawner(chat_format=CHATML, model_path="/tmp/fake.gguf")
             env = s._build_subprocess_env()
         assert env["CUDA_VISIBLE_DEVICES"] == "0"
 
@@ -206,7 +206,7 @@ class TestCudaEnvRestoration:
         monkeypatch.setenv("CUDA_VISIBLE_DEVICES", "0,1")
         with patch("maxim.runtime.local_server_spawner.get_original_cuda_devices") as mock_orig:
             mock_orig.return_value = None
-            s = LocalServerSpawner(model_path="/tmp/fake.gguf")
+            s = LocalServerSpawner(chat_format=CHATML, model_path="/tmp/fake.gguf")
             env = s._build_subprocess_env()
         assert env["CUDA_VISIBLE_DEVICES"] == "0,1"
 
@@ -214,19 +214,19 @@ class TestCudaEnvRestoration:
         monkeypatch.setenv("CUDA_VISIBLE_DEVICES", "")
         with patch("maxim.runtime.local_server_spawner.get_original_cuda_devices") as mock_orig:
             mock_orig.return_value = None  # Blackwell workaround didn't fire
-            s = LocalServerSpawner(model_path="/tmp/fake.gguf")
+            s = LocalServerSpawner(chat_format=CHATML, model_path="/tmp/fake.gguf")
             env = s._build_subprocess_env()
         assert env["CUDA_VISIBLE_DEVICES"] == ""
 
 
 class TestStop:
     def test_stop_without_start_is_noop(self):
-        s = LocalServerSpawner(model_path="/tmp/fake.gguf")
+        s = LocalServerSpawner(chat_format=CHATML, model_path="/tmp/fake.gguf")
         s.stop()  # should not raise
         assert s.is_running is False
 
     def test_stop_terminates_a_process_whose_group_cannot_be_signalled(self):
-        s = LocalServerSpawner(model_path="/tmp/fake.gguf")
+        s = LocalServerSpawner(chat_format=CHATML, model_path="/tmp/fake.gguf")
         mock_proc = MagicMock()
         mock_proc.poll.return_value = None  # running
         mock_proc.pid = 99999
@@ -236,7 +236,7 @@ class TestStop:
         assert s._process is None
 
     def test_stop_kills_on_timeout(self):
-        s = LocalServerSpawner(model_path="/tmp/fake.gguf")
+        s = LocalServerSpawner(chat_format=CHATML, model_path="/tmp/fake.gguf")
         mock_proc = MagicMock()
         mock_proc.poll.return_value = None
         mock_proc.pid = 99999
@@ -247,7 +247,7 @@ class TestStop:
         mock_proc.kill.assert_called_once()
 
     def test_stop_swallows_exceptions(self):
-        s = LocalServerSpawner(model_path="/tmp/fake.gguf")
+        s = LocalServerSpawner(chat_format=CHATML, model_path="/tmp/fake.gguf")
         mock_proc = MagicMock()
         mock_proc.poll.return_value = None
         mock_proc.pid = 99999
@@ -264,7 +264,7 @@ class TestStop:
 
         sent: list[int] = []
         monkeypatch.setattr(cancellation, "signal_child_group", lambda proc, sig: sent.append(sig) or True)
-        s = LocalServerSpawner(model_path="/tmp/fake.gguf")
+        s = LocalServerSpawner(chat_format=CHATML, model_path="/tmp/fake.gguf")
         mock_proc = MagicMock()
         mock_proc.wait.side_effect = [subprocess.TimeoutExpired(cmd="", timeout=5.0), None]
         s._process = mock_proc
@@ -289,12 +289,12 @@ class TestHealthCheck:
         )
 
     def test_healthy_returns_true(self):
-        s = LocalServerSpawner(model_path="/tmp/fake.gguf")
+        s = LocalServerSpawner(chat_format=CHATML, model_path="/tmp/fake.gguf")
         with patch("maxim.utils.http.fetch_url", return_value=self._ok_resp()):
             assert s._health_check() is True
 
     def test_unhealthy_returns_false_on_exception(self):
-        s = LocalServerSpawner(model_path="/tmp/fake.gguf")
+        s = LocalServerSpawner(chat_format=CHATML, model_path="/tmp/fake.gguf")
         with patch("maxim.utils.http.fetch_url", side_effect=OSError("refused")):
             assert s._health_check() is False
 
@@ -302,7 +302,7 @@ class TestHealthCheck:
         """When api_key is set, health check must include Authorization header
         (llama-cpp-server's /v1/models endpoint requires auth when --api_key
         is passed, so missing header would cause a 401 -> false timeout)."""
-        s = LocalServerSpawner(model_path="/tmp/fake.gguf", api_key="secret-token")
+        s = LocalServerSpawner(chat_format=CHATML, model_path="/tmp/fake.gguf", api_key="secret-token")
         captured: dict = {}
 
         def _capture(url, *, method="GET", headers=None, **_):
@@ -314,7 +314,7 @@ class TestHealthCheck:
             assert captured["headers"].get("Authorization") == "Bearer secret-token"
 
     def test_no_api_key_no_auth_header(self):
-        s = LocalServerSpawner(model_path="/tmp/fake.gguf")  # no api_key
+        s = LocalServerSpawner(chat_format=CHATML, model_path="/tmp/fake.gguf")  # no api_key
         captured: dict = {}
 
         def _capture(url, *, method="GET", headers=None, **_):
@@ -330,7 +330,7 @@ class TestHealthCheck:
         our server, or never got the key; ``_wait_ready`` turns the mark into ``LLMServerKeyRejected``."""
         from maxim.utils import http as _http
 
-        s = LocalServerSpawner(model_path="/tmp/fake.gguf", api_key="wrong-key")
+        s = LocalServerSpawner(chat_format=CHATML, model_path="/tmp/fake.gguf", api_key="wrong-key")
         with patch(
             "maxim.utils.http.fetch_url",
             side_effect=_http.HTTPAuthError("_external", status=401, fix_hint="Auth rejected (401)"),
@@ -342,7 +342,7 @@ class TestHealthCheck:
         """A real server error should be treated as not-ready."""
         from maxim.utils import http as _http
 
-        s = LocalServerSpawner(model_path="/tmp/fake.gguf")
+        s = LocalServerSpawner(chat_format=CHATML, model_path="/tmp/fake.gguf")
         with patch(
             "maxim.utils.http.fetch_url",
             side_effect=_http.HTTPServerError("_external", status=500, fix_hint="Server error (500)"),

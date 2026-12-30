@@ -23,6 +23,7 @@ from pathlib import Path
 import pytest
 
 from tests._child_env import without_maxim_overrides
+from maxim.runtime.server_chat_format import CHATML
 
 POSIX = pytest.mark.skipif(sys.platform == "win32", reason="spawn records are POSIX only")
 LINUX = pytest.mark.skipif(not sys.platform.startswith("linux"), reason="the pidfd kill path is Linux only")
@@ -345,7 +346,7 @@ def test_the_spawner_writes_prunes_and_unlinks_only_what_it_should(record_dir, f
 
     model = tmp_path / "fake.gguf"
     model.write_bytes(b"GGUF")
-    spawner = LSS.LocalServerSpawner(model_path=str(model), port=port)
+    spawner = LSS.LocalServerSpawner(chat_format=CHATML, model_path=str(model), port=port)
     fake_cmd = [sys.executable, "-c", _FAKE_SERVER, "-m", "llama_cpp.server", "--port", str(port), "--no-listen"]
     monkeypatch.setattr(spawner, "_build_cmd", lambda: fake_cmd)
     monkeypatch.setattr(spawner, "_wait_ready", lambda timeout_s: True)
@@ -700,7 +701,7 @@ def test_stop_keeps_the_record_while_the_server_is_unreaped(record_dir, fake_ser
 
     fake = fake_server()
     path = _write(fake)
-    spawner = LSS.LocalServerSpawner(model_path="/models/fake.gguf", port=fake.port)
+    spawner = LSS.LocalServerSpawner(chat_format=CHATML, model_path="/models/fake.gguf", port=fake.port)
     spawner._process = fake.proc
     monkeypatch.setattr(LSS, "stop_child_group", lambda proc: None)  # the kill failed: the leader stays unreaped
     monkeypatch.setattr(LSS, "unregister_child", lambda proc: None)

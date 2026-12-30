@@ -17,6 +17,7 @@ import sys
 from pathlib import Path
 
 import pytest
+from maxim.runtime.server_chat_format import CHATML
 
 POSIX = pytest.mark.skipif(platform.system() == "Windows", reason="POSIX file modes")
 
@@ -108,7 +109,7 @@ def test_a_401_to_our_own_key_is_not_ready() -> None:
     from maxim.runtime.local_server_spawner import LocalServerSpawner
     from maxim.utils import http as _http
 
-    s = LocalServerSpawner(model_path="/tmp/fake.gguf", api_key="our-key-0123456789")
+    s = LocalServerSpawner(chat_format=CHATML, model_path="/tmp/fake.gguf", api_key="our-key-0123456789")
     with patch(
         "maxim.utils.http.fetch_url",
         side_effect=_http.HTTPAuthError("_external", status=401, fix_hint="Auth rejected (401)"),
@@ -126,7 +127,7 @@ def test_start_fails_at_once_on_a_401_and_stops_the_child(tmp_path: Path, monkey
 
     model = tmp_path / "fake.gguf"
     model.write_bytes(b"GGUF")
-    s = lss.LocalServerSpawner(model_path=str(model), api_key="our-key-0123456789")
+    s = lss.LocalServerSpawner(chat_format=CHATML, model_path=str(model), api_key="our-key-0123456789")
     stopped: list[bool] = []
     monkeypatch.setattr(s, "stop", lambda: stopped.append(True))
     proc = MagicMock(pid=99999)

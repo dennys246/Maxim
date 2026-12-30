@@ -5,6 +5,10 @@
 > cloud-comparison arm was deferred behind the prompt-caching refactor and the "IN PROGRESS"
 > header below was never closed out.
 
+> **Note 2026-12-29 (#2071):** by the setup below, R1-Distill was prompted in ChatML, a format it was not trained on.
+> Mistral-24B probably was too. Qwen got its own format, so the comparisons between models are confounded by format. The recorded
+> numbers are unchanged. [Affected results](chat_format_2071_affected_results.md).
+
 **Status:** IN PROGRESS 2026-06-13 (4 open-source fires complete: Qwen14B, Qwen32B, Mistral24B → **Goldilocks-zone finding**; DeepSeek-R1-Distill-Qwen-32B → **reasoning amplifies substrate** [bucket R-A] + first clean Wire-A ablation; cloud comparisons deferred behind prompt-caching refactor).
 **Companion doc:** [37_cross_session_graduation.md](37_cross_session_graduation.md) — pre-registration + per-fire verdict writeups.
 **Plan:** [docs/plans/archive/exp37_cross_model_characterization.md](../plans/archive/exp37_cross_model_characterization.md) — methodology + sequencing.

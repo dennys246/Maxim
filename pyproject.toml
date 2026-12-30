@@ -137,11 +137,15 @@ training = [
 # llama.cpp backend (CPU/GPU via llama-cpp-python)
 llm-llama = [
     "llama-cpp-python>=0.3.8",
+    # A model file's chat template runs in Jinja's sandbox (#2071); older releases have known ways out of it.
+    "jinja2>=3.1.6",
 ]
 # Host a local llama-cpp-server + speak to any OpenAI-compatible endpoint.
 # Required for multi-LLM Phase 6 (local auto-spawn) and Phase 4 remote lanes.
 llm-server = [
     "llama-cpp-python>=0.3.8",
+    # A model file's chat template runs in Jinja's sandbox (#2071); older releases have known ways out of it.
+    "jinja2>=3.1.6",
     "sse-starlette>=1.6.0",
     "uvicorn>=0.22.0",
     "fastapi>=0.100.0",

@@ -313,6 +313,9 @@ The combined cross-scale story is genuinely informative:
 
 ## Results — 2026-06-11 Mistral24B fire (cross-model family-axis follow-up)
 
+> **Note 2026-12-29 (#2071):** this model, and R1-Distill, were or probably were prompted in the wrong chat format.
+> Recorded numbers unchanged. [Affected results](chat_format_2071_affected_results.md).
+
 **Verdict: PARTIAL — investigation gate** (null on primary; ceiling effect). Full analyzer output at [data/37_results_mistral24b.md](data/37_results_mistral24b.md); per-trial JSONL at [data/37_results_mistral24b.jsonl](data/37_results_mistral24b.jsonl). **The cross-cutting interpretation lives in the dedicated [37_cross_model_results.md](37_cross_model_results.md) doc — this section records the per-fire verdict only.**
 
 **Run envelope:** 60 of 60 records. Fire ran on the leader Mac Mini using local Mistral-Small-24B-Instruct-2501 (Q4_K_M), started 2026-06-10 16:32 (re-fired after the harness systemic-failure-guard fix PR #364 — the first launch tripped a false-positive abort because the guard used the cloud-specific `total_input_tokens==0` signal), completed 2026-06-11 15:51, ~23 hours wall, $0 cost. Third row of the [cross-model characterization plan](../plans/archive/exp37_cross_model_characterization.md); exploratory, not a pre-reg amendment.

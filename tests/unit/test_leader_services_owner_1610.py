@@ -186,7 +186,8 @@ def auto_spawn(monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
     monkeypatch.setattr(lane_backends, "_lane_profile_is_cloud", lambda *a: False)
     monkeypatch.setattr(lane_backends, "_check_vram_spillover_risk", lambda **_: None)
     monkeypatch.setattr(
-        "maxim.models.language.config.load_llm_config", lambda **_: SimpleNamespace(model_path=str(gguf))
+        "maxim.models.language.config.load_llm_config",
+        lambda **_: SimpleNamespace(model_path=str(gguf), prompt_style="chatml"),
     )
     monkeypatch.setattr(lss, "verify_llm_server_exposure", lambda *a, **k: None)
     monkeypatch.setattr(llm_server, "_active_spawner", None)
