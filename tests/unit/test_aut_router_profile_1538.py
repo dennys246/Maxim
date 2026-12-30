@@ -278,7 +278,7 @@ PROFILE_ENV_WRITERS = {
 
 
 def _profile_env_writers() -> set[str]:
-    """Each ``os.environ["MAXIM_LLM_PROFILE"] = / del``, and each call other than a read (``get``/``getenv``) whose
+    """Each ``os.environ["MAXIM_LLM_PROFILE"] = / del``, and each call other than a read (``get``/``getenv``/``_operator_export``) whose
     first argument, a keyword or a dict argument's key names the variable (``setdefault``, ``pop``, ``putenv``,
     ``update({...})``, ``_project_env``...)."""
     import ast
@@ -302,6 +302,7 @@ def _profile_env_writers() -> set[str]:
         if isinstance(node, ast.Call) and (getattr(node.func, "attr", None) or getattr(node.func, "id", None)) not in (
             "get",
             "getenv",
+            "_operator_export",  # runtime/leader_report.py: reads it, unless Maxim exported it itself
         ):
             hit = hit or (bool(node.args) and getattr(node.args[0], "value", None) == name)
             hit = hit or any(k.arg == name for k in node.keywords)
