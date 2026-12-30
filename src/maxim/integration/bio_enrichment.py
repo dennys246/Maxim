@@ -296,6 +296,7 @@ class BioEnrichmentPipeline:
                     # failed graph path is not counted (its own handler, inert in production: D6).
                     "cue_text": text,
                     "recall_failed": recall_failed,
+                    "reflexes_evaluated": evaluate_reflexes,  # False: recall only, the gate rejected the text (Exp 09b)
                     "predictions": len(predictions),
                     "concepts": len(concepts),
                     "affordances": len(affordances),

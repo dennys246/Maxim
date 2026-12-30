@@ -92,10 +92,13 @@ frozen before data. A FAIL is a **mechanism failure** when at least one of these
   present at either;
 - (c) H5 is not met, although a reflex fired again on a part the log shows as damaged enough for the formula to clear
   H5's rounding margin, with no prediction present;
-- (d) H6 is not met, and a hit lies outside model-written text.
+- (d) H6 is not met, and a hit lies outside model-written text: in a field name, an event or subsystem name, or a reflex
+  record. Anywhere else, a log line can carry the narrator's or the agent's words.
 
 Any other FAIL is a **stimulus failure**. The attempt still decides and there is no retry. Cues are read from
 `enrichment_trace.cue_text`, never from reflex records.
+"The deliberation gate passed" is the trace's own `reflexes_evaluated` field (added for this run). The judge's copies of
+the keywords, the cooldown and the two constants are pinned to the code by a test.
 
 | Verdict | T3-9 | Allowed wording |
 |---|---|---|

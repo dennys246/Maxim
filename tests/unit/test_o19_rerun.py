@@ -1214,7 +1214,7 @@ def test_the_campaign_table_refuses() -> None:
         "or is reserved": _table(**{"preflight": c2, "10c2": None}),
         "superseded more than once": _table(**{"10c3": {**c2, "scope": "rerun_exp10_o19c3"}}),
         "2 open campaigns": _table(**{"10c2": {k: x for k, x in c2.items() if k != "supersedes"}}),
-        "is not 10, 09, 63, 63b or 63c": _table(**{"09": {**v.PROTOCOL["09"], "experiment": "11"}}),
+        "is not 10, 09, 09b, 63, 63b or 63c": _table(**{"09": {**v.PROTOCOL["09"], "experiment": "11"}}),
         "another experiment or kind": _table(**{"10c2": {**c2, "kind": "exp09_verdict"}}),
         "is not 10's own": _table(**{"10c2": {**c2, "supersedes": {**c2["supersedes"], "verdict": "docs/x.json"}}}),
         "owner_decision is missing": _table(

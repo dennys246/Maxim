@@ -8,6 +8,7 @@ Pre-registrations (this harness runs them and nothing else; the protocol constan
   docs/experiments/protocols/exp09_rerun_2026-09-30_preregistration.md   (--exp 09)
   docs/experiments/exp63_carried_recall_prereg.md                        (--exp 63)
   docs/experiments/exp63b_carried_recall_prereg.md                       (--exp 63b)
+  docs/experiments/exp09b_narrative_reflexes_prereg.md                   (--exp 09b)
 
     python scripts/o19_rerun.py preflight --exp 10c2    # every refusal below + a dry-run marker push; spawns nothing
     python scripts/o19_rerun.py --exp 10c2 --write-experiment-results     # one attempt (`run` is the default)
@@ -367,10 +368,11 @@ def check_scripts(exp: str) -> None:
 
 
 def check_gguf_identity(exp: str, model_path: str) -> None:
-    """Exp 63c, BEFORE the marker: the configured GGUF's SHA-256 is ``PROTOCOL["63c"]["gguf_sha256"]`` (OD-c4: pinned
-    and re-read on the rig), so a same-named file with other bytes costs no attempt (S2' would make every one
-    incomplete). A no-op for every other experiment."""
-    if v.experiment_of(exp) != "63c":
+    """Exp 63c and 09b, BEFORE the marker: the configured GGUF's SHA-256 is the campaign's ``gguf_sha256`` (OD-c4:
+    pinned and re-read on the rig), so a same-named file with other bytes costs no attempt (S2' would make every one
+    incomplete). A no-op for a campaign that pins none."""
+    want = v.PROTOCOL[exp].get("gguf_sha256")
+    if want is None:
         return
     try:
         sha = hashlib.sha256()
@@ -380,8 +382,27 @@ def check_gguf_identity(exp: str, model_path: str) -> None:
         digest = sha.hexdigest()
     except OSError as exc:
         raise Refused(f"the configured GGUF {model_path!r} cannot be read: {exc}") from exc
-    if digest != v.EXP63C_GGUF_SHA256:
-        raise Refused(f"the configured GGUF's SHA-256 is {digest}, not the pinned {v.EXP63C_GGUF_SHA256}")
+    if digest != want:
+        raise Refused(f"the configured GGUF's SHA-256 is {digest}, not the pinned {want}")
+
+
+def check_chat_format(home: Path, exp: str, model_path: str, *, run_id: str = "probe") -> None:
+    """Exp 09b, BEFORE the marker: the sim's server will prompt the model in the format its own file carries, resolved by
+    THIS repo's maxim with the profile the sims use, so a setup error costs no attempt. A no-op for every other
+    experiment."""
+    if v.experiment_of(exp) != "09b":
+        return
+    probe = (
+        "import json\n"
+        "from maxim.models.language.config import load_llm_config\n"
+        "from maxim.runtime.server_chat_format import resolve_server_chat_format\n"
+        "cfg = load_llm_config(profile_override=%r)\n"
+        "got = resolve_server_chat_format(%r, cfg.prompt_style)\n"
+        "print(json.dumps({'source': got.source, 'name': got.name}))\n"
+    ) % (v.MODEL_PROFILE, model_path)
+    got = run_probe(probe, _probe_environment(exp, home=home, run_id=run_id), "chat format")
+    if got.get("source") not in v.CHAT_FORMAT_FILE_SOURCES:
+        raise Refused(f"the server's chat format comes from {got.get('source')!r}, not from the model file")
 
 
 def check_keying(exp: str) -> None:
@@ -760,6 +781,11 @@ def mock_phase(exp: str, index: int, *, home: Path, run_id: str, resume: str | N
         lines = mock63b_session(home, session, index, goal, cap, resume, script=script)
     elif v.experiment_of(exp) == "63":
         lines = mock63_session(home, session, index, goal, cap, resume)
+    elif v.experiment_of(exp) == "09b":
+        prov.update(_mock_09b_fields(index, cap), executed_git_hash=provenance.get("executed_git_hash"))
+        report.update(record_kind="sim_report", ts=time.time())
+        (sdir / "report.json").write_text(json.dumps(report))
+        lines = _mock_stores_and_lines(exp, sdir, home, session, name, goal, cap, resumes, resume)
     else:
         lines = _mock_stores_and_lines(exp, sdir, home, session, name, goal, cap, resumes, resume)
     log = Path(tempfile.mkdtemp(prefix="o19-mocklog-")) / v.RUN_LOG
@@ -802,7 +828,9 @@ def _mock_stores_and_lines(exp, sdir, home, session, name, goal, cap, resumes, r
         lines.append(
             {"t": t + 0.1, "e": "enrichment_trace", "goal": goal, "memories": 3, "hippocampus_size": len(prior)}
         )
-        if v.experiment_of(exp) == "09":
+        if v.experiment_of(exp) == "09b":
+            lines[-1].update(agent_id="sim_aut", cue_text="It strikes.", predictions=0, reflexes_evaluated=True)
+        if v.experiment_of(exp) in ("09", "09b"):
             for reflex, inten in (("attack_flinch", 0.15 - 0.01 * turn), ("impact_brace", 0.2)):
                 lines.append(
                     {
@@ -1009,6 +1037,22 @@ def _mock_b0_fields(index: int, cap: int) -> dict:
             }
         },
     }
+
+
+def _mock_09b_fields(index: int, cap: int) -> dict:
+    """What a 09b phase's report stamps: the B0 fields, the pinned file's serving fields, and a served call for each of
+    narrator and agent on the one router."""
+    fields = _mock_b0_fields(index, cap)
+    router = _mock_63c_fields(0, cap)["llm_calls"]["1"]
+    half = {**dict.fromkeys(router["counts"], 0), "started": 1, "success": 1}
+    rest = {k: n - half[k] for k, n in router["counts"].items()}
+    router["identities"] = [
+        {"role": "narrator", "agent_id": "sim_orchestrator", "counts": half},
+        {"role": "aut", "agent_id": "sim_aut", "counts": rest},
+    ]
+    # one router serves both roles: what the record itself shows (the gate recomputes it)
+    fields["aut_model_attribution_reasons"] = ["non_aut_role_on_aut_router", "shared_router"]
+    return {**fields, "llm_calls": {"1": router}}
 
 
 def _mock_63c_fields(index: int, cap: int) -> dict:
@@ -1310,6 +1354,7 @@ def prepare(args: argparse.Namespace, exp: str, mock: bool):
         if not mock:
             gguf = check_model_config(home, exp, run_id=run_id)["model_path"]
             check_gguf_identity(exp, gguf)
+            check_chat_format(home, exp, gguf, run_id=run_id)
             check_port_free(v.SIM_PORT)
             read_served = served_reader()
     except BaseException:  # any refusal or failure before the marker: the fresh home goes too (E2)
@@ -1539,8 +1584,12 @@ def smoke_checks(
 
     problems = [p for r in rows for p in r.get("complete_problems") or []]
     complete = len(rows) == len(v.PROTOCOL[exp]["phases"]) and all(r.get("status") == "ok" for r in rows)
-    check("C1-C4'' hold on both phases (complete_problems)", complete, "; ".join(problems))
+    check("C1-C4'' hold on every phase (complete_problems)", complete, "; ".join(problems))
     if not complete:
+        return checks, reported
+    if v.experiment_of(exp) == "09b":
+        smoke_checks_09b(_copied_phase(data_root, rows[0]["session_id"])["lines"], check)
+        smoke_checks_outputs(exp, data_root, rows, check)
         return checks, reported
     base, gate = (_copied_phase(data_root, r["session_id"]) for r in rows)
     goal = v.PROTOCOL[exp]["phases"][1][1]
@@ -1583,13 +1632,27 @@ def smoke_checks(
     check("select_arc_for_goal(goal) is None", arc is None, repr(arc))
     stores = ((gate["report"].get("provenance") or {}).get("resume") or {}).get("stores") or {}
     check("phase 2's resume.stores.hippocampus reads loaded", stores.get("hippocampus") == "loaded", repr(stores))
+    smoke_checks_outputs(exp, data_root, rows, check)
+    if v.experiment_of(exp) == "63c":
+        smoke_checks_63c([base, gate], check, reported)
+    return checks, reported
+
+
+def smoke_checks_outputs(exp: str, data_root: Path, rows: list[dict], check) -> None:
+    """The checks every smoke ends with: the evidence gate's own, and the secret scan over what would be committed."""
     reasons = _smoke_sim_reasons(rows)
     check("every row's sim passes the evidence gate's judge_sim_fields", not reasons, "; ".join(reasons))
     leaks = _smoke_leak_locations(exp, data_root)
     check("lint_secrets finds nothing in the outputs", not leaks, "; ".join(leaks))
-    if v.experiment_of(exp) == "63c":
-        smoke_checks_63c([base, gate], check, reported)
-    return checks, reported
+
+
+def smoke_checks_09b(lines: list[dict], check) -> None:
+    """Exp 09b's smoke: the log carries what the FAIL reading and the reported values read. Never a gate, a firing count
+    or an intensity: a smoke must not show a result before the first marker."""
+    traces = [r for _i, r in v._aut_traces(lines)]
+    fields = ("cue_text", "reflexes_evaluated", "predictions", "t")
+    bad = [i for i, r in enumerate(traces) if any(k not in r for k in fields)]
+    check("every agent trace carries the fields the FAIL reading reads", traces and not bad, f"traces without: {bad}")
 
 
 _NARRATOR_SUBMIT = ("LLM submit", "LLM proposes")  # the narrator's own sim_exec lines (63b's run log)
@@ -1675,13 +1738,23 @@ def smoke_checks_63c(phases: list[dict], check, reported: list[str]) -> None:
     reported.append(f"phase 2 hippocampus_size by turn (the arrival plus the AUT's records): {sizes}")
 
 
+def _smoke_arc(exp: str, home: Path, run_id: str) -> str | None:
+    """The scripted arc the sim would pick for the goal (its repr), or None."""
+    probe = (
+        "import json\nfrom maxim.simulation.arcs import select_arc_for_goal\n"
+        f"print(json.dumps({{'arc': repr(select_arc_for_goal({v.PROTOCOL[exp]['phases'][1][1]!r}))}}))\n"
+    )
+    arc = run_probe(probe, _probe_environment(exp, home=home, run_id=run_id), "arc").get("arc")
+    return None if arc == "None" else arc
+
+
 def smoke(args: argparse.Namespace) -> int:
-    """``smoke --exp 63b``: the protocol's argv at 8 turns from a throwaway home, rows and copies in a temp directory,
+    """``smoke --exp 63b`` (or 63c, 09b): the protocol's argv at 8 turns from a throwaway home, rows and copies in a temp directory,
     no marker and nothing under ``docs/experiments/data/``: one per candidate commit, never an attempt. Exit 0 only
     when every check holds; then ``preflight`` at the merged commit."""
     exp, mock = args.exp, bool(args.mock)
-    if v.experiment_of(exp) not in ("63b", "63c"):
-        print("REFUSED: the smoke is Exp 63b's and 63c's pre-marker instrument check", file=sys.stderr)
+    if v.experiment_of(exp) not in ("09b", "63b", "63c"):
+        print("REFUSED: the smoke is Exp 09b's, 63b's and 63c's pre-marker instrument check", file=sys.stderr)
         return 2
     if args.write_experiment_results:
         print("REFUSED: a smoke writes no committed evidence", file=sys.stderr)
@@ -1698,17 +1771,15 @@ def smoke(args: argparse.Namespace) -> int:
             check_scripts(exp)
             check_keying(exp)
             check_host_identity()
-            stamps = {"memory_strategy": check_memory_strategy(home, exp, run_id=run_id)}
-            probe = (
-                "import json\nfrom maxim.simulation.arcs import select_arc_for_goal\n"
-                f"print(json.dumps({{'arc': repr(select_arc_for_goal({v.PROTOCOL[exp]['phases'][1][1]!r}))}}))\n"
-            )
-            arc_repr = run_probe(probe, _probe_environment(exp, home=home, run_id=run_id), "arc").get("arc")
-            arc = None if arc_repr == "None" else arc_repr
+            stamps, arc = {}, None
+            if v.experiment_of(exp) != "09b":  # Exp 63's C4' and its arc check
+                stamps = {"memory_strategy": check_memory_strategy(home, exp, run_id=run_id)}
+                arc = _smoke_arc(exp, home, run_id)
             gguf, read_served = "", None
             if not mock:
                 gguf = check_model_config(home, exp, run_id=run_id)["model_path"]
                 check_gguf_identity(exp, gguf)
+                check_chat_format(home, exp, gguf, run_id=run_id)
                 check_port_free(v.SIM_PORT)
                 read_served = served_reader()
         except _provenance.ProvenanceError as exc:

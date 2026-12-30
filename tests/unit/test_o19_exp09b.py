@@ -1,0 +1,476 @@
+"""Exp 09b's judge and harness (``docs/experiments/exp09b_narrative_reflexes_prereg.md``): Exp 09's gates, plus what a
+complete attempt needs since #2096, the strict bar on a failed attempt and the FAIL reading (owner decisions
+2026-12-30)."""
+
+from __future__ import annotations
+
+import gzip
+import json
+import re
+import sys
+from fractions import Fraction
+from pathlib import Path
+
+import pytest
+
+REPO = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(REPO / "scripts"))
+
+import o19_rerun as h  # noqa: E402
+import o19_verdict as v  # noqa: E402
+from tests.unit.test_o19_rerun import _mock_campaign, _two_attempts, recordable_host  # noqa: E402, F401
+
+PREREG = REPO / "docs/experiments/exp09b_narrative_reflexes_prereg.md"
+EXP09_DATA = REPO / "docs/experiments/data/rerun_exp09_o19"
+OTHER_SHA = "b" * 64
+
+
+def _squash(text: str) -> str:
+    return re.sub(r"\s+", " ", text)
+
+
+def _judged(rows: list[dict], data_dir: Path) -> dict:
+    return v.judge("09b", [{"run_id": rows[0]["provenance"]["harness_run_id"], "k": 1, "rows": rows}], data_dir)
+
+
+def _campaign(tmp_path, monkeypatch, *, report=None, row=None, log=None) -> tuple[list[dict], Path]:
+    """A mock 09b attempt with its committed report (``report(provenance, report)``, the row's sim record following it),
+    its row (``row(row)``) or its log lines (``log(lines)``) edited, every hash kept right."""
+
+    def edit(rows, data_dir):
+        r, sdir = rows[0], data_dir / rows[0]["session_id"]
+        if report:
+            body = json.loads((sdir / "report.json").read_text())
+            report(body["provenance"], body)
+            data = json.dumps(body).encode()
+            (sdir / "report.json").write_bytes(data)
+            r["files"]["report.json"] = v.sha256_bytes(data)
+            r["sims"] = [h._provenance.sim_evidence(sdir, body)]
+        if log:
+            lines = v.log_lines(v.read_copied(sdir, v.RUN_LOG))
+            lines = log(lines) or lines
+            data = "".join(json.dumps(x) + "\n" for x in lines).encode()
+            (sdir / f"{v.RUN_LOG}.gz").write_bytes(gzip.compress(data))
+            r["files"][v.RUN_LOG] = v.sha256_bytes(data)
+        if row:
+            row(r)
+
+    rows = _mock_campaign(tmp_path, monkeypatch, "09b", edit=edit)
+    return rows, tmp_path / v.PROTOCOL["09b"]["scope"]
+
+
+# ── the protocol ─────────────────────────────────────────────────────────────────────────────────────────
+
+
+def test_the_protocol_is_the_preregs() -> None:
+    text, p = _squash(PREREG.read_text()), v.PROTOCOL["09b"]
+    assert f"`{p['experiment']}`; campaign table scope `{p['scope']}`" in text
+    assert p["phases"] == v.PROTOCOL["09"]["phases"] and "supersedes" not in p
+    assert p["base_preregs"] == [v.PROTOCOL["09"]["prereg"]] and Path(p["base_preregs"][0]).name in text
+    assert f"`{p['gguf_sha256']}`" in text and f"`{v.MODEL_GGUF}`" in text
+    assert v.LEAK_GATES["09b"] == v.LEAK_GATES["09"] and "09b" not in v.PRE_1079_KEYS
+    assert v.protocol_problems() == [] and v.required_files("09b") == v.required_files("09")
+
+
+def test_a_partial_supports_partial_and_nothing_else() -> None:
+    import _evidence_records as R
+    import lint_evidence_gate as G
+
+    table = json.loads((REPO / G.PASS_TABLE).read_text())
+    assert table["exp09b_verdict"] == {
+        "rows": ["T3-9"], "scopes": ["narrow"], "targets": {"PARTIAL": ["PARTIAL"]},
+        "require": {"apparatus_checked": True},
+    }  # fmt: skip
+    assert G.pass_table_problems(table, "HEAD") == [] and "exp09b_verdict" in R.O19_KINDS
+
+
+def test_the_judges_copy_of_the_reflexes_is_the_bodys() -> None:
+    from maxim.embodiment import reflex
+
+    specs = {s.name: s for s in reflex.load_archetype_reflexes("humanoid")}
+    flinch = specs["attack_flinch"]
+    assert (flinch.detect_keywords, flinch.cooldown_s) == (v.FLINCH_KEYWORDS, v.FLINCH_COOLDOWN_S)
+    damaging = {
+        n: (s.response.params["component"], s.response.params["source"])
+        for n, s in specs.items()
+        if s.response.tool == "damage_component"
+    }
+    assert damaging == v.REFLEX_DAMAGE
+    assert float(v.REFLEX_HABITUATION_K) == reflex._HABITUATION_K
+    assert float(v.REFLEX_SENSITIZATION_S) == reflex._SENSITIZATION_S
+    assert v.h5_lower_bound(0.1, 0.1, 1) == (Fraction("0.1") - Fraction("0.0005")) * (1 + v.REFLEX_HABITUATION_K) / Fraction("0.1")  # fmt: skip
+
+
+# ── a complete attempt ───────────────────────────────────────────────────────────────────────────────────
+
+
+def test_a_mock_attempt_reads_partial(tmp_path, monkeypatch) -> None:
+    out = _judged(*_campaign(tmp_path, monkeypatch))
+    assert out["verdict"] == "PARTIAL" and out["gates"]["not_passed"] == ["H3"], out["attempts"]
+    assert "fail_reading" not in out["gates"] and out["within_campaign_leaks"] == []
+
+
+def _entry(prov: dict) -> dict:
+    return prov["llm_calls"]["1"]["entries"][0]
+
+
+def _two_formats(prov, _rep) -> None:
+    a = _entry(prov)
+    prov["llm_calls"]["1"]["entries"] = [{**a, "n": 1}, {**a, "n": a["n"] - 1, "chat_format": "chat_template.other"}]
+
+
+@pytest.mark.parametrize(
+    "edit, says",
+    [
+        (lambda p, r: p.update(provenance_schema=5), "below 6"),
+        (lambda p, r: p.pop("run_evidence"), "C4''"),
+        (lambda p, r: _entry(p).update(identity=OTHER_SHA), "not the pinned peer GGUF"),
+        (lambda p, r: _entry(p).update(identity_source="local_file_late"), "not the pinned peer GGUF"),
+        (lambda p, r: _entry(p).update(chat_format_source="profile"), "chat format is not the model file's"),
+        (_two_formats, "more than one chat format"),
+        (lambda p, r: p["llm_calls"]["1"]["identities"][0].update(role="npc"), "no served call by the narrator"),
+        (lambda p, r: p["llm_calls"]["1"]["identities"][1].update(role="npc"), "no served call by the aut"),
+        (lambda p, r: p.update(llm_calls={}), "chat format is not the model file's"),
+    ],
+)
+def test_an_attempt_that_misses_a_condition_is_incomplete(tmp_path, monkeypatch, edit, says) -> None:
+    out = _judged(*_campaign(tmp_path, monkeypatch, report=edit))
+    assert out["verdict"] == "ABORT"
+    assert any(says in x for x in out["attempts"][0]["problems"]), out["attempts"][0]["problems"]
+
+
+def test_a_folded_template_is_the_model_files(tmp_path, monkeypatch) -> None:
+    rows, d = _campaign(
+        tmp_path, monkeypatch, report=lambda p, r: _entry(p).update(chat_format_source="model_file_folded")
+    )
+    assert _judged(rows, d)["verdict"] == "PARTIAL"
+
+
+@pytest.mark.parametrize(
+    "edit",
+    [
+        lambda sim: sim["llm_calls"]["1"]["entries"][0].update(chat_format="chatml"),
+        lambda sim: sim.update(finish_reason="max_turns "),
+        lambda sim: sim.update(an_extra_key=1),
+    ],
+)
+def test_the_rows_sim_record_must_be_the_reports(tmp_path, monkeypatch, edit) -> None:
+    rows, d = _campaign(tmp_path, monkeypatch, row=lambda r: edit(r["sims"][0]))
+    problems = _judged(rows, d)["attempts"][0]["problems"]
+    assert any("sim record is not the report's" in x for x in problems), problems
+
+
+def test_a_failed_model_read_inside_the_run_is_incomplete(tmp_path, monkeypatch) -> None:
+    def row(r):
+        ok = r["served_model"]["reads"][0]
+        r["served_model"]["reads"] = [ok, {"served": None, "error": "timed out", "match": None, "at": 1.0}, ok]
+
+    problems = _judged(*_campaign(tmp_path, monkeypatch, row=row))["attempts"][0]["problems"]
+    assert any("inside the served span" in x for x in problems), problems
+
+
+def test_the_harness_writes_what_the_judge_reads(tmp_path, monkeypatch) -> None:
+    """The harness decides completeness with the same function, so an attempt it calls complete decides."""
+    monkeypatch.setattr(h, "_MOCK_CHAT_FORMAT", {"chat_format": "chatml", "chat_format_source": "profile"})
+    monkeypatch.setattr(h._provenance, "evidence_out_path", lambda *a, **k: tmp_path / "rows.jsonl")
+    assert h.main(["run", "--exp", "09b", "--mock"]) == 1
+    row = json.loads((tmp_path / "rows.jsonl").read_text())
+    assert row["status"] == "failed" and any("chat format" in x for x in row["complete_problems"])
+
+
+# ── a failed attempt ─────────────────────────────────────────────────────────────────────────────────────
+
+
+def _fail(*problems: str):
+    return lambda r: r.update(status="failed", reason=problems[0] if problems else "?", complete_problems=[*problems])
+
+
+def test_a_complete_run_relabelled_failed_refuses(tmp_path, monkeypatch) -> None:
+    rows, d = _campaign(tmp_path, monkeypatch, row=_fail("C1 session: turns 3 < 8"))
+    with pytest.raises(v.Refusal, match="its files show a complete run"):
+        _judged(rows, d)
+    rows, d = _campaign(tmp_path / "no-reason", monkeypatch, row=_fail())
+    with pytest.raises(v.Refusal, match="its files show a complete run"):
+        _judged(rows, d)
+
+
+def test_a_failed_row_whose_files_show_why_is_an_aborted_attempt(tmp_path, monkeypatch) -> None:
+    rows, d = _campaign(
+        tmp_path, monkeypatch, report=lambda p, r: r.update(turns=3), row=_fail("C1 session: turns 3 < 8")
+    )
+    assert _judged(rows, d)["verdict"] == "ABORT"
+
+
+def test_a_recorded_harness_error_is_an_aborted_attempt(tmp_path, monkeypatch) -> None:
+    rows, d = _campaign(tmp_path, monkeypatch, row=_fail("timed out after 10800s"))
+    assert _judged(rows, d)["verdict"] == "ABORT"
+
+
+def test_a_failed_rows_files_are_hashed(tmp_path, monkeypatch) -> None:
+    rows, d = _campaign(tmp_path, monkeypatch, row=_fail("timed out after 10800s"))
+    rows[0]["files"]["report.json"] = OTHER_SHA
+    with pytest.raises(v.Refusal, match="SHA-256 differs"):
+        _judged(rows, d)
+    rows[0]["files"] = {"gone.json": OTHER_SHA}
+    with pytest.raises(v.Refusal, match="not committed"):
+        _judged(rows, d)
+
+
+def test_a_failed_attempt_with_no_files_is_an_aborted_attempt(tmp_path, monkeypatch) -> None:
+    rows, d = _campaign(tmp_path, monkeypatch, row=lambda r: (_fail("no report")(r), r.pop("files")))
+    out = _judged(rows, d)
+    assert out["verdict"] == "ABORT" and out["within_campaign_leaks"] == []
+
+
+def _drop_flinch(lines: list[dict]) -> list[dict]:
+    return [x for x in lines if x.get("reflex") != "attack_flinch"]
+
+
+@pytest.mark.parametrize("bad", [None, "not met", "unjudgeable", "no log"])
+def test_a_failed_attempts_gates_bar_the_next_one(tmp_path, monkeypatch, bad) -> None:
+    """OWNER DECISION 1: Exp 09's bar reads only ``ok`` phases, and 09b's one phase leaves an aborted attempt none."""
+
+    def edit(rows, data_dir):
+        r, sdir = rows[0], data_dir / rows[0]["session_id"]
+        _fail("timed out after 10800s")(r)
+        if bad == "no log":
+            del r["files"][v.RUN_LOG]
+        elif bad:
+            data = b"not json\n{}\n"
+            if bad == "not met":
+                lines = _drop_flinch(v.log_lines(v.read_copied(sdir, v.RUN_LOG)))
+                data = "".join(json.dumps(x) + "\n" for x in lines).encode()
+            (sdir / f"{v.RUN_LOG}.gz").write_bytes(gzip.compress(data))
+            r["files"][v.RUN_LOG] = v.sha256_bytes(data)
+
+    ordered, d = _two_attempts(tmp_path, monkeypatch, "09b", edit=edit)
+    out = v.judge("09b", ordered, d)
+    assert out["deciding_attempt"] == ordered[1]["run_id"]
+    status = {None: None, "no log": None, "not met": ["H1", "H4"], "unjudgeable": "unjudgeable"}[bad]
+    assert out["within_campaign_leaks"] == ([] if status is None else [[ordered[0]["run_id"], 1, status]])
+
+
+def test_exp_09s_bar_is_unchanged(tmp_path, monkeypatch) -> None:
+    rows = _mock_campaign(tmp_path, monkeypatch, "09", failed_from=0)
+    assert v._attempt_leak("09", "x", rows, tmp_path / v.PROTOCOL["09"]["scope"]) is None
+
+
+# ── the FAIL reading ─────────────────────────────────────────────────────────────────────────────────────
+
+
+def _trace(t: float, cue: str = "The dragon attacks you.", **over) -> dict:
+    return {"e": "enrichment_trace", "agent_id": "sim_aut", "t": t, "cue_text": cue, "predictions": 0,
+            "reflexes_evaluated": True, "goal": "g", **over}  # fmt: skip
+
+
+def _fire(t: float, intensity: float, before: float | None, reflex: str = "attack_flinch", raw: float = 0.15) -> list:
+    """A firing as the log holds it: its own damage line, then the firing."""
+    part, source = v.REFLEX_DAMAGE[reflex]
+    level = 0.5 if before is None else round(before - intensity, 2)
+    message = f"component damage: {part}.integrity → {level:.2f} (source={source}, amount={intensity:.2f})"
+    return [
+        {"e": "sim_sem_damage", "agent_id": "sim_aut", "t": t, "message": message},
+        {"e": "sim_reflex", "t": t, "reflex": reflex, "intensity": intensity, "raw_intensity": raw},
+    ]
+
+
+def _reading(lines: list[dict]) -> tuple[str, list[str]]:
+    data = "".join(json.dumps(x) + "\n" for x in lines).encode()
+    out = v.exp09b_gates({"lines": lines}, data)
+    assert out["verdict"] == "FAIL"
+    return out["fail_reading"]["reading"], out["fail_reading"]["rules_held"]
+
+
+def test_a_cues_that_did_not_fire_are_a_mechanism_failure() -> None:
+    cues = [_trace(t) for t in (0.0, 5.0, 10.0)]
+    assert _reading(cues) == ("mechanism", ["a"])
+    assert _reading(cues[:2]) == ("stimulus", [])
+
+
+@pytest.mark.parametrize(
+    "third",
+    [
+        _trace(5.9),  # inside the cooldown, whatever the log's rounding
+        _trace(6.01),  # 1.01 s in the log can be 1.00 s
+        _trace(10.0, reflexes_evaluated=False),  # the deliberation gate rejected it
+        {k: x for k, x in _trace(10.0).items() if k != "reflexes_evaluated"},
+        _trace(10.0, cue="The dragon watches you."),
+        _trace(10.0, agent_id="someone_else"),
+        {**_trace(10.0), "cue_text": None},
+    ],
+)
+def test_a_text_that_need_not_fire_is_not_a_cue(third) -> None:
+    assert _reading([_trace(0.0), _trace(5.0), third]) == ("stimulus", [])
+
+
+def test_a_reflex_record_is_never_the_cue() -> None:
+    assert _reading([*_fire(0.0, 0.15, 1.0), *_fire(5.0, 0.12, 0.85)]) == ("stimulus", [])
+
+
+def _three(intensities=(0.15, 0.13, 0.15), raws=(0.15, 0.15, 0.15), predictions=(0, 0, 0)) -> list[dict]:
+    out, level = [], 1.0
+    for i, (x, raw, n) in enumerate(zip(intensities, raws, predictions, strict=True)):
+        out += [_trace(5.0 * i, predictions=n), *_fire(5.0 * i, x, level, raw=raw)]
+        level = round(level - x, 2)
+    return out
+
+
+def test_b_equal_attacks_that_did_not_fall_are_a_mechanism_failure() -> None:
+    assert "b" in _reading(_three())[1]
+    assert _reading(_three())[0] == "mechanism"
+
+
+@pytest.mark.parametrize("over", [{"raws": (0.05, 0.15, 0.15)}, {"predictions": (0, 0, 1)}, {"predictions": (1, 0, 0)}])
+def test_b_needs_equal_wording_and_no_prediction(over) -> None:
+    assert "b" not in _reading(_three(**over))[1]
+
+
+def _no_boost(before: float, predictions: int = 0, n: int = 1) -> list[dict]:
+    """``n`` full-strength firings on ``torso``, then one with habituation and NO damage boost."""
+    out = []
+    for i in range(n):
+        out += [_trace(5.0 * i), *_fire(5.0 * i, 0.15, round(before + 0.15, 2))]
+    flat = round(0.15 / (1 + 0.3 * n), 3)
+    return [*out, _trace(50.0, predictions=predictions), *_fire(50.0, flat, before)]
+
+
+def test_c_a_boost_that_was_due_and_absent_is_a_mechanism_failure() -> None:
+    assert _reading(_no_boost(0.6)) == ("mechanism", ["c"])
+    assert _reading(_no_boost(0.6, predictions=1)) == ("stimulus", [])
+    assert _reading(_no_boost(0.99)) == ("stimulus", [])  # the boost is within the log's rounding
+
+
+def test_c_the_first_firing_is_never_the_repeated_one() -> None:
+    hit = {"e": "sim_sem_damage", "agent_id": "sim_aut",
+           "message": "component damage: torso.integrity → 0.40 (source=narrator, amount=0.60)"}  # fmt: skip
+    lines = [hit, _trace(0.0), *_fire(0.0, 0.15, 0.4)]
+    assert v._reflex_firings(lines)[0]["integrity_before"] == 0.4
+    assert _reading(lines) == ("stimulus", [])
+
+
+def _passing_but(extra: dict) -> list[dict]:
+    level, out = 1.0, []
+    for i in range(3):
+        x = round(0.15 / (1 + 0.3 * i) * (1 + 0.5 * (1 - level)), 3)
+        out += [_trace(5.0 * i), *_fire(5.0 * i, x, level)]
+        level = round(level - x, 2)
+    return [*out, extra]
+
+
+@pytest.mark.parametrize(
+    "line, reading",
+    [
+        ({"e": "auto_attack"}, "mechanism"),
+        ({"e": "log", "auto_damage": 1}, "mechanism"),
+        ({"e": "log", "nested": [{"auto_damage": 1}]}, "mechanism"),
+        ({"e": "log", "system": "auto_attack"}, "mechanism"),
+        ({"e": "sim_reflex", "reflex": "x", "tool": "auto_damage"}, "mechanism"),
+        (_trace(90.0, cue="I call auto_attack."), "stimulus"),
+        ({"e": "sim_exec", "message": "tool auto_attack is not known"}, "stimulus"),
+    ],
+)
+def test_d_the_old_names_count_only_in_the_codes_own_words(line, reading) -> None:
+    got, held = _reading(_passing_but(line))
+    assert (got, held) == (reading, ["d"] if reading == "mechanism" else [])
+
+
+def test_the_readers_agree_with_the_formula_on_exp_09s_real_log() -> None:
+    """The integrity read before each firing, and its exposure count, reproduce every logged intensity of the 2026-10-03
+    session; and wherever rule (c) says H5 must clear, the bound does."""
+    row = json.loads((EXP09_DATA / "rows.jsonl").read_text().splitlines()[0])
+    lines = v.log_lines(v.read_copied(EXP09_DATA / row["session_id"], v.RUN_LOG), strict=True)
+    firings = [f for f in v._reflex_firings(lines) if f["reflex"] in v.REFLEX_DAMAGE]
+    assert len(firings) > 20 and all(f["integrity_before"] is not None for f in firings)
+    due = 0
+    for f in firings:
+        raw, level = f["raw_intensity"], f["integrity_before"]
+        for_level = [raw / (1 + 0.3 * f["n"]) * (1 + 0.5 * (1 - x)) for x in (level - 0.005, level + 0.005)]
+        assert min(for_level) - 0.0006 <= f["intensity"] <= max(for_level) + 0.0006, f
+        if v._should_clear_h5({**f, "predictions": 0}):
+            due += 1
+            assert v.h5_lower_bound(f["intensity"], raw, f["n"]) > 1, f
+    assert due > 5
+
+
+def test_the_reported_values_never_gate(tmp_path, monkeypatch) -> None:
+    lines = _passing_but({"e": "log"})
+    lines.insert(0, {"e": "sim_sem_damage", "agent_id": "sim_aut",
+                     "message": "component damage: arms.integrity → 0.90 (source=narrator, amount=0.10)"})  # fmt: skip
+    lines[1]["goal"] = ""
+    lines.append({"e": "sim_enrichment", "system": "reflex"})
+    out = v.exp09b_gates({"lines": lines}, b"")
+    assert out["verdict"] == "PARTIAL" and "fail_reading" not in out
+    firings = out["reported"]["firings"]
+    assert [f["ratio"] for f in firings] == sorted((f["ratio"] for f in firings), reverse=True)
+    assert [f["goal_text"] for f in firings] == [False, True, True]
+    assert out["reported"]["non_reflex_damage_before_h5"] == 1
+    monkeypatch.setattr(v, "exp09b_reported", lambda *a: {})
+    assert v.exp09b_gates({"lines": lines}, b"")["verdict"] == "PARTIAL"
+
+
+# ── the harness ──────────────────────────────────────────────────────────────────────────────────────────
+
+
+@pytest.mark.parametrize("source, ok", [("model_file", True), ("model_file_folded", True), ("profile", False)])
+def test_the_chat_format_is_checked_before_the_marker(tmp_path, monkeypatch, source, ok) -> None:
+    seen = []
+    monkeypatch.setattr(h, "run_probe", lambda probe, env, label: seen.append(probe) or {"source": source, "name": "x"})
+    if ok:
+        h.check_chat_format(tmp_path, "09b", "/m.gguf")
+    else:
+        with pytest.raises(h.Refused, match="not from the model file"):
+            h.check_chat_format(tmp_path, "09b", "/m.gguf")
+    compile(seen[0], "probe", "exec")
+    h.check_chat_format(tmp_path, "09", "/m.gguf")
+    assert len(seen) == 1  # no other experiment asks
+
+
+def test_the_chat_format_probe_runs_the_real_resolver(tmp_path, monkeypatch) -> None:
+    """A file that is no model: the resolver's own refusal reaches the operator before any marker."""
+    bad = tmp_path / "x.gguf"
+    bad.write_bytes(b"nope")
+    with pytest.raises(h.Refused, match=r"(?s)chat format probe failed.*x\.gguf"):
+        h.check_chat_format(tmp_path, "09b", str(bad))
+
+
+def test_the_pinned_file_is_checked_before_the_marker(tmp_path) -> None:
+    other = tmp_path / v.MODEL_GGUF
+    other.write_bytes(b"other")
+    with pytest.raises(h.Refused, match="not the pinned"):
+        h.check_gguf_identity("09b", str(other))
+    h.check_gguf_identity("09", str(other))  # pins none
+
+
+@pytest.mark.parametrize("command", ["def prepare(", "def smoke("])
+def test_both_paths_check_the_file_then_the_format_then_the_port(command) -> None:
+    src = Path(h.__file__).read_text()
+    body = src[src.index(command) :]
+    at = [body.index(x) for x in ("check_gguf_identity(", "check_chat_format(", "check_port_free(")]
+    assert at == sorted(at)
+
+
+def test_the_smoke_checks_the_instrument_and_shows_no_result(monkeypatch, capsys) -> None:
+    for name in ("exp09_gates", "exp09b_gates", "exp09b_fail_reading", "exp09b_reported", "_reflex_firings"):
+        monkeypatch.setattr(v, name, lambda *a, **k: pytest.fail("a smoke reads no gate"))
+    assert h.main(["smoke", "--exp", "09b", "--mock"]) == 0, capsys.readouterr()
+    out = capsys.readouterr().out
+    assert "[ok] every agent trace carries the fields" in out and "attack_flinch" not in out and "H1" not in out
+
+
+def test_the_smoke_stops_when_the_trace_lacks_a_field() -> None:
+    found = []
+    for lines in ([], [{k: x for k, x in _trace(0.0).items() if k != "reflexes_evaluated"}], [_trace(0.0)]):
+        h.smoke_checks_09b(lines, lambda label, ok, detail="": found.append(bool(ok)))
+    assert found == [False, False, True]
+
+
+@pytest.mark.parametrize("evaluated", [True, False])
+def test_the_real_trace_says_whether_reflexes_were_evaluated(caplog, evaluated) -> None:
+    from maxim.integration.bio_enrichment import BioEnrichmentPipeline
+
+    with caplog.at_level("INFO"):
+        BioEnrichmentPipeline(trace_agent_id="sim_aut").enrich(
+            "It attacks you.", bypass_gate=True, evaluate_reflexes=evaluated
+        )
+    data = [r.data for r in caplog.records if getattr(r, "event", "") == "enrichment_trace"]
+    assert [d["reflexes_evaluated"] for d in data] == [evaluated]
