@@ -29,6 +29,7 @@ if str(SCRIPTS_DIR) not in sys.path:
 
 import _ledger as L  # noqa: E402
 import _lint_git  # noqa: E402
+from _child_env import child_env  # noqa: E402
 from _provenance import provenance_digest  # noqa: E402
 
 DATA_ROOT = L.DATA_ROOT
@@ -1392,7 +1393,7 @@ def judge_o19(rec: dict, rows: list[dict], data_rel: str, j: Judgement, ctx: Ctx
 def _campaign_git(repo: Repo, *args: str) -> bytes:
     """git's stdout with replace refs off (a local graft can hide a version); any failure is a :class:`GateError`."""
     with _lint_git.no_replace_refs():  # also when called outside the gate, which already sets it
-        out = subprocess.run(["git", *args], cwd=repo.root, capture_output=True)
+        out = subprocess.run(["git", *args], cwd=repo.root, capture_output=True, env=child_env())
     if out.returncode != 0:
         raise GateError(f"git {' '.join(args)[:200]}: {out.stderr.decode(errors='replace').strip()[:200]}")
     return out.stdout

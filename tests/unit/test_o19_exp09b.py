@@ -179,15 +179,18 @@ def test_a_folded_template_is_the_model_files(tmp_path, monkeypatch) -> None:
 )
 def test_the_rows_sim_record_must_be_the_reports(tmp_path, monkeypatch, edit) -> None:
     rows, d = _campaign(tmp_path, monkeypatch, row=lambda r: edit(r["sims"][0]))
-    problems = _judged(rows, d)["attempts"][0]["problems"]
+    with pytest.raises(v.Refusal, match="its row was edited: .*sim record is not the report's"):
+        _judged(rows, d)
+    report = json.loads(v.read_copied(d / rows[0]["session_id"], "report.json"))
+    problems = v.complete_problems("09b", 0, rows[0], report, None, set())  # the harness's own reading, and the smoke's
     assert any("sim record is not the report's" in x for x in problems), problems
 
 
 @pytest.mark.parametrize("key", ["run_evidence", "aut_profile"])
 def test_the_rows_sim_record_must_be_whole(tmp_path, monkeypatch, key) -> None:
     rows, d = _campaign(tmp_path, monkeypatch, row=lambda r: r["sims"][0].pop(key))
-    problems = _judged(rows, d)["attempts"][0]["problems"]
-    assert any(f"sim record lacks ['{key}']" in x for x in problems), problems
+    with pytest.raises(v.Refusal, match=rf"its row was edited: .*sim record lacks \['{key}'\]"):
+        _judged(rows, d)
 
 
 def test_a_failed_model_read_inside_the_run_is_incomplete(tmp_path, monkeypatch) -> None:
@@ -221,6 +224,27 @@ def test_a_complete_run_relabelled_failed_refuses(tmp_path, monkeypatch) -> None
         _judged(rows, d)
     rows, d = _campaign(tmp_path / "no-reason", monkeypatch, row=_fail())
     with pytest.raises(v.Refusal, match="its files show a complete run"):
+        _judged(rows, d)
+
+
+@pytest.mark.parametrize(
+    "edit",
+    [
+        lambda r: r["sims"][0].pop("aut_turn"),
+        lambda r: r.update(sims=None),
+        lambda r: r.update(sim_argv=[]),
+        lambda r: r.update(sim_env={}),
+    ],
+)
+@pytest.mark.parametrize("failed", [True, False])
+def test_an_edited_row_never_sets_a_finished_attempt_aside(tmp_path, monkeypatch, edit, failed) -> None:
+    def row(r):
+        edit(r)
+        if failed:
+            _fail("09b session: x")(r)
+
+    rows, d = _campaign(tmp_path, monkeypatch, row=row)
+    with pytest.raises(v.Refusal, match="its row was edited"):
         _judged(rows, d)
 
 
@@ -263,7 +287,9 @@ def test_a_failed_attempt_whose_report_is_not_one_is_aborted_and_bars(tmp_path, 
         rows[0]["files"]["report.json"] = v.sha256_bytes(b"[]")
 
     ordered, d = _two_attempts(tmp_path, monkeypatch, "09b", edit=edit)
-    assert v.judge("09b", ordered, d)["deciding_attempt"] == ordered[1]["run_id"]
+    out = v.judge("09b", ordered, d)
+    assert out["deciding_attempt"] == ordered[1]["run_id"]
+    assert out["within_campaign_leaks"] == [[ordered[0]["run_id"], 1, "unjudgeable"]]
 
 
 def _drop_flinch(lines: list[dict]) -> list[dict]:
@@ -337,8 +363,8 @@ def test_a_cues_that_did_not_fire_are_a_mechanism_failure() -> None:
 @pytest.mark.parametrize(
     "third",
     [
-        _trace(5.9),  # inside the cooldown, whatever the log's rounding
-        _trace(6.01),  # 1.01 s in the log can be 1.00 s
+        _trace(5.9),  # inside the cooldown
+        _trace(6.05),  # 1.05 s in the log can be less than 1.0 s on the reflex's own clock
         _trace(10.0, reflexes_evaluated=False),  # the deliberation gate rejected it
         {k: x for k, x in _trace(10.0).items() if k != "reflexes_evaluated"},
         _trace(10.0, cue="The dragon watches you."),
@@ -364,14 +390,15 @@ def test_a_never_holds_on_the_real_reflexes() -> None:
         registry = reflex.ReflexRegistry(specs, clock=lambda now=now: now[0])
         lines, fired = [], 0
         for _cue in range(rng.randint(1, 8)):
-            now[0] += rng.choice((0.3, 0.6, 0.995, 1.004, 1.02, 5.0)) + rng.random() / 100
+            now[0] += rng.choice((0.3, 0.6, 0.97, 1.0, 1.05, 1.12, 5.0))
             sure = rng.choice((None, None, 0.3, 0.95, 1.0))
             predictions = () if sure is None else (CausalPrediction("attack", "harm", sure, "negative"),)
             text = rng.choice(("The dragon attacks you.", "A light attack."))
             outcomes = [f.outcome for f in registry.evaluate(text, predictions=predictions)]
             fired += outcomes.count("dry_run")
             suppressed += outcomes.count("suppressed")
-            lines.append(_trace(round(now[0], 2), cue=text, predictions=len(predictions)))
+            logged = round(now[0] - rng.random() * 0.04, 2)  # the trace is written before the reflex reads its clock
+            lines.append(_trace(logged, cue=text, predictions=len(predictions)))
         cues = v._flinch_cues(lines)
         assert cues <= fired, lines
         counted += cues

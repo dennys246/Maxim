@@ -1,6 +1,6 @@
 # Exp 09b and its three gate changes: approach (draft 2, 2026-12-30)
 
-**Status:** design only. The owner approved building this locally on 2026-12-30, with no run. The adversarial
+**Status:** built, with no run. The owner approved building it locally on 2026-12-30. The adversarial
 [review of draft 1](../experiments/rationale/exp09b-narrative-reflexes/gate-design.md) found no blocker and is folded
 here. The owner approved both rules in G4 on 2026-12-30.
 
@@ -106,7 +106,9 @@ row's own copy (the two must be equal):
 `model_file` or `model_file_folded`, so a setup error costs no attempt. `smoke` accepts `09b`.
 
 **Failed rows.** For `09b` the judge hashes a failed row's files and recomputes why it was incomplete. It refuses when it
-finds no reason, unless the row records a harness error. A failed row that names no files needs such an error too.
+finds no reason, unless the row records a harness error. It also refuses, for any row, when the run's record, command
+or environment in the row is not the report's or the protocol's: the harness writes those itself, so only an edit
+explains it. A failed row that names no files needs such an error too.
 
 **The leak bar (OWNER DECISION 1 in the prereg, 2026-12-30: strict).** Today's bar reads only an attempt's leading `ok`
 phases. `09b` has one phase, so a failed attempt has none and is never read: the bar would do nothing. For
@@ -128,8 +130,9 @@ asks `_marker_landed` first.
 - **R1.** The gate does not read the tag ruleset: that needs a token with admin read. The writer checks it.
 - **R2.** A hand-made marker can block a finished campaign for good. It cannot make one pass.
 - **R3.** Tagger dates are the rig's clock, as before.
-- **R4.** A failed row edited before landing is caught only when its files no longer give a reason to fail. Its recorded harness
-  error is taken as written: a row with its files struck out and an invented error passes as a plain abort.
+- **R4.** A row edited before landing can still turn a finished attempt into an abort in two ways: an invented harness
+  error, or an edited `served_model` (no other file holds those reads). With its files still named, a failed gate bars
+  later attempts all the same. With its files struck out as well, it passes as a plain abort. It never supports T3-9.
 - **R5.** For other campaigns, an executed commit that writes schema 5 skips G3. `09b` closes this for itself.
 - **R6.** C4″ does not cover clock skew, or a schema number that differs from the executed code. If such an attempt
   decides, the gate refuses it and `09b` is closed for good.

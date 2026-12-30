@@ -4156,7 +4156,17 @@ def test_a_replace_ref_cannot_hide_a_rewrite(rig, monkeypatch) -> None:
     assert "earlier version" not in _git(rig.root, "log", "--format=%s", rig.base_sha)
     failures = rig.run()[0]  # every git call of the gate must see the real parents, its ancestry checks included
     assert any("the rows file was rewritten on main" in f for f in failures), failures
-    assert "GIT_NO_REPLACE_OBJECTS" not in os.environ
+    assert "GIT_NO_REPLACE_OBJECTS" not in os.environ and "GIT_GRAFT_FILE" not in os.environ
+
+
+def test_a_grafts_file_cannot_hide_a_rewrite(rig, monkeypatch) -> None:
+    _rewritten_history(rig, monkeypatch)
+    grafts = rig.root / ".git" / "info" / "grafts"
+    grafts.parent.mkdir(exist_ok=True)
+    grafts.write_text(f"{rig.base_sha}\n")
+    assert "earlier version" not in _git(rig.root, "log", "--format=%s", rig.base_sha)
+    failures = rig.run()[0]
+    assert any("the rows file was rewritten on main" in f for f in failures), failures
 
 
 def _two_branch_rows(root: Path) -> tuple[Path, str]:

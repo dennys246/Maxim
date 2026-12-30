@@ -61,7 +61,8 @@ plan asks for. Nothing from the plan is built here.
   template has no system role), and the run has one format. The source is chosen once, at server start.
 - Every call went through the local server (`backend_kind` `peer`). The harness read the served model's name at least once,
   and no read failed or named another model between the first and the last good one.
-- The row's copy of the run's record is whole and equals the report.
+- The row's copy of the run's record is whole and equals the report. The harness writes that copy, the command and the
+  environment itself, so the judge treats a mismatch as an edited row and refuses the campaign.
 
 The model file and the resolved chat format are also checked before the start marker, so a setup error costs no attempt.
 
@@ -92,9 +93,9 @@ alone, so a FAIL does not always show a broken reflex. The gates stay as they ar
 frozen before data. A FAIL is a **mechanism failure** when at least one of these holds:
 
 - (a) at least 3 cues reached the agent with the deliberation gate passed and no prediction present, each containing an
-  `attack_flinch` keyword and more than the 1.0 s cooldown after the last one counted, but there were fewer than 3
-  firings in all;
-- (b) H4 is not met with at least 3 firings, although the first and last `raw_intensity` are equal and no prediction was
+  `attack_flinch` keyword and more than the 1.0 s cooldown after the last one counted, but `attack_flinch`
+  fired fewer than 3 times in all;
+- (b) H4 is not met with at least 3 `attack_flinch` firings, although the first and last `raw_intensity` are equal and no prediction was
   present at either;
 - (c) H5 is not met, although a reflex fired again on a part the log shows as damaged enough for the formula to clear
   H5's rounding margin, with no prediction present;
@@ -105,7 +106,8 @@ Any other FAIL is a **stimulus failure**. The attempt still decides and there is
 `enrichment_trace.cue_text`, never from reflex records.
 "The deliberation gate passed" is the trace's own `reflexes_evaluated` field (added for this run). "The log shows as damaged" is read from the firing's own damage line (what was left plus what it removed), because a
 narrator can restore a part without logging damage. A cue counts as
-"more than 1.0 s" after another only above 1.01 s, for the log's rounding. A cue with a prediction present is not counted,
+"more than 1.0 s" after another only above 1.1 s, because the log's time is rounded and is taken just before the reflex
+reads its clock. A cue with a prediction present is not counted,
 because Maxim may suppress the reflex on purpose when it already predicts the harm (**owner, 2026-12-30, before any
 data**). The judge's copies of
 the keywords, the cooldown and the two constants are pinned to the code by a test.

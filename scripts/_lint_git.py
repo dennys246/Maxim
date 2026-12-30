@@ -90,17 +90,19 @@ def _run_git(
 
 @contextlib.contextmanager
 def no_replace_refs():
-    """git, in this process and every child, ignores replace refs: a local graft can hide a commit's real parents, so
-    it could change what an ancestry or history check answers. Usable as a decorator."""
-    before = os.environ.get("GIT_NO_REPLACE_OBJECTS")
-    os.environ["GIT_NO_REPLACE_OBJECTS"] = "1"
+    """git, in this process and every child, ignores replace refs and the grafts file: either can hide a commit's real
+    parents, so it could change what an ancestry or history check answers. Usable as a decorator."""
+    wanted = {"GIT_NO_REPLACE_OBJECTS": "1", "GIT_GRAFT_FILE": os.devnull}
+    before = {k: os.environ.get(k) for k in wanted}
+    os.environ.update(wanted)
     try:
         yield
     finally:
-        if before is None:
-            del os.environ["GIT_NO_REPLACE_OBJECTS"]
-        else:
-            os.environ["GIT_NO_REPLACE_OBJECTS"] = before
+        for k, old in before.items():
+            if old is None:
+                del os.environ[k]
+            else:
+                os.environ[k] = old
 
 
 def git(repo_root: Path, *args: str, timeout: float = 60.0, raw: bool = False) -> str:

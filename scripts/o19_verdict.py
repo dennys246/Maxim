@@ -794,7 +794,9 @@ SIM_RECORD_KEYS = frozenset(
      "aut_model_attribution_reasons", "run_evidence", "semantic_components", "aut_turn"}
 )  # fmt: skip
 SIM_RECORD_ROLE_SUFFIXES = ("_profile", "_router_n_ctx", "_budget_n_ctx", "_router_serial")
-_LOG_T_ROUNDING_S = 0.01  # the log's ``t`` is rounded to 0.01 s, so a gap can read this much long
+# A cue's logged ``t`` is rounded to 0.01 s and taken a little before the reflex reads its own clock, so two cues can be
+# closer for the reflex than the log says. Only cues clear of the cooldown by this much are counted.
+FLINCH_COOLDOWN_MARGIN_S = 0.1
 _H6_WORDS = ("auto_attack", "auto_damage")
 # H6: where the log holds only the code's own words: every field name, these fields' values, and a whole ``sim_reflex``
 # record. Any other text can be the narrator's or the agent's.
@@ -804,10 +806,8 @@ _JUDGE_PROBLEM = re.compile(
 )  # how a line of complete_problems starts; anything else is the harness's
 
 
-def exp09b_problems(exp: str, row: dict, report: dict, name: str) -> list[str]:
-    """What a complete 09b attempt needs beyond Exp 09's C1-C4, read from the hash-bound report: the row's own sim record
-    equals it, C4'' holds at ``provenance_schema`` 6 or later, narrator and agent each have a served call, and every
-    call was answered by the pinned file in the chat format that file carries, one format throughout."""
+def _sim_record_problems(row: dict, report: dict, name: str) -> list[str]:
+    """Where the row's own copy of the run's record is not whole, or not the report's."""
     p: list[str] = []
     prov = _dict(report.get("provenance"))
     sims = row.get("sims")
@@ -820,6 +820,30 @@ def exp09b_problems(exp: str, row: dict, report: dict, name: str) -> list[str]:
     differ = sorted(k for k, x in own.items() if _plain(prov[k] if k in prov else report.get(k)) != _plain(x))
     if differ:
         p.append(f"09b {name}: the row's sim record is not the report's on {differ}")
+    return p
+
+
+def exp09b_edited_row_problems(exp: str, row: dict, report: object) -> list[str]:
+    """What only an edit of the row explains: the harness writes these fields itself, from the protocol or from the
+    report it hashed, so a mismatch is never a way a run falls short. ``served_model`` is not among them: the harness
+    read it from the server, and nothing else holds it (residual R4)."""
+    name, index = PROTOCOL[exp]["phases"][row["phase_index"]][0], row["phase_index"]
+    if not isinstance(report, dict):
+        return []  # nothing to compare with: the attempt cannot be judged (_committed_phase)
+    p = _sim_record_problems(row, report, name)
+    if row.get("sim_argv") != phase_argv(exp, index, None):
+        p.append(f"09b {name}: the row's sim_argv is not the protocol's")
+    if row.get("sim_env") != expected_env(exp, index):
+        p.append(f"09b {name}: the row's sim_env is not the protocol's")
+    return p
+
+
+def exp09b_problems(exp: str, row: dict, report: dict, name: str) -> list[str]:
+    """What a complete 09b attempt needs beyond Exp 09's C1-C4, read from the hash-bound report: the row's own sim record
+    equals it, C4'' holds at ``provenance_schema`` 6 or later, narrator and agent each have a served call, and every
+    call was answered by the pinned file in the chat format that file carries, one format throughout."""
+    p = _sim_record_problems(row, report, name)
+    prov = _dict(report.get("provenance"))
     sim = {**prov, "finish_reason": report.get("finish_reason")}
     if type(sim.get("provenance_schema")) is not int or sim["provenance_schema"] < 6:
         p.append(f"09b {name}: provenance_schema {sim.get('provenance_schema')!r} is below 6")
@@ -849,8 +873,9 @@ def _positive(x) -> bool:
 
 def exp09b_failed_row_problems(exp: str, row: dict, data_root: Path) -> None:
     """A failed 09b row must show why it failed: its copied files are the bytes it names, and from them the attempt is
-    incomplete, or the row records a harness error. Else :class:`Refusal`: a finished attempt cannot be set aside by
-    relabelling its row."""
+    incomplete, or the row records a harness error. Else :class:`Refusal`: a finished attempt is not set aside by
+    relabelling its row, nor by editing what the harness copied into it. What stays possible is residual R4: an invented
+    harness error, or an edited ``served_model``."""
     session, files = row.get("session_id"), _dict(row.get("files"))
     recorded = [x for x in _list(row.get("complete_problems")) if isinstance(x, str)]
     harness_error = any(not _JUDGE_PROBLEM.match(x) for x in recorded)
@@ -869,10 +894,14 @@ def exp09b_failed_row_problems(exp: str, row: dict, data_root: Path) -> None:
         return  # without its report or log it cannot be judged, which bars every later attempt (_attempt_leak)
     try:
         report = json.loads(read_copied(data_root / session, "report.json"))
-        if complete_problems(exp, row["phase_index"], row, report, session, set()):
-            return
+        edited = exp09b_edited_row_problems(exp, row, report)
+        incomplete = complete_problems(exp, row["phase_index"], row, report, session, set())
     except _UNJUDGEABLE:
         return  # no complete run either
+    if edited:
+        raise Refusal(f"phase {row.get('phase_index')}: its row was edited: {edited}")
+    if incomplete:
+        return
     raise Refusal(f"phase {row.get('phase_index')} is recorded as failed, but its files show a complete run")
 
 
@@ -929,7 +958,7 @@ def _flinch_cues(lines: list[dict]) -> int:
         cue, t = r.get("cue_text"), r.get("t")
         if r.get("reflexes_evaluated") is not True or not isinstance(cue, str) or not isinstance(t, (int, float)):
             continue
-        if any(k in cue.lower() for k in FLINCH_KEYWORDS) and t - last > FLINCH_COOLDOWN_S + _LOG_T_ROUNDING_S:
+        if any(k in cue.lower() for k in FLINCH_KEYWORDS) and t - last > FLINCH_COOLDOWN_S + FLINCH_COOLDOWN_MARGIN_S:
             count, last = count + 1, t
     return count
 
@@ -3061,6 +3090,8 @@ def _committed_phase(data_root: Path, row: dict) -> dict:
     log_bytes = read_copied(sdir, RUN_LOG)
     store = json.loads(read_copied(sdir, "aut_hippocampus.json")) if "aut_hippocampus.json" in files else {}
     report = json.loads(read_copied(sdir, "report.json"))
+    if not isinstance(report, dict):
+        raise Refusal("its report.json is not an object")
     return {"report": report, "store": store, "lines": log_lines(log_bytes, strict=True), "log_bytes": log_bytes}
 
 
@@ -3623,6 +3654,8 @@ def judge(exp: str, attempts_in_order: list[dict], data_root: Path) -> dict:
             if index == 0:
                 phase1_session = session
                 phase1_stores = {s for s in RESUME_STORES if f"aut_{s}.json" in files}
+            if experiment_of(exp) == "09b" and (edited := exp09b_edited_row_problems(exp, row, report)):
+                raise Refusal(f"phase {index}: its row was edited: {edited}")
             entry["problems"] += complete_problems(exp, index, row, report, phase1_session, phase1_stores)
             log_bytes = read_copied(sdir, RUN_LOG)
             store = json.loads(read_copied(sdir, "aut_hippocampus.json")) if "aut_hippocampus.json" in files else {}
