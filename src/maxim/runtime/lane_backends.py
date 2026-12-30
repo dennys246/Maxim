@@ -1997,18 +1997,12 @@ def _placement_entry_to_provider(entry: ProviderPlacement, key: str) -> tuple[di
 
     # LOCAL fallback: resolve the profile to a concrete local provider entry.
     try:
-        from maxim.models.language.config import load_llm_config
+        from maxim.models.language.config import fallback_provider_entry, load_llm_config
 
         lc = load_llm_config(profile_override=entry.model)
     except Exception:
         return None, False
-    prov = {
-        "type": lc.backend,
-        "model": lc.model,
-        "model_path": lc.model_path,
-        "n_ctx": lc.n_ctx,
-        "prompt_style": lc.prompt_style,
-    }
+    prov = fallback_provider_entry(lc)
     if entry.timeout_s is not None:
         prov["timeout_s"] = float(entry.timeout_s)
     return prov, False

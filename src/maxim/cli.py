@@ -1225,8 +1225,9 @@ def _require_valid_model_config() -> None:
     """Refuse a broken model config before any run mode starts (``CONFIG_REFUSALS``; ``_main_guarded`` exits 2).
 
     Every run mode reads profiles.yml, many through fallbacks that would hide a broken file: refuse it here (#1315
-    step 0a; owner decision 2026-10-30). llm.json's ``tiers``/``functions`` are refused the same way (#1601). The
-    repair commands (doctor, config, model, ...) dispatch before this, so they still run against a broken file."""
+    step 0a; owner decision 2026-10-30). llm.json's ``tiers``/``functions`` (#1601) and an unknown prompt style
+    (#2097) are refused the same way. The repair commands (doctor, config, model, ...) dispatch before this, so they
+    still run against a broken file."""
     from maxim.models.language.config import require_valid_user_profiles
     from maxim.runtime.lane_models import require_valid_llm_routing
 

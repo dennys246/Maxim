@@ -638,14 +638,26 @@ def _tier_replacements(name: str, overrides: object) -> dict:
 
 
 def require_valid_llm_routing() -> tuple[dict[str, dict], dict[str, dict]]:
-    """A run's fail-fast check of llm.json's routing sections (#1601; owner decisions 2026-11-24 and 2026-11-27),
-    returning the ``tiers`` and ``functions`` it checked.
+    """A run's fail-fast check of its model config: llm.json's routing sections (:func:`require_valid_llm_sections`,
+    whose ``tiers`` and ``functions`` it returns) and every configured prompt style (``PromptStyleUnknown``, #2097).
+
+    Its callers are the run entry points, like ``config.require_valid_user_profiles``: ``cli._main_impl`` before its
+    mode dispatch, and ``lane_backends._router_build_preflight``. ``maxim doctor`` reports it instead
+    (``doctor/checks.py``).
+    """
+    from maxim.models.language.config import require_known_prompt_styles
+
+    sections = require_valid_llm_sections()
+    require_known_prompt_styles()
+    return sections
+
+
+def require_valid_llm_sections() -> tuple[dict[str, dict], dict[str, dict]]:
+    """llm.json's ``tiers`` and ``functions``, checked (#1601; owner decisions 2026-11-24 and 2026-11-27).
 
     Raises :class:`~maxim.exceptions.LLMRoutingConfigInvalid` for an llm.json that does not parse, a malformed
     ``tiers`` entry, a field no lane reads yet, and any ``functions`` entry: no production code asks the function
-    router for a route (#1833), so an entry there would change nothing. Its callers are the run entry points, like
-    ``config.require_valid_user_profiles``: ``cli._main_impl`` before its mode dispatch, and
-    ``lane_backends._router_build_preflight``. ``maxim doctor`` reports it instead (``doctor/checks.py``).
+    router for a route (#1833), so an entry there would change nothing. ``leader_report`` reads the tiers through this.
     """
     from maxim.models.language.config import llm_json_routing_sections
 
@@ -743,4 +755,5 @@ __all__ = [
     "detect_tiers",
     "load_function_overrides",
     "require_valid_llm_routing",
+    "require_valid_llm_sections",
 ]
