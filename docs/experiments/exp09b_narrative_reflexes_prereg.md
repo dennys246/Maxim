@@ -2,8 +2,8 @@
 
 **Scope:** `09b_narrative_reflexes`
 
-**Status: DRAFT. Not frozen. No run is approved.** Two rules below are marked OWNER DECISION and are proposals until the
-owner takes them.
+**Status: DRAFT. Not frozen. No run is approved.** The owner approved the two rules marked OWNER DECISION on
+2026-12-30, before any data.
 
 - **Ledger row:** T3-9 (narrative percept reflexes), STALE since 2026-12-30 (#2071).
 - **Question:** on current code, with a Mistral 7B narrator and agent each prompted in the model's own chat format, does
@@ -66,8 +66,8 @@ The model file and the resolved chat format are also checked before the start ma
 **An attempt that misses one is aborted: it cannot decide.** None of these conditions reads a gate. Exp 09's inherited
 `max_turns` condition does depend on what the models do.
 
-**OWNER DECISION 1 (proposed: strict).** When an aborted attempt committed its session files, its gates are still read,
-and a gate that did not pass bars every later attempt from supporting T3-9. Without this rule an operator could see a
+**OWNER DECISION 1 (2026-12-30: strict).** When an aborted attempt committed its session files, its gates are still read,
+and a gate that did not pass, or cannot be judged, bars every later attempt from supporting T3-9. Without this rule an operator could see a
 bad result in an aborted attempt and simply run again.
 
 ## Known before the run
@@ -83,7 +83,7 @@ bad result in an aborted attempt and simply run again.
 
 ## What the result may say
 
-**OWNER DECISION 2 (proposed: split the FAIL reading).** On working code H4 can fail because of the narrator's wording
+**OWNER DECISION 2 (2026-12-30: split the FAIL reading).** On working code H4 can fail because of the narrator's wording
 alone, so a FAIL does not always show a broken reflex. The gates stay as they are. The judge also computes one reading,
 frozen before data. A FAIL is a **mechanism failure** when at least one of these holds:
 

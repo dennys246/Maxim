@@ -2,7 +2,7 @@
 
 **Status:** design only. The owner approved building this locally on 2026-12-30, with no run. The adversarial
 [review of draft 1](../experiments/rationale/exp09b-narrative-reflexes/gate-design.md) found no blocker and is folded
-here. One rule in G4 waits for the owner.
+here. The owner approved both rules in G4 on 2026-12-30.
 
 **Why.** T3-9 is STALE because its only usable run was prompted in the wrong chat format (#2071). A re-run is a new O19
 campaign, and [reproduction.md](../experiments/reproduction.md) says #1168 and #1173 land before one opens. The report
@@ -71,7 +71,8 @@ Only when the executed code writes `provenance_schema` 6 or later:
 
 1. Every served-call entry has `chat_format_source` in the closed set `profile`, `default`, `model_file`,
    `model_file_folded`, `unknown`; `chat_format` is a non-empty string, or `None` exactly when the source is `unknown`.
-2. An entry whose identity is a hashed local file may not be `unknown`: Maxim loaded or started it, so it knew.
+2. An entry whose identity is a hashed local file may not be `unknown`: Maxim loaded or started it, so it knew. A
+   format from the model file needs that hashed file.
 3. `b0b_refusals` counts the two fields in the "one model" set, as the writer does (`multiple_aut_identities`).
 
 The closed set is restated in the gate and a parity test pins it to `call_accounting.CHAT_FORMAT_SOURCES`. The same
@@ -107,12 +108,12 @@ row's own copy (the two must be equal):
 **Failed rows.** For `09b` the judge hashes a failed row's files and recomputes why it was incomplete. It refuses when it
 finds no reason, unless the row records a harness error.
 
-**The leak bar (OWNER DECISION 1 in the prereg; proposed: strict).** Today's bar reads only an attempt's leading `ok`
-phases. `09b` has one phase, so a failed attempt has none and is never read: the bar would do nothing. Proposed: for
-`09b`, read the gates of any failed attempt whose report and log were committed. One that did not pass, or cannot be
+**The leak bar (OWNER DECISION 1 in the prereg, 2026-12-30: strict).** Today's bar reads only an attempt's leading `ok`
+phases. `09b` has one phase, so a failed attempt has none and is never read: the bar would do nothing. For
+`09b`, the judge reads the gates of any failed attempt whose report and log were committed. One that did not pass, or cannot be
 judged, bars every later attempt.
 
-**The FAIL reading (OWNER DECISION 2 in the prereg).** The judge computes `mechanism` or `stimulus` beside a FAIL and the
+**The FAIL reading (OWNER DECISION 2 in the prereg, 2026-12-30).** The judge computes `mechanism` or `stimulus` beside a FAIL and the
 gate compares it. Only `mechanism` supports BROKEN.
 
 **Wiring:** `PROTOCOL`, `EXPERIMENTS`, `LEAK_GATES`, `_gate_passes`, `complete_problems`, `required_files` and the gate
