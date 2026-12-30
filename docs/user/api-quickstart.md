@@ -58,6 +58,9 @@ maxim.run(goal="summarize the workspace")  # uses qwen2.5-14b-instruct
 
 From the CLI, `maxim --llm qwen2.5-14b-instruct` persists the same way.
 
+If you set up a cloud model or a leader (in the Console, or with `maxim peer connect`), that setup answers when you pass
+no `model`. The remembered model does not go before it. A `model` you pass always wins for that run.
+
 ## Run a Simulation
 
 ```python
