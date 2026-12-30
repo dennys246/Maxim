@@ -14,6 +14,7 @@ import gzip
 import hashlib
 import importlib.util
 import json
+import os
 import posixpath
 import re
 import subprocess
@@ -1373,10 +1374,126 @@ def judge_o19(rec: dict, rows: list[dict], data_rel: str, j: Judgement, ctx: Ctx
     if diff:
         j.fail(f"O19 verdict: re-judging with the bound judge gives a different {diff}")
         return
+    # #1168: after the re-judge, which matched the campaign key, the rows path and the marker names to the bound table.
+    if problems := campaign_record_problems(rec, rows, data_rel, ctx):
+        j.fail(f"O19 verdict: its campaign's history or markers do not hold: {'; '.join(problems)}"[:1200])
+        # Missing, extra or unreadable tags say nothing about the record: it "could not be judged", so the
+        # Evidence-removal ratchet stays on (a tag must never be able to switch it off).
+        j.code_error = True
+        return
     try:
         j.o19 = {"rejudged": _plain(rejudged), **capture}
     except (TypeError, ValueError) as exc:  # a bound judge's output JSON cannot hold supports nothing (j.o19 None)
         j.reasons.append(f"O19 verdict: the bound judge's output is not plain JSON ({exc})")
+
+
+def _campaign_git(repo: Repo, *args: str) -> bytes:
+    """git's stdout with replace refs off (a local graft can hide a version); any failure is a :class:`GateError`."""
+    out = subprocess.run(
+        ["git", *args], cwd=repo.root, capture_output=True, env={**os.environ, "GIT_NO_REPLACE_OBJECTS": "1"}
+    )
+    if out.returncode != 0:
+        raise GateError(f"git {' '.join(args)[:200]}: {out.stderr.decode(errors='replace').strip()[:200]}")
+    return out.stdout
+
+
+def campaign_record_problems(rec: dict, rows: list[dict], data_rel: str, ctx: Ctx) -> list[str]:
+    """#1168: what the verdict's writer checked about the campaign, re-checked from this clone, so a forged
+    ``apparatus_checked: true`` skips nothing ([] = it holds). Restated here, never through the bound judge's copy.
+
+    - the rows file is append-only on the merge-base's first-parent history and still the judged bytes there;
+    - ``apparatus.markers`` are exactly the tags under the campaign's namespace: annotated, on a commit, the same tag
+      object, commit and tagger date (an extra tag is a start marker the record dropped);
+    - each attempt's rows reached main before the next attempt's marker, and start no earlier than their own.
+
+    CI's checkout fetches the tags; the ruleset that keeps them is the writer's check only (it needs admin read)."""
+    try:
+        if ctx.repo.is_shallow():
+            return ["this clone is shallow, so the rows file's history cannot be read (git fetch --unshallow)"]
+        versions = _rows_versions(ctx.repo, ctx.base, data_rel)
+        problems = _rows_history_problems(versions, rec.get("data_sha256"))
+        if problems:
+            return problems
+        markers = sorted(as_dict(rec.get("apparatus")).get("markers"), key=lambda m: m["k"])
+        tags = _campaign_tags(ctx.repo, rec["experiment"])
+        return _marker_problems(markers, tags, rec["experiment"]) or _order_problems(markers, rows, versions, tags)
+    except (GateError, _lint_git.GitUnavailable, *MALFORMED) as exc:
+        return [f"cannot be read ({type(exc).__name__}: {exc})"]
+
+
+def _rows_versions(repo: Repo, base: str, data_rel: str) -> list[tuple[str, int, bytes]]:
+    """``(commit, commit time, bytes)`` of the rows file at each first-parent commit that touched it, oldest first."""
+    out = []
+    log = _campaign_git(repo, "rev-list", "--first-parent", "--timestamp", "--reverse", base, "--", data_rel)
+    for line in log.decode().splitlines():
+        when, commit = line.split()
+        out.append((commit, int(when), _campaign_git(repo, "cat-file", "blob", f"{commit}:{data_rel}")))
+    return out
+
+
+def _rows_history_problems(versions: list[tuple[str, int, bytes]], judged_sha256) -> list[str]:
+    if not versions:
+        return ["the rows file has no history on main"]
+    for (a, _, old), (b, _, new) in zip(versions, versions[1:]):
+        if not new.startswith(old):
+            return [f"the rows file was rewritten on main: {a[:12]}'s bytes are not a prefix of {b[:12]}'s"]
+    if sha256(versions[-1][2]) != judged_sha256:
+        return ["the rows file on main is no longer the bytes judged"]
+    return []
+
+
+def _campaign_tags(repo: Repo, key: str) -> dict[str, dict]:
+    """Every tag under the campaign's namespace in this clone, by full ref (a prefix, not a glob: nested ones too)."""
+    fmt = "%(refname)%09%(objecttype)%09%(objectname)%09%(*objecttype)%09%(*objectname)%09%(taggerdate:unix)"
+    tags = {}
+    for line in _campaign_git(repo, "for-each-ref", f"--format={fmt}", f"refs/tags/o19/{key}/").decode().splitlines():
+        ref, kind, obj, target, peeled, when = line.split("\t")
+        tags[ref] = {"kind": kind, "object": obj, "target": target, "peeled": peeled, "tagger_date": when}
+    return tags
+
+
+def _marker_problems(markers: list[dict], tags: dict[str, dict], key: str) -> list[str]:
+    fetch = f"git fetch --prune --force origin '+refs/tags/o19/{key}/*:refs/tags/o19/{key}/*'"
+    recorded = {m["ref"] for m in markers}
+    problems = [
+        f"start marker {ref} is not a tag in this clone (fetch: {fetch})" for ref in sorted(recorded - set(tags))
+    ]
+    problems += [f"tag {ref} is a start marker the verdict does not record" for ref in sorted(set(tags) - recorded)]
+    if problems:
+        return problems
+    for m in markers:
+        tag = tags[m["ref"]]
+        if tag["kind"] != "tag" or tag["target"] != "commit":
+            problems.append(f"start marker {m['ref']} is not an annotated tag on a commit")
+        elif (m.get("object"), m.get("peeled")) != (tag["object"], tag["peeled"]):
+            problems.append(f"start marker {m['ref']} is not the tag object and commit the verdict records")
+        elif not tag["tagger_date"].isdigit() or m.get("tagger_date") != int(tag["tagger_date"]):
+            problems.append(f"start marker {m['ref']} is dated {tag['tagger_date']}, not {m.get('tagger_date')!r}")
+    return problems
+
+
+def _order_problems(markers: list[dict], rows: list[dict], versions, tags: dict[str, dict]) -> list[str]:
+    """The writer's ``ordering_problems``, with the starts read from the tags and the landings from history."""
+    landed: dict[str, int] = {}
+    for _commit, when, data in versions:
+        for row in json_lines(data):
+            landed.setdefault(as_dict(row.get("provenance")).get("harness_run_id"), when)
+    first: dict[str, float] = {}
+    for row in rows:
+        run_id = as_dict(row.get("provenance")).get("harness_run_id")
+        first[run_id] = min(first.get(run_id, row["ts"]), row["ts"])
+    problems = []
+    for i, m in enumerate(markers):
+        run_id, start = m["run_id"], int(tags[m["ref"]]["tagger_date"])
+        if run_id not in first:
+            continue  # a marker without rows: an aborted attempt, nothing to order
+        if first[run_id] < start:
+            problems.append(f"attempt {m['k']}'s first row ({first[run_id]}) precedes its own marker ({start})")
+        if i + 1 < len(markers):
+            after = int(tags[markers[i + 1]["ref"]]["tagger_date"])
+            if run_id not in landed or landed[run_id] >= after:
+                problems.append(f"attempt {m['k']}'s rows were not on main before attempt {m['k'] + 1}'s marker")
+    return problems
 
 
 def bound_judge(rec: dict, data_rel: str, rows: list[dict], j: Judgement, ctx: Ctx) -> bytes | None:
@@ -1782,8 +1899,8 @@ def o19_within_campaign_problems(cap: dict, key) -> list[str]:
     - D1 (a rowless earlier marker bars) is WRITER-enforced and gate-TRUSTED (design pass S3): the writer reads the
       markers from origin (``ls-remote``); the gate sees only the record's ``apparatus.markers``, but ``_rejudge_with``
       binds every row to its marker (``attempt_k``, ``marker``), so a record that drops a rowless marker and renumbers
-      k is refused unless its rows are forged too: that residue is the forged-verdict class (reproduction.md section
-      12), with a gate-side check of the rows history and the markers against fetched tags owed (#1168)."""
+      k is refused unless its rows are forged too, and ``campaign_record_problems`` (#1168) compares the markers with
+      the fetched tags, so a dropped one fails even then."""
     rejudged = as_dict(cap.get("rejudged"))
     deciding = rejudged.get("deciding_attempt")
     if deciding is None:
