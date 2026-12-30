@@ -910,28 +910,6 @@ def _choices_a_cloud_setup_replaces(current: MaximConfig) -> frozenset[str]:
     return frozenset({"llm.profile"}) if profile and profile_cloud_flag(profile) is not True else frozenset()
 
 
-def cloud_model_over_leader(config: MaximConfig) -> str | None:
-    """The saved cloud model the large lane can use although a leader is configured, or None: a cloud ``placement``
-    always wins, and a cloud ``llm.profile`` with ``cloud.enabled=true`` wins or takes over when the leader is down.
-    The one rule behind the router's warning, ``maxim doctor`` and ``maxim peer show``.
-
-    Releases up to 1.3.6 left this state when a leader was chosen after a cloud setup. Choosing cloud after a leader
-    writes the same file, so nothing can repair it without asking. The leader may come from the environment. With
-    ``cloud.enabled=false`` no text is sent, so there is nothing to report."""
-    from maxim.models.language.config import cloud_switch, profile_cloud_flag
-    from maxim.runtime.config_loader import resolve_setting
-
-    if not resolve_setting("lanes.large.remote_url", config=config)[0]:
-        return None
-    placement = config.lanes.large.placement
-    if placement:
-        if placement[0].origin != "cloud" or cloud_switch() is False:
-            return None
-        return placement[0].model or "model not named"  # never its URL, which can hold a credential
-    profile = config.llm.profile
-    return profile if profile and profile_cloud_flag(profile) is True and cloud_switch() is True else None
-
-
 def placement_resolvable(tier: str = "large") -> tuple[bool, str, str]:
     """Is ``tier``'s LLM placement resolvable right now? The SETUP read-side.
 

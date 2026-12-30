@@ -269,16 +269,16 @@ def test_the_build_hands_its_profile_to_the_tier_table_the_rewalk_and_the_pin(
 PROFILE_ENV_WRITERS = {
     "maxim/cli_utils.py::normalize_args",
     "maxim/cli_utils.py::configure_cloud_solo_auto_detect",
-    "maxim/cli_utils.py::configure_cpu_fallback_model",
-    "maxim/embodied_runtime/agentic_runtime.py::_apply_llm_backend_fallback",
-    "maxim/runtime/lane_backends.py::apply_llm_profile_pin",  # recorded (#1411); GPU-less fallbacks, before any build
+    "maxim/runtime/lane_backends.py::export_cpu_default_profile",  # GPU-less fallbacks; again after a projection
+    "maxim/runtime/lane_backends.py::_project_pin_over_cpu_default",  # recorded (#1411)
+    "maxim/runtime/lane_backends.py::apply_llm_profile_pin",  # recorded (#1411); GPU-less fallbacks, re-run after a projection
     "maxim/runtime/lane_backends.py::_maybe_pin_pre_upgrade_profile",  # recorded (#1411)
     "maxim/runtime/lane_backends.py::_restore_persisted_profile",  # recorded (#1411)
 }
 
 
 def _profile_env_writers() -> set[str]:
-    """Each ``os.environ["MAXIM_LLM_PROFILE"] = / del``, and each call other than a read (``get``/``getenv``) whose
+    """Each ``os.environ["MAXIM_LLM_PROFILE"] = / del``, and each call other than a read (``get``/``getenv``/``_operator_export``) whose
     first argument, a keyword or a dict argument's key names the variable (``setdefault``, ``pop``, ``putenv``,
     ``update({...})``, ``_project_env``...)."""
     import ast
@@ -302,6 +302,7 @@ def _profile_env_writers() -> set[str]:
         if isinstance(node, ast.Call) and (getattr(node.func, "attr", None) or getattr(node.func, "id", None)) not in (
             "get",
             "getenv",
+            "_operator_export",  # runtime/leader_report.py: reads it, unless Maxim exported it itself
         ):
             hit = hit or (bool(node.args) and getattr(node.args[0], "value", None) == name)
             hit = hit or any(k.arg == name for k in node.keywords)
