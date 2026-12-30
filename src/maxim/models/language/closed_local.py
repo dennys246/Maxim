@@ -27,39 +27,19 @@ from __future__ import annotations
 import json
 import os
 import stat
-import struct
 import time
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
-from typing import Any, BinaryIO
+from typing import Any
 
-from maxim.exceptions import ClosedLocalError
+from maxim.exceptions import ClosedLocalError, GGUFHeaderError
+from maxim.models.gguf_header import read_gguf_metadata
 from maxim.models.language.llama_backend import llama_kwargs
 from maxim.utils.optional_deps import require_optional_dependency
 
 #: ``n_ctx=None`` resolves to ``min(trained context, DEFAULT_CTX_CAP)``: never the full trained context, whose
 #: prefill can take minutes or fail to allocate at ``open()`` (§1A.8 "Limits").
 DEFAULT_CTX_CAP = 8192
-
-_GGUF_MAGIC = b"GGUF"
-# GGUF scalar value types: (struct format, byte size). 8 (string) and 9 (array) are variable-length.
-_GGUF_SCALARS = {
-    0: ("<B", 1),
-    1: ("<b", 1),
-    2: ("<H", 2),
-    3: ("<h", 2),
-    4: ("<I", 4),
-    5: ("<i", 4),
-    6: ("<f", 4),
-    7: ("<?", 1),
-    10: ("<Q", 8),
-    11: ("<q", 8),
-    12: ("<d", 8),
-}
-_GGUF_STRING, _GGUF_ARRAY = 8, 9
-# Bounds a hostile header cannot get past: a real model's metadata is a few hundred keys.
-_GGUF_MAX_KV = 1 << 16
-_GGUF_MAX_STRING = 1 << 24
 
 
 @dataclass(frozen=True)
@@ -98,44 +78,6 @@ def _require_regular_file(path: str) -> None:
         raise ClosedLocalError(f"the model is not a regular file: {path!r}")
 
 
-def _read_exact(fh: BinaryIO, n: int) -> bytes:
-    data = fh.read(n)
-    if len(data) != n:
-        raise ClosedLocalError("the GGUF header ends early")
-    return data
-
-
-def _read_u(fh: BinaryIO, fmt: str, size: int) -> Any:
-    return struct.unpack(fmt, _read_exact(fh, size))[0]
-
-
-def _read_string(fh: BinaryIO) -> bytes:
-    n = _read_u(fh, "<Q", 8)
-    if n > _GGUF_MAX_STRING:
-        raise ClosedLocalError(f"a GGUF string of {n} bytes: not a model header")
-    return _read_exact(fh, n)
-
-
-def _read_value(fh: BinaryIO, vtype: int) -> Any:
-    if vtype in _GGUF_SCALARS:
-        fmt, size = _GGUF_SCALARS[vtype]
-        return _read_u(fh, fmt, size)
-    if vtype == _GGUF_STRING:
-        return _read_string(fh)
-    if vtype == _GGUF_ARRAY:
-        item_type = _read_u(fh, "<I", 4)
-        count = _read_u(fh, "<Q", 8)
-        if item_type in _GGUF_SCALARS:  # skip a fixed-size array without reading it
-            fh.seek(count * _GGUF_SCALARS[item_type][1], os.SEEK_CUR)
-        elif item_type == _GGUF_STRING:
-            for _ in range(count):
-                fh.seek(_read_u(fh, "<Q", 8), os.SEEK_CUR)
-        else:
-            raise ClosedLocalError(f"a GGUF array of type {item_type}")
-        return None
-    raise ClosedLocalError(f"an unknown GGUF value type {vtype}")
-
-
 def trained_context(path: str | os.PathLike[str]) -> int:
     """The model's trained context length, read from the GGUF header in pure Python, before anything loads it.
 
@@ -144,20 +86,10 @@ def trained_context(path: str | os.PathLike[str]) -> int:
     """
     path = os.fspath(path)
     _require_regular_file(path)
-    with open(path, "rb") as fh:
-        if _read_exact(fh, 4) != _GGUF_MAGIC:
-            raise ClosedLocalError(f"not a GGUF file: {path!r}")
-        version = _read_u(fh, "<I", 4)
-        if version < 2:
-            raise ClosedLocalError(f"GGUF version {version} is not supported")
-        _read_u(fh, "<Q", 8)  # tensor count
-        kv_count = _read_u(fh, "<Q", 8)
-        if kv_count > _GGUF_MAX_KV:
-            raise ClosedLocalError(f"a GGUF header with {kv_count} keys: not a model header")
-        values: dict[bytes, Any] = {}
-        for _ in range(kv_count):
-            key = _read_string(fh)
-            values[key] = _read_value(fh, _read_u(fh, "<I", 4))
+    try:
+        values = read_gguf_metadata(path)
+    except GGUFHeaderError as e:
+        raise ClosedLocalError(str(e)) from e
     arch = values.get(b"general.architecture")
     length = values.get(arch + b".context_length") if isinstance(arch, bytes) else None
     if not isinstance(length, int) or isinstance(length, bool) or length <= 0:

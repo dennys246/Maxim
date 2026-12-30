@@ -302,7 +302,7 @@ Scripts wrapping these verbs should distinguish 1 vs 2 — exit 1 means "fix the
 
 ## Common end-to-end gotchas
 
-**The leader's chat template leaks tokens** (e.g., output contains `<|im_start|>` / `<|im_end|>` fragments). Not fatal — the OpenAI SDK that Maxim uses in normal operation handles message structure correctly, so this only surfaces in `peer test`. If you want clean output anyway, tune the llama-cpp-server's `--chat_format` or stop-token list on the leader.
+**The leader's chat template leaks tokens** (e.g., output contains `<|im_start|>` / `<|im_end|>` fragments). The model is being sent a chat format it was not trained on, which affects every reply, not only `peer test`. Maxim 1.3.7 and older did this for any model that is not ChatML (#2071): update the leader and restart its model server. If you start the server by hand, pass `--chat_format chat_template.default`.
 
 **Latency over tunnel is ~65-94 ms per short completion** (Cloudflare tunnel hop + inference). Acceptable for planning/review lanes, tight for real-time motor control — keep a local backend for motion lanes if the peer is driving actuators. Historical latency baseline from 2026-04-04 measurements is preserved in the archived [agent_mesh.md](../archive/agent_mesh.md#latency-baseline-2026-04-04).
 
