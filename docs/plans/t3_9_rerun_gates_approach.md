@@ -106,12 +106,12 @@ row's own copy (the two must be equal):
 `model_file` or `model_file_folded`, so a setup error costs no attempt. `smoke` accepts `09b`.
 
 **Failed rows.** For `09b` the judge hashes a failed row's files and recomputes why it was incomplete. It refuses when it
-finds no reason, unless the row records a harness error.
+finds no reason, unless the row records a harness error. A failed row that names no files needs such an error too.
 
 **The leak bar (OWNER DECISION 1 in the prereg, 2026-12-30: strict).** Today's bar reads only an attempt's leading `ok`
 phases. `09b` has one phase, so a failed attempt has none and is never read: the bar would do nothing. For
-`09b`, the judge reads the gates of any failed attempt whose report and log were committed. One that did not pass, or cannot be
-judged, bars every later attempt.
+`09b`, the judge reads the gates of any failed attempt that committed session files. One that did not pass, or cannot be
+judged (no report or no log among them), bars every later attempt.
 
 **The FAIL reading (OWNER DECISION 2 in the prereg, 2026-12-30).** The judge computes `mechanism` or `stimulus` beside a FAIL and the
 gate compares it. Only `mechanism` supports BROKEN.
@@ -128,7 +128,8 @@ asks `_marker_landed` first.
 - **R1.** The gate does not read the tag ruleset: that needs a token with admin read. The writer checks it.
 - **R2.** A hand-made marker can block a finished campaign for good. It cannot make one pass.
 - **R3.** Tagger dates are the rig's clock, as before.
-- **R4.** A failed row edited before landing is caught only when its files no longer give a reason to fail.
+- **R4.** A failed row edited before landing is caught only when its files no longer give a reason to fail. Its recorded harness
+  error is taken as written: a row with its files struck out and an invented error passes as a plain abort.
 - **R5.** For other campaigns, an executed commit that writes schema 5 skips G3. `09b` closes this for itself.
 - **R6.** C4″ does not cover clock skew, or a schema number that differs from the executed code. If such an attempt
   decides, the gate refuses it and `09b` is closed for good.

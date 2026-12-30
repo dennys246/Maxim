@@ -67,7 +67,9 @@ The model file and the resolved chat format are also checked before the start ma
 
 **OWNER DECISION 1 (2026-12-30: strict).** When an aborted attempt committed its session files, its gates are still read,
 and a gate that did not pass, or cannot be judged, bars every later attempt from supporting T3-9. Without this rule an operator could see a
-bad result in an aborted attempt and simply run again.
+bad result in an aborted attempt and simply run again. Session files without the report or the run log cannot be judged,
+so they bar too: a run that dies after its files were copied can end the campaign. An aborted attempt that names no files
+must record an error of the harness's own; otherwise the judge refuses the campaign.
 
 ## Known before the run
 
@@ -97,7 +99,8 @@ frozen before data. A FAIL is a **mechanism failure** when at least one of these
 
 Any other FAIL is a **stimulus failure**. The attempt still decides and there is no retry. Cues are read from
 `enrichment_trace.cue_text`, never from reflex records.
-"The deliberation gate passed" is the trace's own `reflexes_evaluated` field (added for this run). The judge's copies of
+"The deliberation gate passed" is the trace's own `reflexes_evaluated` field (added for this run). "The log shows as damaged" is read from the firing's own damage line (what was left plus what it removed), because a
+narrator can restore a part without logging damage. The judge's copies of
 the keywords, the cooldown and the two constants are pinned to the code by a test.
 
 | Verdict | T3-9 | Allowed wording |

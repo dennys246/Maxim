@@ -1230,13 +1230,15 @@ def check_not_settled(exp: str) -> None:
     if not isinstance(entries, list) or not all(isinstance(e, dict) for e in entries):
         raise Refused(f"origin/main:{EXCEPTIONS} is not a readable list of records: a retirement cannot be ruled out")
     repo, records = R.Repo(REPO_ROOT), R.redaction_records(entries)
-    for record in records:
-        if not R.retired_dirs(repo, "origin/main", [record]):
-            raise Refused(
-                f"redaction record {record.get('id')!r} on origin/main names no data directory: a retirement cannot "
-                "be ruled out"
-            )
-    retired = R.retired_dirs(repo, "origin/main", records)
+    try:
+        nowhere = [e.get("id") for e in records if not R.retired_dirs(repo, "origin/main", [e])]
+        retired = R.retired_dirs(repo, "origin/main", records)
+    except (R.GateError, R._lint_git.GitUnavailable) as exc:
+        raise Refused(f"origin/main's judge cannot be read ({exc}): a retirement cannot be ruled out") from exc
+    if nowhere:
+        raise Refused(
+            f"redaction records {nowhere} on origin/main name no data directory: a retirement cannot be ruled out"
+        )
     for key in (exp, *v.predecessors(exp)):
         if hit := R.retired_by(retired, v.data_dir(key)):
             raise Refused(f"campaign {key}'s data directory {hit[0]} is retired by redaction record {hit[1]}")

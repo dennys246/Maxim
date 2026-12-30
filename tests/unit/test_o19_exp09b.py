@@ -101,6 +101,12 @@ def test_the_judges_copy_of_the_reflexes_is_the_bodys() -> None:
     assert v.h5_lower_bound(0.1, 0.1, 1) == (Fraction("0.1") - Fraction("0.0005")) * (1 + v.REFLEX_HABITUATION_K) / Fraction("0.1")  # fmt: skip
 
 
+def test_the_judges_list_of_a_rows_sim_record_is_the_harnesss() -> None:
+    P = h._provenance
+    assert v.SIM_RECORD_KEYS == {"session_id", "report_found", *P._EVIDENCE_TOP, *P._EVIDENCE_PROVENANCE}
+    assert v.SIM_RECORD_ROLE_SUFFIXES == P._EVIDENCE_ROLE_SUFFIXES
+
+
 # ── a complete attempt ───────────────────────────────────────────────────────────────────────────────────
 
 
@@ -160,6 +166,13 @@ def test_the_rows_sim_record_must_be_the_reports(tmp_path, monkeypatch, edit) ->
     assert any("sim record is not the report's" in x for x in problems), problems
 
 
+@pytest.mark.parametrize("key", ["run_evidence", "aut_profile"])
+def test_the_rows_sim_record_must_be_whole(tmp_path, monkeypatch, key) -> None:
+    rows, d = _campaign(tmp_path, monkeypatch, row=lambda r: r["sims"][0].pop(key))
+    problems = _judged(rows, d)["attempts"][0]["problems"]
+    assert any(f"sim record lacks ['{key}']" in x for x in problems), problems
+
+
 def test_a_failed_model_read_inside_the_run_is_incomplete(tmp_path, monkeypatch) -> None:
     def row(r):
         ok = r["served_model"]["reads"][0]
@@ -216,25 +229,42 @@ def test_a_failed_rows_files_are_hashed(tmp_path, monkeypatch) -> None:
         _judged(rows, d)
 
 
-def test_a_failed_attempt_with_no_files_is_an_aborted_attempt(tmp_path, monkeypatch) -> None:
+def test_a_failed_attempt_with_no_files_needs_a_harness_error(tmp_path, monkeypatch) -> None:
     rows, d = _campaign(tmp_path, monkeypatch, row=lambda r: (_fail("no report")(r), r.pop("files")))
     out = _judged(rows, d)
     assert out["verdict"] == "ABORT" and out["within_campaign_leaks"] == []
+    for i, problems in enumerate([("C1 session: turns 3 < 8",), ("09b session: x", "S2' session: y"), ()]):
+        rows, d = _campaign(tmp_path / str(i), monkeypatch, row=lambda r, p=problems: (_fail(*p)(r), r.pop("files")))
+        with pytest.raises(v.Refusal, match="names no files"):
+            _judged(rows, d)
+
+
+def test_a_failed_attempt_whose_report_is_not_one_is_aborted_and_bars(tmp_path, monkeypatch) -> None:
+    def edit(rows, data_dir):
+        _fail("C1 session: x")(rows[0])
+        (data_dir / rows[0]["session_id"] / "report.json").write_bytes(b"[]")
+        rows[0]["files"]["report.json"] = v.sha256_bytes(b"[]")
+
+    ordered, d = _two_attempts(tmp_path, monkeypatch, "09b", edit=edit)
+    assert v.judge("09b", ordered, d)["deciding_attempt"] == ordered[1]["run_id"]
 
 
 def _drop_flinch(lines: list[dict]) -> list[dict]:
     return [x for x in lines if x.get("reflex") != "attack_flinch"]
 
 
-@pytest.mark.parametrize("bad", [None, "not met", "unjudgeable", "no log"])
+@pytest.mark.parametrize("bad", [None, "not met", "unjudgeable", "no log", "no report", "neither"])
 def test_a_failed_attempts_gates_bar_the_next_one(tmp_path, monkeypatch, bad) -> None:
     """OWNER DECISION 1: Exp 09's bar reads only ``ok`` phases, and 09b's one phase leaves an aborted attempt none."""
 
     def edit(rows, data_dir):
         r, sdir = rows[0], data_dir / rows[0]["session_id"]
         _fail("timed out after 10800s")(r)
-        if bad == "no log":
-            del r["files"][v.RUN_LOG]
+        gone = {"no log": [v.RUN_LOG], "no report": ["report.json"], "neither": [v.RUN_LOG, "report.json"]}.get(bad)
+        if gone:
+            _fail("C1 session: turns 3 < 8")(r)
+            for name in gone:
+                del r["files"][name]
         elif bad:
             data = b"not json\n{}\n"
             if bad == "not met":
@@ -246,7 +276,7 @@ def test_a_failed_attempts_gates_bar_the_next_one(tmp_path, monkeypatch, bad) ->
     ordered, d = _two_attempts(tmp_path, monkeypatch, "09b", edit=edit)
     out = v.judge("09b", ordered, d)
     assert out["deciding_attempt"] == ordered[1]["run_id"]
-    status = {None: None, "no log": None, "not met": ["H1", "H4"], "unjudgeable": "unjudgeable"}[bad]
+    status = {None: None, "not met": ["H1", "H4"]}.get(bad, "unjudgeable")
     assert out["within_campaign_leaks"] == ([] if status is None else [[ordered[0]["run_id"], 1, status]])
 
 
@@ -340,6 +370,23 @@ def test_c_a_boost_that_was_due_and_absent_is_a_mechanism_failure() -> None:
     assert _reading(_no_boost(0.99)) == ("stimulus", [])  # the boost is within the log's rounding
 
 
+def test_c_reads_the_part_as_the_firing_found_it() -> None:
+    """The narrator can restore a part with a sensor write, which logs no damage: only the firing's own line knows."""
+    healed = _three(intensities=(0.15, 0.115, 0.094))
+    for i, after in ((1, "0.85"), (4, "0.89"), (7, "0.91")):  # each firing found the torso at 1.0
+        healed[i]["message"] = f"component damage: torso.integrity → {after} (source=reflex_attack, amount=0.10)"
+    assert [round(f["integrity_before"], 1) for f in v._reflex_firings(healed)] == [1.0, 1.0, 1.0]
+    assert _reading(healed) == ("stimulus", [])
+
+
+def test_c_needs_the_firings_own_damage_line() -> None:
+    lines = _no_boost(0.6)
+    for own in ({"e": "log"}, {**lines[-2], "message": lines[-2]["message"].replace("reflex_attack", "narrator")}):
+        assert _reading([*lines[:-2], own, lines[-1]]) == ("stimulus", [])
+    twice = [*lines[:-2], lines[-2], {"e": "sim_reflex", "reflex": "startle", "intensity": 0.1}, lines[-1]]
+    assert v._reflex_firings(twice)[-1]["integrity_before"] is None
+
+
 def test_c_the_first_firing_is_never_the_repeated_one() -> None:
     hit = {"e": "sim_sem_damage", "agent_id": "sim_aut",
            "message": "component damage: torso.integrity → 0.40 (source=narrator, amount=0.60)"}  # fmt: skip
@@ -384,7 +431,8 @@ def test_the_readers_agree_with_the_formula_on_exp_09s_real_log() -> None:
     due = 0
     for f in firings:
         raw, level = f["raw_intensity"], f["integrity_before"]
-        for_level = [raw / (1 + 0.3 * f["n"]) * (1 + 0.5 * (1 - x)) for x in (level - 0.005, level + 0.005)]
+        floor = 0.0 if level <= f["intensity"] + 0.005 else level - 0.005  # left at 0: an upper bound only
+        for_level = [raw / (1 + 0.3 * f["n"]) * (1 + 0.5 * (1 - x)) for x in (floor, level + 0.005)]
         assert min(for_level) - 0.0006 <= f["intensity"] <= max(for_level) + 0.0006, f
         if v._should_clear_h5({**f, "predictions": 0}):
             due += 1
@@ -394,7 +442,7 @@ def test_the_readers_agree_with_the_formula_on_exp_09s_real_log() -> None:
 
 def test_the_reported_values_never_gate(tmp_path, monkeypatch) -> None:
     lines = _passing_but({"e": "log"})
-    lines.insert(0, {"e": "sim_sem_damage", "agent_id": "sim_aut",
+    lines.insert(0, {"e": "sim_sem_damage", "agent_id": "sim_orchestrator",  # the narrator's call, on the agent's body
                      "message": "component damage: arms.integrity → 0.90 (source=narrator, amount=0.10)"})  # fmt: skip
     lines[1]["goal"] = ""
     lines.append({"e": "sim_enrichment", "system": "reflex"})

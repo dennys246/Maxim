@@ -784,6 +784,16 @@ REFLEX_DAMAGE = {  # reflex -> (the part it damages, the source its damage line 
     "fire_burn": ("torso", "reflex_fire"),
     "impact_brace": ("legs", "reflex_impact"),
 }
+# What ``_provenance.sim_evidence`` copies from a report into its row, besides the per-role fields (a test pins both).
+SIM_RECORD_KEYS = frozenset(
+    {"session_id", "report_found", "record_kind", "finish_reason", "ts", "harness_run_id", "executed_git_hash",
+     "end_executed_git_hash", "code_tree_sha256", "end_code_tree_sha256", "working_tree_dirty_src_scripts",
+     "code_changed_during_run", "configured_n_ctx", "resume", "provenance_schema", "llm_calls", "sampling_complete",
+     "model_changed_during_run", "concurrent_sims", "scenario_sha256", "global_seed", "session_index",
+     "aut_model_attribution", "serving_captured", "window_started_total", "aut_agent_id",
+     "aut_model_attribution_reasons", "run_evidence", "semantic_components", "aut_turn"}
+)  # fmt: skip
+SIM_RECORD_ROLE_SUFFIXES = ("_profile", "_router_n_ctx", "_budget_n_ctx", "_router_serial")
 _LOG_T_ROUNDING_S = 0.01  # the log's ``t`` is rounded to 0.01 s, so a gap can read this much long
 _H6_WORDS = ("auto_attack", "auto_damage")
 # H6: where the log holds only the code's own words: every field name, these fields' values, and a whole ``sim_reflex``
@@ -803,6 +813,9 @@ def exp09b_problems(exp: str, row: dict, report: dict, name: str) -> list[str]:
     sims = row.get("sims")
     if not isinstance(sims, list) or len(sims) != 1 or not isinstance(sims[0], dict):
         return [f"09b {name}: the row does not carry exactly one sim record"]
+    wanted = SIM_RECORD_KEYS | {k for k in prov if k.endswith(SIM_RECORD_ROLE_SUFFIXES)}
+    if missing := sorted(wanted - set(sims[0])):
+        p.append(f"09b {name}: the row's sim record lacks {missing}")
     own = {k: x for k, x in sims[0].items() if k not in ("session_id", "report_found")}
     differ = sorted(k for k, x in own.items() if _plain(prov[k] if k in prov else report.get(k)) != _plain(x))
     if differ:
@@ -839,23 +852,27 @@ def exp09b_failed_row_problems(exp: str, row: dict, data_root: Path) -> None:
     incomplete, or the row records a harness error. Else :class:`Refusal`: a finished attempt cannot be set aside by
     relabelling its row."""
     session, files = row.get("session_id"), _dict(row.get("files"))
+    recorded = [x for x in _list(row.get("complete_problems")) if isinstance(x, str)]
+    harness_error = any(not _JUDGE_PROBLEM.match(x) for x in recorded)
     if not files:
-        return
+        if harness_error:
+            return
+        # a reason of the judge's own kind was read from a report, and the harness copies the session of every report
+        raise Refusal(f"phase {row.get('phase_index')} failed for a reason its files must show, and names no files")
     if not isinstance(session, str) or not session or "/" in session or session in (".", ".."):
         raise Refusal(f"session_id {session!r} is not one plain path component")
     try:
         _hash_copied(data_root / session, files)
     except FileNotFoundError as exc:
         raise Refusal(f"{exc}: named by its row but not committed") from exc
-    recorded = [x for x in _list(row.get("complete_problems")) if isinstance(x, str)]
-    if any(not _JUDGE_PROBLEM.match(x) for x in recorded):
-        return
-    if "report.json" in files:
+    if harness_error or not set(required_files(exp)) <= set(files):
+        return  # without its report or log it cannot be judged, which bars every later attempt (_attempt_leak)
+    try:
         report = json.loads(read_copied(data_root / session, "report.json"))
         if complete_problems(exp, row["phase_index"], row, report, session, set()):
             return
-    elif recorded:
-        return
+    except _UNJUDGEABLE:
+        return  # no complete run either
     raise Refusal(f"phase {row.get('phase_index')} is recorded as failed, but its files show a complete run")
 
 
@@ -870,25 +887,26 @@ def exp09b_gates(phase: dict, log_bytes: bytes) -> dict:
 
 def _reflex_firings(lines: list[dict]) -> list[dict]:
     """Every reflex firing in log order: ``n`` (that reflex's earlier firings), its trace's prediction count (None when
-    the text it answered is not in the log), and the part's integrity BEFORE it, as logged (None when unknown). A
-    firing's own damage line is written just before the firing, so it is told apart by its source."""
+    the text it answered is not in the log), and the part's integrity BEFORE it (None when unknown). That is read from the
+    firing's OWN damage line, written just before it: the integrity it left plus the damage it did, which on these parts
+    is the logged intensity exactly. Never from earlier lines: a sensor write can restore a part and log no damage. A part
+    left at 0 had less than the damage asked for, so there it is an upper bound, which :func:`_should_clear_h5` takes."""
     firings: list[dict] = []
-    integrity: dict[str, list[tuple[float, str]]] = {}
+    damage: tuple[str, str, float] | None = None  # the last damage line: part, source, the integrity it left
     trace: dict | None = None
     seen: dict[str, int] = {}
     for r in lines:
         if r.get("e") == "enrichment_trace" and r.get("agent_id") == SIM_AUT_AGENT_ID:
             trace = r
         elif r.get("e") == "sim_sem_damage" and r.get("agent_id") == SIM_AUT_AGENT_ID:
-            if m := _DAMAGE_LEVEL.search(str(r.get("message", ""))):
-                integrity.setdefault(m.group(1), []).append((float(m.group(2)), m.group(3)))
+            m = _DAMAGE_LEVEL.search(str(r.get("message", "")))
+            damage = (m.group(1), m.group(3), float(m.group(2))) if m else None
         elif r.get("e") == "sim_reflex":
             name = str(r.get("reflex"))
-            part, source = REFLEX_DAMAGE.get(name, (None, None))
-            levels = integrity.get(part, []) if part else []
-            before = None
-            if levels and levels[-1][1] == source:
-                before = levels[-2][0] if len(levels) > 1 else 1.0
+            got, before = r.get("intensity"), None
+            if damage and damage[:2] == REFLEX_DAMAGE.get(name) and isinstance(got, (int, float)):
+                before = round(damage[2] + got, 3)
+            damage = None
             firings.append({
                 "reflex": name, "n": seen.get(name, 0), "t": r.get("t"), "raw_intensity": r.get("raw_intensity"),
                 "intensity": r.get("intensity"), "integrity_before": before,
@@ -937,7 +955,7 @@ def exp09b_fail_reading(gates: dict, lines: list[dict], log_bytes: bytes) -> dic
 
 def _should_clear_h5(f: dict) -> bool:
     """Whether the formula puts this firing's H5 bound above 1 whatever the log's rounding did: the boost on a part of
-    integrity ``i`` is ``1 + S(1 - i)``, ``i`` is logged to 2 dp (at worst 0.005 higher), and the intensity to 3 dp (at
+    integrity ``i`` is ``1 + S(1 - i)``, ``i`` is known to 2 dp (at worst 0.005 higher), and the intensity to 3 dp (at
     worst 0.0005 lower, which the bound then subtracts again)."""
     raw, before = f["raw_intensity"], f["integrity_before"]
     if f["n"] < 1 or f["predictions"] != 0 or before is None or not isinstance(raw, (int, float)) or raw <= 0:
@@ -974,7 +992,7 @@ def exp09b_reported(lines: list[dict], h5: dict) -> dict:
     deciding = next((f for f in firings if (f["reflex"], f["n"]) == (at.get("reflex"), at.get("n"))), None)
     other = [
         r for r in lines[: None if deciding is None else _nth_reflex_line(lines, at["reflex"], at["n"])]
-        if r.get("e") == "sim_sem_damage" and r.get("agent_id") == SIM_AUT_AGENT_ID
+        if r.get("e") == "sim_sem_damage"  # the narrator's damage carries the narrator's id, on the agent's body
         and (m := _DAMAGE.search(str(r.get("message", "")))) and not m.group(2).startswith("reflex_")
     ]  # fmt: skip
     return {"firings": rows, "non_reflex_damage_before_h5": len(other)}
@@ -3033,6 +3051,8 @@ def _committed_phase(data_root: Path, row: dict) -> dict:
         raise Refusal(f"session_id {session!r} is not one plain path component")
     if not isinstance(files, dict):
         raise Refusal("files is not a mapping")
+    if unnamed := sorted({RUN_LOG, "report.json"} - set(files)):  # on disk, its bytes would be read unhashed
+        raise Refusal(f"its row names no {unnamed}")
     sdir = data_root / session
     _hash_copied(sdir, files)
     log_bytes = read_copied(sdir, RUN_LOG)
@@ -3043,8 +3063,9 @@ def _committed_phase(data_root: Path, row: dict) -> dict:
 
 def _failed_phase_was_seen(key: str, row: dict) -> bool:
     """Exp 09b (OWNER DECISION 1, 2026-12-30: strict): its one phase leaves an aborted attempt no ``ok`` phase, so the bar
-    would never read one. A failed phase whose report and log were committed was seen, and is read too."""
-    return experiment_of(key) == "09b" and set(required_files(key)) <= set(_dict(row.get("files")))
+    would never read one. A failed phase whose session files were committed was seen, and is read too; without its
+    report or its log it cannot be judged, which bars."""
+    return experiment_of(key) == "09b" and bool(_dict(row.get("files")))
 
 
 def _attempt_leak(key: str, label: str, attempt_rows: list[dict], data_root: Path) -> tuple[object, str] | None:

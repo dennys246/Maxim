@@ -1387,13 +1387,26 @@ def test_a_retired_predecessor_is_refused_when_mains_judge_cannot_load(tmp_path,
         (b"\xff\xfe", "is not JSON"),
         (b"{}", "not a readable list"),
         (b'["redaction"]', "not a readable list"),
-        (b'[{"kind": "redaction", "id": "red-1"}]', "names no data directory"),
-        (b'[{"kind": "redaction", "id": "red-1", "campaign": "no-such", "data_dir": 5}]', "names no data directory"),
+        (b'[{"kind": "redaction", "id": "red-1"}]', "name no data directory"),
+        (b'[{"kind": "redaction", "id": "red-1", "campaign": "no-such", "data_dir": 5}]', "name no data directory"),
     ],
 )
 def test_a_retirement_that_cannot_be_ruled_out_refuses(tmp_path, monkeypatch, raw, says) -> None:
     _main_holds(tmp_path, monkeypatch, raw)
     with pytest.raises(h.Refused, match=says):
+        h.check_not_settled("09")
+
+
+def test_an_unreadable_judge_on_main_refuses(tmp_path, monkeypatch) -> None:
+    import _evidence_records as R
+
+    _main_holds(tmp_path, monkeypatch, _retires(campaign="09"))
+
+    def unreadable(*a):
+        raise R.GateError("bad object")
+
+    monkeypatch.setattr(R, "retired_dirs", unreadable)
+    with pytest.raises(h.Refused, match="cannot be ruled out"):
         h.check_not_settled("09")
 
 
