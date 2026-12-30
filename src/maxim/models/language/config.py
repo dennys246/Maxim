@@ -1165,6 +1165,15 @@ def with_cloud_settings(llm_config: LLMConfig) -> LLMConfig:
     return replace(llm_config, redaction=redaction, routing=routing)
 
 
+def _stop_tokens(value: Any, default: tuple[str, ...]) -> tuple[str, ...]:
+    """A ``stop`` setting as a list or a comma-separated string, else ``default``."""
+    if isinstance(value, (list, tuple)) and value:
+        return tuple(str(s) for s in value if isinstance(s, (str, int, float)) and str(s).strip())
+    if isinstance(value, str) and value.strip():
+        return tuple(s.strip() for s in value.split(",") if s.strip())
+    return tuple(default)
+
+
 def load_llm_config(profile_override: str | None = None, *, backend_override: str | None = None) -> LLMConfig:
     """``backend_override`` is read instead of ``MAXIM_LLM_BACKEND`` ("" for none), for a reader that runs before a
     router build exports config.json's ``llm.backend``, or after an earlier one did (``leader_report``)."""
@@ -1351,14 +1360,7 @@ def load_llm_config(profile_override: str | None = None, *, backend_override: st
         or default.prompt_style
     ).strip()
 
-    stop_val = profile_cfg.get("stop", raw.get("stop", builtin.get("stop")))
-    stop: tuple[str, ...]
-    if isinstance(stop_val, (list, tuple)) and stop_val:
-        stop = tuple(str(s) for s in stop_val if isinstance(s, (str, int, float)) and str(s).strip())
-    elif isinstance(stop_val, str) and stop_val.strip():
-        stop = tuple(s.strip() for s in stop_val.split(",") if s.strip())
-    else:
-        stop = tuple(default.stop)
+    stop = _stop_tokens(profile_cfg.get("stop", raw.get("stop", builtin.get("stop"))), default.stop)
 
     providers = raw.get("providers") if isinstance(raw.get("providers"), dict) else {}
     routing = raw.get("routing") if isinstance(raw.get("routing"), dict) else {}
