@@ -1,6 +1,7 @@
 # Results produced with the wrong chat format (#2071)
 
-**Written 2026-12-29. The owner's decision on each result is below, same date. No recorded number or ledger status changes.**
+**Written 2026-12-29. The owner's decisions on each result are below. No recorded number changes; one ledger
+status does: T3-9 goes to STALE.**
 
 Until #2071 was fixed, every model server Maxim started was told to use ChatML. A model trained on another format got
 its prompts in markers it did not know. Qwen models are ChatML, so their results are not affected. A model run inside
@@ -38,13 +39,18 @@ It is not right for R1-Distill-Qwen: Exp 37's setup declares it as ChatML, so th
 
 ## Decision (owner, 2026-12-29)
 
+The rows for T3-9 and for one affected model alone were decided on 2026-12-30 (UTC).
+
 | Result | Decision |
 |---|---|
 | Exp 63, 63b, 63c (T1-16) | **Stands**, with the note above: it holds for the setup as it ran. |
 | Exp 37, comparisons between models | **Not cited until re-run.** This covers "reasoning amplifies substrate", the Mistral-24B ceiling and the "Goldilocks" band drawn across models. |
+| Exp 37, results within R1-Distill alone or Mistral-24B alone (such as R1's Wire-A ablation) | **Not cited until re-run.** |
 | Exp 38, R1-Distill | **Not cited until re-run.** |
-| Exp 09/10 re-runs, 1.1 Sim-Short heartbeat, hippocampal recall 2026-04-06, Exp 48 as first published | **Kept as a record, not used as new evidence.** |
-| Exp 48 heartbeat and bisect runs, Exp 52, Exp 54 | Not affected. |
+| Exp 09/10 re-runs, 1.1 Sim-Short heartbeat, hippocampal recall 2026-04-06, Exp 48 as first published | **Kept as a record, not used as new evidence.** The O19 Exp 09 re-run was the only evidence for T3-9's PARTIAL, so **T3-9 is STALE until re-run** on the fixed format. |
+| Exp 48 heartbeat and bisect runs, Exp 52 (its D53 re-run: inferred), Exp 54 Phase A | Not affected. |
 
-Exp 37's results within one Qwen model are not touched by this: Qwen got its own format. No re-run is scheduled
-([outstanding.md](../plans/outstanding.md), O15).
+Exp 37's Qwen results are not touched by this, Qwen-14B against Qwen-32B included: both got their own format. They keep
+[L8](../limits/README.md)'s caveat. No re-run of the results
+above is scheduled yet ([outstanding.md](../plans/outstanding.md), O15); B4, the owed Exp 37 re-test, does not cover the comparisons
+between models. How 1.3.8 handles T3-9 is an open owner decision (O24).

@@ -7,6 +7,7 @@
 > (`docs/experiments/evidence_exceptions.json`), which covers that release only. The owed re-fire is L8's
 > dose-response design, baseline-floors Stage B4, scheduled before 1.4.0 (owner decision 2026-10-16). The
 > cross-model Goldilocks map below is citable only with L8's caveat: unverifiable, not refuted.
+> **Since 2026-12-29 it is not cited at all until re-run** (#2071, wrong chat format: [decision](chat_format_2071_affected_results.md#decision-owner-2026-12-29)).
 > **Found 2026-10-18 (B4 design review):** arm C's "peaceful prior" was a fire-pit session. `PEACEFUL_GOAL` selects
 > the same `cradle` arc as `fire_pit`, and the narrator advances phases by turn count, so a 12-turn prior never
 > reaches the door and button. Every historical B − C therefore compares two fire-exposed resumes; read it as such.
@@ -314,7 +315,8 @@ The combined cross-scale story is genuinely informative:
 ## Results — 2026-06-11 Mistral24B fire (cross-model family-axis follow-up)
 
 > **Note 2026-12-29 (#2071):** this model, and R1-Distill, were or probably were prompted in the wrong chat format.
-> Recorded numbers unchanged. **Owner decision, same date: do not cite the comparisons between models until re-run**
+> Recorded numbers unchanged. **Owner decision, same date: do not cite the comparisons between models, or the R1 or
+> Mistral-24B results alone, until re-run**
 > ([decision](chat_format_2071_affected_results.md#decision-owner-2026-12-29)).
 
 **Verdict: PARTIAL — investigation gate** (null on primary; ceiling effect). Full analyzer output at [data/37_results_mistral24b.md](data/37_results_mistral24b.md); per-trial JSONL at [data/37_results_mistral24b.jsonl](data/37_results_mistral24b.jsonl). **The cross-cutting interpretation lives in the dedicated [37_cross_model_results.md](37_cross_model_results.md) doc — this section records the per-fire verdict only.**

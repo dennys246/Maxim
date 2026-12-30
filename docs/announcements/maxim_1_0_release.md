@@ -46,7 +46,8 @@ Sonnet 4.6, GPT-4o, DeepSeek-V3, and DeepSeek-R1-Distill-Qwen-32B — 60 paired 
 
 ### Three nuances that make it a finding, not a flop
 
-> **Note 2026-12-29 (#2071): do not reuse the comparisons between models in points 1 and 2**, or their short form above.
+> **Note 2026-12-29 (#2071): do not reuse the comparisons between models in points 1 and 2**, their short form above,
+> or "substrate learning in reasoning models" under "What 1.0 claims", which rests on R1 alone.
 > DeepSeek-R1-Distill was, and Mistral-24B probably was, prompted in the wrong chat format
 > ([decision](../experiments/chat_format_2071_affected_results.md#decision-owner-2026-12-29)). The text is kept as published.
 

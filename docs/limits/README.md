@@ -167,6 +167,9 @@ your metric can actually see.
   *Re-assessment 2026-10-25 ([#1301 re-assessment](../experiments/narrator_defects_reassessment.md)): bounded
   by the prompt line only.* The Mistral24B fire ran with the AUT told `respond` was NOT AVAILABLE (#1260), but made
   0 `respond` calls, so the follow-up channel never fired.
+  *Note 2026-12-29 (#2071):* that model was probably prompted in the wrong chat format, so its ceiling is not cited as a
+  comparison with other models until re-run
+  ([decision](../experiments/chat_format_2071_affected_results.md#decision-owner-2026-12-29)). The limit itself stands.
 - **Mitigation:** S7 ceiling clauses in gates (gate v2's LEARNED-AT-CEILING is
   the canonical instance): a ceiling is *reported*, never silently
   passed/failed.
@@ -219,6 +222,8 @@ your metric can actually see.
   pinned. It also reframes the 1.1 heartbeat FAIL: current code scoring −0.56
   SD is not a regression, it is Qwen32B leaving the Goldilocks zone because its
   baseline rose to ~0.71–0.75 under today's serving stack, leaving no headroom.
+  *Since 2026-12-29 the comparisons between models are not cited until re-run (#2071,
+  [decision](../experiments/chat_format_2071_affected_results.md#decision-owner-2026-12-29)).*
 - **Root cause NOT established.** Suspects, none provable from the records:
   serving topology (June's harness targeted a remote leader over the tunnel;
   today reuses a local `Q4_K_M` on :8100), quantization, llama-cpp-server build,

@@ -148,7 +148,7 @@ Companion reproduction runbooks are in [protocols/](protocols/).
 |---|---|---|---|
 | [e0_sim_embodiment_poc.md](e0_sim_embodiment_poc.md) | 2026-04-19 | recorded | E0: `--sim` + `--embodiment` integration validated end-to-end; AUT receives SEM affordance tools + pain cascade. |
 | [08_component_damage_poc.md](08_component_damage_poc.md) | 2026-04-25 | recorded | H1–H5 all pass: damage cascade, affordance blocking, pain context, scene manifest pre-trigger, DamageComponentTool usage all validated. |
-| [09_percept_reflex_poc.md](09_percept_reflex_poc.md) | 2026-04-25 | recorded | H1–H4 all pass: reflexes fire automatically on keywords, body-part targeting correct, pain carries reflex context, habituation reduces intensity. |
+| [09_percept_reflex_poc.md](09_percept_reflex_poc.md) | 2026-04-25 | recorded | H1–H4 all pass: reflexes fire automatically on keywords, body-part targeting correct, pain carries reflex context, habituation reduces intensity. *Ledger row T3-9: **STALE 2026-12-30**, re-run owed ([decision](chat_format_2071_affected_results.md#decision-owner-2026-12-29)).* |
 | [11_cradle_sensorimotor_poc.md](11_cradle_sensorimotor_poc.md) | 2026-04-26 | recorded | Infrastructure validated; narrator generating cradle scenes; developmental arc confirmed structurally sound. |
 | [13_phase0_harness_smoke.md](13_phase0_harness_smoke.md) | 2026-05-09 | recorded | Phase 0 harness (cradle_prelinguistic + substrate-primary) clears success criterion; no behavioral validation claim made. |
 
@@ -186,7 +186,7 @@ Companion reproduction runbooks are in [protocols/](protocols/).
 
 | Entry | Date | Status | Decision |
 |---|---|---|---|
-| <!-- claim: T1-2 --> [37_cross_session_graduation.md](37_cross_session_graduation.md) | 2026-05-30 → 2026-06-13 | **STALE 2026-10-02** — fired; mixed/partial | Cross-session memory persists, but behavioral shift is Goldilocks-dependent and does not establish general prior override. See the cross-model row below. |
+| <!-- claim: T1-2 --> [37_cross_session_graduation.md](37_cross_session_graduation.md) | 2026-05-30 → 2026-06-13 | **STALE 2026-10-02** — fired; mixed/partial | Cross-session memory persists, but behavioral shift is Goldilocks-dependent and does not establish general prior override. See the cross-model row below. *Comparisons between models are not cited until re-run ([decision, 2026-12-29](chat_format_2071_affected_results.md#decision-owner-2026-12-29)).* |
 
 ### Post-1.0 substrate, embodiment, and heartbeat experiments (38–63, R1–R3)
 
@@ -196,7 +196,7 @@ ever drifts.
 
 | Entry | Date | Status | Decision |
 |---|---|---|---|
-| [37_cross_model_results.md](37_cross_model_results.md) | 2026-06-13 | PARTIAL (audit 2026-09-13); four local-model fires complete, cloud arm deferred | Substrate visibility is Goldilocks-dependent; the R1 variant produced the first clean Wire-A attribution. Deferred cloud comparisons are not results. |
+| [37_cross_model_results.md](37_cross_model_results.md) | 2026-06-13 | PARTIAL (audit 2026-09-13); four local-model fires complete, cloud arm deferred | Substrate visibility is Goldilocks-dependent; the R1 variant produced the first clean Wire-A attribution. Deferred cloud comparisons are not results. *Comparisons between models are not cited until re-run ([decision, 2026-12-29](chat_format_2071_affected_results.md#decision-owner-2026-12-29)).* |
 | [38_counter_prior_substrate.md](38_counter_prior_substrate.md) | 2026-06-13 | fired | Across the completed model set, carried substrate did not override a strong wrong prior. *Bounded 2026-10-25 by the [#1301 re-assessment](narrator_defects_reassessment.md); Sonnet's interaction and ablation values withdrawn.* |
 | [39_substrate_primary_counter_prior.md](39_substrate_primary_counter_prior.md) | 2026-06-13 | pre-registered predecessor | Frozen counter-prior design; the executable line continued through Exp 41/42. |
 | [40_counter_prior_goldilocks.md](40_counter_prior_goldilocks.md) | 2026-06-16 | fired | Counter-prior dominance also held on Qwen2.5-32B, where the prior-aligned task had shown headroom. |

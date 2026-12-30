@@ -7,7 +7,8 @@
 
 > **Note 2026-12-29 (#2071):** by the setup below, R1-Distill was prompted in ChatML, a format it was not trained on.
 > Mistral-24B probably was too. Qwen got its own format, so the comparisons between models are confounded by format. The recorded
-> numbers are unchanged. **Owner decision, same date: do not cite the comparisons between models until re-run**
+> numbers are unchanged. **Owner decision, same date: do not cite the comparisons between models, or the R1 or Mistral-24B
+> results alone, until re-run**
 > ([decision](chat_format_2071_affected_results.md#decision-owner-2026-12-29)).
 
 **Status:** IN PROGRESS 2026-06-13 (4 open-source fires complete: Qwen14B, Qwen32B, Mistral24B → **Goldilocks-zone finding**; DeepSeek-R1-Distill-Qwen-32B → **reasoning amplifies substrate** [bucket R-A] + first clean Wire-A ablation; cloud comparisons deferred behind prompt-caching refactor).
