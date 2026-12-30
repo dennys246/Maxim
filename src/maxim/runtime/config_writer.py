@@ -783,9 +783,11 @@ def save_leader(leader_url: str, key_ref: str, remote_model: str | None = None, 
     chosen again, to paste a new key, keeps its model."""
 
     def replaced(current: MaximConfig) -> frozenset[str]:
+        from maxim.peer.config import same_leader_url
+
         paths = set(_choices_a_leader_replaces(current))
-        saved_url = (current.lanes.large.remote_url or "").rstrip("/")
-        if not remote_model and saved_url != leader_url.rstrip("/"):
+        # The leader, not the spelling: ``peer connect`` saves ``<url>/v1``, the Console the URL as typed (review).
+        if not remote_model and not same_leader_url(current.lanes.large.remote_url, leader_url):
             paths.add("lanes.large.remote_model")
         return frozenset(paths)
 

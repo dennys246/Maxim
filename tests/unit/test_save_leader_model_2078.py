@@ -68,9 +68,20 @@ def test_a_model_given_is_saved(choose) -> None:
     assert _large()["remote_model"] == "model-b"
 
 
-@pytest.mark.parametrize("again", [A, A + "/"], ids=["same", "trailing-slash"])
+@pytest.mark.parametrize(
+    "again",
+    [A, A + "/", "https://a.example", "HTTPS://A.example/v1", " https://a.example/v1"],
+    ids=["same", "trailing-slash", "no-v1", "case", "space"],
+)
 def test_the_same_leader_chosen_again_keeps_its_model(choose, again) -> None:
-    """Choosing it again, for example to paste a new key, keeps the model."""
+    """Choosing it again, for example to paste a new key, keeps the model, however the address is spelled."""
     choose(A, "model-a")
     choose(again, None)
+    assert _large()["remote_model"] == "model-a"
+
+
+def test_a_key_pasted_in_the_console_keeps_the_model_peer_connect_saved() -> None:
+    """``maxim peer connect`` saves ``<url>/v1``; the Console saves the URL as typed (review round)."""
+    _cli("https://a.example", "model-a")
+    _console("https://a.example", None)
     assert _large()["remote_model"] == "model-a"

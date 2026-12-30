@@ -148,8 +148,8 @@ def _handle_list_models() -> int:
             print(line)
 
     persisted = persisted_model_in_use()  # not one a saved placement or leader outranks (#2075)
-    saved, _kind, saved_lane = placement_resolvable()  # a saved cloud model or leader, which the default would hide
-    current = os.environ.get("MAXIM_LLM_PROFILE", "") or persisted or (saved_lane if saved else "mistral-7b")
+    _ready, kind, saved_lane = placement_resolvable()  # a saved cloud model or leader, which the default would hide
+    current = os.environ.get("MAXIM_LLM_PROFILE", "") or persisted or (saved_lane if kind != "none" else "mistral-7b")
     print(f"\n═══ Active: {current} ═══")
     print("\nSet model: maxim --llm <model-name>")
     print("Download:  python -m maxim.models.download --llm <model-name>")
