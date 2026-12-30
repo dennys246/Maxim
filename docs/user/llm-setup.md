@@ -121,7 +121,7 @@ maxim model add my-local --local ~/models/custom.gguf --chat-format llama3_instr
 maxim --llm my-local
 ```
 
-**Chat-format auto-inference.** When `--chat-format` is omitted, Maxim substring-matches the profile name (and HF repo basename) against `qwen`, `llama-3`, `llama-2`, `mixtral`, `mistral`, `phi-3`, `phi-2`, `gemma` to pick a default. If no rule matches, you must supply `--chat-format` explicitly (one of `chatml`, `mistral_instruct`, `llama3_instruct`, `llama2_chat`, `phi3`, `phi`, `gemma`) — Maxim refuses to guess in the no-match case so a wrong template doesn't silently mis-render every prompt. A local model server uses the chat template in the model file instead (#2071); this setting decides the prompt when the model runs inside Maxim's own process.
+**Chat-format auto-inference.** When `--chat-format` is omitted, Maxim substring-matches the profile name (and HF repo basename) against `qwen`, `llama-3`, `llama-2`, `mixtral`, `mistral`, `phi-3`, `phi-2`, `gemma` to pick a default. If no rule matches, you must supply `--chat-format` explicitly (one of `chatml`, `mistral_instruct`, `llama3_instruct`, `llama2_chat`, `phi3`, `phi`, `gemma`) — Maxim refuses to guess in the no-match case so a wrong template doesn't silently mis-render every prompt. A local model server uses the chat template in the model file instead (#2071); this setting decides the prompt when the model runs inside Maxim's own process. `MAXIM_LLM_PROMPT_STYLE` and llm.json's `prompt_style` also take `alpaca`, `vicuna` and `im_start` (another name for `chatml`). A name Maxim doesn't know stops the run and lists the valid ones; a blank one keeps the profile's own style (#2097).
 
 **Manage profiles:**
 

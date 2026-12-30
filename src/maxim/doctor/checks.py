@@ -3762,7 +3762,8 @@ def check_user_profiles() -> CheckResult:
 
 
 def check_llm_routing() -> CheckResult:
-    """llm.json's ``tiers``/``functions`` sections, checked the way every run checks them (#1601).
+    """llm.json's ``tiers``/``functions`` sections, and the prompt style in llm.json or ``MAXIM_LLM_PROMPT_STYLE``
+    (#2097), checked the way every run checks them (#1601).
 
     A run refuses up front (``lane_models.require_valid_llm_routing``, raising ``LLMRoutingConfigInvalid``) when
     llm.json does not parse or a routing entry is malformed; doctor is the repair command, so it runs that same check and
