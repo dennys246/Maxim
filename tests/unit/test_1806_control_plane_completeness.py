@@ -55,7 +55,6 @@ NOT_CONTROL_PLANE: dict[str, str] = {
     ),
     # directories: their control-plane files (if any) are denied by name above
     "config": "directory; config/llm.json inside it is denied by name",
-    "util": "directory; its control-plane files are denied by name",
     "models": (
         "downloaded model weights. Residual, stated: overwriting the configured weights file would choose the model "
         "(D22's reason), but a file tool writes text and cannot practically produce a GGUF"

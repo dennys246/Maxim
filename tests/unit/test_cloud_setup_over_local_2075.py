@@ -396,9 +396,12 @@ def _pin_state() -> tuple[str | None, str | None, bool]:
     return os.environ.get("MAXIM_LLM_PROFILE"), read_persisted_model(), marker.exists()
 
 
+# The pre-upgrade pin is dormant since 2026-12-30 (owner decision): it guessed an earlier version's run from util/
+# having files, which this version writes too, and pinned new GPU installs to the frozen pre-upgrade model for good.
+
+
 def test_a_fresh_gpu_install_is_not_pinned_by_its_own_first_build(monkeypatch, tmp_path) -> None:
-    """A fresh install returned from the pre-upgrade pin unmarked, and its first build filled util/: the second build
-    (or run) took it for an upgraded machine and pinned the frozen pre-upgrade model for good (#2075 delta round)."""
+    """The first build fills util/, so the second build (or run) took the machine for an upgraded one (#2075)."""
     from maxim.runtime.lane_backends import _reset_lane_env_applied
 
     assert not (_own_data_home(monkeypatch, tmp_path) / "util").exists()  # a fresh install
@@ -408,15 +411,25 @@ def test_a_fresh_gpu_install_is_not_pinned_by_its_own_first_build(monkeypatch, t
     assert _pin_state() == (None, None, True)
 
 
-def test_an_upgraded_machine_with_a_saved_setup_keeps_its_pin_owed(monkeypatch, tmp_path) -> None:
-    """A setup that answers the large lane skips the pin for that build, but writes no marker: a transient URL or a
-    setup removed later must not use up an upgraded machine's one-time migration (#2075 delta round)."""
+def test_a_gpu_install_that_ran_doctor_first_is_not_pinned(monkeypatch, tmp_path) -> None:
+    """``maxim doctor`` writes util/advisory_cache.json and builds no router; the first build then took the machine
+    for an upgraded one (#2075 delta round 4)."""
     util = _own_data_home(monkeypatch, tmp_path) / "util"
     util.mkdir(parents=True)
-    (util / "earlier_run.json").write_text("{}")  # this machine ran Maxim before the upgrade
+    (util / "advisory_cache.json").write_text("{}")
+    assert _gpu_large(monkeypatch) == "local"
+    assert _pin_state() == (None, None, True)
+
+
+def test_an_upgraded_machine_with_a_saved_cloud_placement_is_not_pinned(monkeypatch, tmp_path) -> None:
+    """A machine that ran Maxim before, with a cloud placement set up: the pin exported a local model over it."""
+    util = _own_data_home(monkeypatch, tmp_path) / "util"
+    util.mkdir(parents=True)
+    (util / "earlier_run.json").write_text("{}")
     _cloud()
     assert _gpu_large(monkeypatch) == "cloud"
-    assert _pin_state() == (None, None, False)
+    assert _gpu_large(monkeypatch) == "cloud"
+    assert _pin_state() == (None, None, True)
 
 
 def test_a_peer_yml_leader_stops_naming_the_remembered_model(monkeypatch, tmp_path) -> None:
@@ -433,3 +446,16 @@ def test_a_peer_yml_leader_stops_naming_the_remembered_model(monkeypatch, tmp_pa
     assert persisted_model_in_use() == LOCAL
     write_peer_config(PeerConfig(url=LEADER, api_key="sk-test"))  # conftest removes it after the test
     assert persisted_model_in_use() is None
+
+
+def test_peer_config_disabled_names_the_remembered_model_the_build_restores(monkeypatch) -> None:
+    """Under ``MAXIM_DISABLE_PEER_CONFIG`` the projection routes no lane remote, so the build restores the remembered
+    model over a leader URL; doctor names it too (#2075 delta round 4: ``_resolves_remote_routing``)."""
+    from maxim.runtime.lane_backends import persisted_model_in_use
+    from maxim.runtime.llm_server import write_persisted_model
+
+    write_persisted_model(LOCAL)
+    set_field("lanes.large.remote_url", LEADER)
+    assert persisted_model_in_use() is None
+    monkeypatch.setenv("MAXIM_DISABLE_PEER_CONFIG", "1")
+    assert persisted_model_in_use() == LOCAL
