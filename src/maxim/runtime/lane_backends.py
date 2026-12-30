@@ -2598,7 +2598,7 @@ def _chosen_profile(cfg: Any) -> str | None:
         written = _lane_env_written.get("MAXIM_LLM_PROFILE")
         outdated = written is not None and _lane_env_generation != config_generation()
     if outdated and os.environ.get("MAXIM_LLM_PROFILE") == written[1]:
-        return written[0] or cfg.llm.profile
+        return (written[0] or "").strip() or cfg.llm.profile
     return resolve_setting("llm.profile", config=cfg)[0]
 
 
@@ -2610,11 +2610,15 @@ def large_lane_is_set_up() -> bool:
 
     Reads only, and reads the process's config (``get_config``), where the build takes its placements from: a config
     another process saved is seen after a restart. A no lets the caller name a model, which any build then serves."""
-    from maxim.runtime.config_loader import get_config
+    from maxim.runtime.config_loader import config_generation, get_config
 
     cfg = get_config()
     if cfg.lanes.large.placement:
         return True
+    with _lane_env_lock:
+        projected = _lane_env_applied and _lane_env_generation == config_generation()
+    if projected:  # the next build keeps this projection, whatever peer.yml says by now: its URL is the answer
+        return bool(_exported_large_url())
     if _peer_config_disabled():
         return bool(_exported_large_url())
     return "large" in _remote_url_tiers(cfg)

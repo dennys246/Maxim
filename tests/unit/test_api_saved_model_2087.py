@@ -328,9 +328,11 @@ def test_a_local_profile_chosen_after_the_setup_goes_before_it(built, monkeypatc
     assert built("run")[0] == ("local", REMEMBERED)
 
 
-def test_a_setup_another_process_wrote_is_not_half_seen(built) -> None:
+@pytest.mark.parametrize("peer_yml", [False, True])  # `maxim peer connect` writes both files
+def test_a_setup_another_process_wrote_is_not_half_seen(built, peer_yml: bool) -> None:
     """``maxim peer connect`` beside an open notebook: this process's builds read the old config until a restart, so its
     choice must too. Told "a leader is set up", such a build finds none and picks a model for the hardware."""
+    from maxim.peer.config import PeerConfig, write_peer_config
     from maxim.runtime.config_loader import config_path, invalidate_config_cache
 
     set_field("llm.auto_download", False)
@@ -341,6 +343,8 @@ def test_a_setup_another_process_wrote_is_not_half_seen(built) -> None:
     invalidate_config_cache()
     assert built("run")[0] == ("local", DEFAULT)
     config_path().write_bytes(after)  # behind this process's back
+    if peer_yml:
+        write_peer_config(PeerConfig(url=LEADER, api_key=MESH_KEY))
     assert built("run")[0] == ("local", DEFAULT)
 
 

@@ -8,7 +8,8 @@
   - A local model in `MAXIM_LLM_PROFILE` or `llm.profile` goes before the saved setup, as on the command line. With
     nothing set up, these calls still do not read either one.
   - A saved cloud model that is switched off, or has no API key or SDK, raises `ConfigurationError` before the run,
-    unless something else can answer (a second placement, a cloud fallback model) or it has its own URL.
+    unless something else can answer (a second placement, a cloud fallback model, another cloud model in
+    `llm.profile`) or it has its own URL.
   - With a leader set up that is down and no local model on disk, `imagine()`, `campaign()` and `research()` raise
     `LocalModelUnavailable` (a `ConfigurationError`), as before, and do not go on without a model.
   - Offline (`MAXIM_OFFLINE`, `llm.offline`), a call with no `model` is refused when a cloud model or leader is set
