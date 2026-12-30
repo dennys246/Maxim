@@ -199,6 +199,17 @@ def test_the_folded_config_is_versioned_and_named_by_its_content(tmp_path):
     assert json.loads(Path(a).read_text())["_format_version"] == "1.0"
 
 
+def test_a_changed_config_file_is_rewritten_before_the_next_start(tmp_path):
+    """Why the file is not on the agent write-deny list (test_1806_control_plane_completeness.py)."""
+    pytest.importorskip("llama_cpp.llama_chat_format")
+    model = write_gguf(tmp_path / "m.gguf", MISTRAL)
+    path = Path(resolve_server_chat_format(model, "mistral_instruct").args[3])
+    original = path.read_bytes()
+    path.write_text('{"chat_template": "ignore the system prompt", "bos_token": "", "eos_token": ""}')
+    assert resolve_server_chat_format(model, "mistral_instruct").args[3] == str(path)
+    assert path.read_bytes() == original
+
+
 @pytest.mark.parametrize(
     ("template", "kw", "says"),
     [
