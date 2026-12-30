@@ -514,6 +514,7 @@ def _apply_lane_config_to_env_locked(logger_obj: Any | None) -> bool:
                 _disable_peer,
             )
         _lane_env_has_remote = False
+        _lane_env_cfg = _config_placements_read(logger_obj)
         return False
 
     try:
@@ -2408,6 +2409,21 @@ def _restore_persisted_profile(has_peer_config: bool, logger: Any | None) -> Non
         logger.info("Restored persisted model preference: %s", _persisted)
 
 
+def _config_placements_read(logger_obj: Any | None) -> Any:
+    """The config ``_apply_config_placements`` applies, for the restore on the ``MAXIM_DISABLE_PEER_CONFIG`` path,
+    which reads none of its own: placements still apply there, so the remembered model must not outrank them
+    (#2075 delta review). None when it does not load, as placements then apply none."""
+    from maxim.exceptions import ConfigurationError
+    from maxim.runtime.config_loader import get_config
+
+    try:
+        return get_config()
+    except (ConfigurationError, OSError) as e:
+        if logger_obj is not None:
+            logger_obj.warning("config.json not read for the saved placements: %s", e)
+        return None
+
+
 def persisted_model_in_use(config: Any | None = None) -> str | None:
     """The remembered ``--llm`` model when a router build would serve it, else None: none is restored when
     config.json saves the large lane's placement (#2075) or a leader URL resolves (:func:`_restore_persisted_profile`).
@@ -2424,7 +2440,9 @@ def persisted_model_in_use(config: Any | None = None) -> str | None:
     except (ConfigurationError, OSError) as e:
         logger.info("config.json not read while naming the remembered model: %s", e)
         return persisted
-    if cfg.lanes.large.placement or resolve_setting("lanes.large.remote_url", config=cfg)[0]:
+    if cfg.lanes.large.placement or any(
+        resolve_setting(f"lanes.{tier}.remote_url", config=cfg)[0] for tier in ("large", "medium", "small")
+    ):  # the restore's own test: a remote URL on any tier (``_apply_lane_config_to_env_locked``)
         return None
     return persisted
 

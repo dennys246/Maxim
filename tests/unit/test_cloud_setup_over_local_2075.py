@@ -215,3 +215,24 @@ def test_a_malformed_config_does_not_stop_the_projection_restore(tmp_path) -> No
     Path(config_path()).parent.mkdir(parents=True, exist_ok=True)
     Path(config_path()).write_text("{ not json")
     _apply_lane_config_to_env(None, restore_persisted=True)  # the projection logs a bad file and carries on
+
+
+def test_a_remembered_model_does_not_outrank_the_placement_with_peer_config_disabled(monkeypatch) -> None:
+    """``MAXIM_DISABLE_PEER_CONFIG`` skips the lane projection's config read, not the saved placements (#2075 delta
+    review)."""
+    from maxim.runtime.llm_server import write_persisted_model
+
+    write_persisted_model(LOCAL)
+    _cloud()
+    monkeypatch.setenv("MAXIM_DISABLE_PEER_CONFIG", "1")
+    assert _large()[0][0] == "cloud"
+
+
+def test_the_model_list_names_a_saved_cloud_lane_that_is_switched_off(capsys, monkeypatch) -> None:
+    from maxim.cli import _handle_list_models
+
+    _cloud()
+    monkeypatch.setenv("MAXIM_LLM_CLOUD_ENABLED", "0")
+    _handle_list_models()
+    (active,) = [line for line in capsys.readouterr().out.splitlines() if "Active:" in line]
+    assert "mistral" not in active and "cloud" in active
