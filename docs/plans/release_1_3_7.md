@@ -37,7 +37,7 @@ list; #1992 merged (fb34a4b0d), so the gate reads 12 of 30.
   from `main` cannot keep. So its release notes cover everything since 1.3.6, and §Exit item 6's list is re-derived
   from the fragments on `main` on the cut day.
 - **Its exit list** is §Exit items 1 (changed as follows), 2, 3 and 5–10. Item 5's clause is `release-1.3.7-T1-2`
-  for this early 1.3.7; 1.3.8 commits its own `release-1.3.8-T1-2`.
+  for this early 1.3.7; 1.3.8 commits its own `release-1.3.8-T1-2`. *(2026-12-30: open for 1.3.8, since T3-9 moved: [outstanding.md](outstanding.md) O24.)*
   - Item 1: before the bump, in the exceptions-first PR, each row whose `fixed_by` names the 1.3.7 cut is either
     repaid by a fix that ships or renewed
     "by the 1.3.8 cut (2027-01-15)" in a committed owner exception with a written reason. "No session" is not a

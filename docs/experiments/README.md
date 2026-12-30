@@ -196,7 +196,7 @@ ever drifts.
 
 | Entry | Date | Status | Decision |
 |---|---|---|---|
-| [37_cross_model_results.md](37_cross_model_results.md) | 2026-06-13 | PARTIAL (audit 2026-09-13); four local-model fires complete, cloud arm deferred | Substrate visibility is Goldilocks-dependent; the R1 variant produced the first clean Wire-A attribution. Deferred cloud comparisons are not results. *Comparisons between models are not cited until re-run ([decision, 2026-12-29](chat_format_2071_affected_results.md#decision-owner-2026-12-29)).* |
+| [37_cross_model_results.md](37_cross_model_results.md) | 2026-06-13 | PARTIAL (audit 2026-09-13); four local-model fires complete, cloud arm deferred | Substrate visibility is Goldilocks-dependent; the R1 variant produced the first clean Wire-A attribution. Deferred cloud comparisons are not results. *Comparisons between models, and the R1 or Mistral-24B results alone, are not cited until re-run ([decision, 2026-12-29](chat_format_2071_affected_results.md#decision-owner-2026-12-29)).* |
 | [38_counter_prior_substrate.md](38_counter_prior_substrate.md) | 2026-06-13 | fired | Across the completed model set, carried substrate did not override a strong wrong prior. *Bounded 2026-10-25 by the [#1301 re-assessment](narrator_defects_reassessment.md); Sonnet's interaction and ablation values withdrawn.* |
 | [39_substrate_primary_counter_prior.md](39_substrate_primary_counter_prior.md) | 2026-06-13 | pre-registered predecessor | Frozen counter-prior design; the executable line continued through Exp 41/42. |
 | [40_counter_prior_goldilocks.md](40_counter_prior_goldilocks.md) | 2026-06-16 | fired | Counter-prior dominance also held on Qwen2.5-32B, where the prior-aligned task had shown headroom. |

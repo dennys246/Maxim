@@ -167,9 +167,9 @@ your metric can actually see.
   *Re-assessment 2026-10-25 ([#1301 re-assessment](../experiments/narrator_defects_reassessment.md)): bounded
   by the prompt line only.* The Mistral24B fire ran with the AUT told `respond` was NOT AVAILABLE (#1260), but made
   0 `respond` calls, so the follow-up channel never fired.
-  *Note 2026-12-29 (#2071):* that model was probably prompted in the wrong chat format, so its ceiling is not cited as a
-  comparison with other models until re-run
-  ([decision](../experiments/chat_format_2071_affected_results.md#decision-owner-2026-12-29)). The limit itself stands.
+  *Note 2026-12-29 (#2071):* that model was probably prompted in the wrong chat format, so this result is not cited until
+  re-run ([decision](../experiments/chat_format_2071_affected_results.md#decision-owner-2026-12-29)). The limit itself stands;
+  Exp 48's v1 gate hit it too.
 - **Mitigation:** S7 ceiling clauses in gates (gate v2's LEARNED-AT-CEILING is
   the canonical instance): a ceiling is *reported*, never silently
   passed/failed.
