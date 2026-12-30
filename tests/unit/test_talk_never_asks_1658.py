@@ -120,9 +120,10 @@ def test_build_primary_router_hands_its_interactive_to_the_preflight() -> None:
         for n in ast.walk(fn)
         if isinstance(n, ast.Call) and getattr(n.func, "id", None) == "_ensure_lane_profiles_available"
     ]
-    assert len(calls) == 1
-    kw = {k.arg: k.value for k in calls[0].keywords}
-    assert isinstance(kw.get("interactive"), ast.Name) and kw["interactive"].id == "interactive"
+    assert calls
+    for call in calls:  # the preflight, and its rerun for a lane whose leader was dropped
+        kw = {k.arg: k.value for k in call.keywords}
+        assert isinstance(kw.get("interactive"), ast.Name) and kw["interactive"].id == "interactive"
 
 
 # ── the seam (D1: the resolved value reaches both checks) ─────────────────────

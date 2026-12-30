@@ -1,6 +1,7 @@
-- **A machine with no GPU keeps using its leader**: at start, the CLI's agentic mode and the robot runtime pick the
-  small `smollm-1.7b-instruct` model when they find no GPU. That pick was read as a local model you had asked for, so
-  it replaced a leader set up with the wizard, `maxim config set` or the environment, with no message saying so. The
-  small model now serves only when there is no leader, or when the router build finds the leader set in
-  `lanes.large.remote_url` unreachable. A local model you choose yourself with `--llm`, `MAXIM_LLM_PROFILE` or
-  `maxim config set llm.profile` still runs on this machine.
+- **A robot whose computer has no GPU keeps using its leader**: with no GPU, the robot runtime picks the small
+  `smollm-1.7b-instruct` as its local model. That pick was read as a `--llm` choice of yours, so it replaced the
+  configured leader. The small model now serves only when a leader is not the first choice, when a leader set with a
+  URL is unreachable as the run starts, or offline. A leader set as a lane placement is not checked at start, so the
+  small model does not replace it when it is down. A local model you choose with `--llm`, `MAXIM_LLM_PROFILE` or
+  `maxim config set llm.profile` still runs on the robot. `maxim --sim interactive` changes the same way; plain
+  `--mode agentic` does not, as it runs its own model and uses no leader.

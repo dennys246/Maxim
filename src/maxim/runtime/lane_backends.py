@@ -223,10 +223,12 @@ _lane_env_lock = threading.RLock()
 # The env vars the solo cloud auto-detect exported at startup (``cli_utils.configure_cloud_solo_auto_detect``). It does
 # not fire on a box with a leader, so a leader chosen later in the same process withdraws them.
 _auto_detect_env: dict[str, str] = {}
-# The small model a GPU-less start picked for itself, and the value of MAXIM_LLM_PROFILE while that is still why it is
-# set (None: no such default). See ``export_cpu_default_profile``.
+# The small model a GPU-less start picks for itself, and whether MAXIM_LLM_PROFILE was set to it for that reason. Its own
+# mark, not one of the ledgers above: the next projection undoes a recorded write (the box would lose its model),
+# ``_auto_detect_env`` is withdrawn once a leader is configured (the box needs it if the leader is down), and
+# ``mark_env_derived`` means a copy of config.json's own setting.
 CPU_DEFAULT_PROFILE = "smollm-1.7b-instruct"
-_cpu_default_env: str | None = None
+_cpu_default_set: bool = False
 
 
 def record_auto_detect_env(name: str, value: str) -> None:
@@ -258,8 +260,8 @@ def _reset_lane_env_applied() -> None:
     """
     from maxim.runtime.config_loader import forget_derived_env
 
-    global _lane_env_applied, _lane_env_has_remote, _lane_env_generation, _peer_yml_key_warned, _cpu_default_env
-    _cpu_default_env = None
+    global _lane_env_applied, _lane_env_has_remote, _lane_env_generation, _peer_yml_key_warned, _cpu_default_set
+    _cpu_default_set = False
     _lane_env_applied = False
     _lane_env_has_remote = False
     _lane_env_generation = None
@@ -324,15 +326,39 @@ def export_cpu_default_profile() -> None:
     box comes from ``load_llm_config``, whose only input for this default is the env, so it still reads as pinned:
     offline a missing default refuses by name (owner decision V31, fail closed; the lane-built router is #1737). It is
     not a request to run locally, though: :func:`_apply_local_llm_override` leaves a configured leader in place."""
-    global _cpu_default_env
+    global _cpu_default_set
     with _lane_env_lock:
-        _cpu_default_env = CPU_DEFAULT_PROFILE
+        _cpu_default_set = True
         os.environ["MAXIM_LLM_PROFILE"] = CPU_DEFAULT_PROFILE
 
 
 def cpu_default_exported() -> bool:
     """Whether ``MAXIM_LLM_PROFILE`` holds :func:`export_cpu_default_profile`'s value, not an operator's choice."""
-    return _cpu_default_env is not None and os.environ.get("MAXIM_LLM_PROFILE") == _cpu_default_env
+    with _lane_env_lock:
+        return (
+            _cpu_default_set
+            and "MAXIM_LLM_PROFILE" not in _lane_env_written  # a config.json pin made since (_project_pin_...)
+            and os.environ.get("MAXIM_LLM_PROFILE") == CPU_DEFAULT_PROFILE
+        )
+
+
+def _serves_cpu_default(profile: str | None) -> bool:
+    """Whether a build handed ``profile`` would serve the GPU-less default: it names no model and nobody else did."""
+    return not (profile or "").strip() and cpu_default_exported()
+
+
+def _project_pin_over_cpu_default(cfg: Any) -> None:
+    """A ``llm.profile`` saved after the GPU-less default was exported replaces it, as a restart would. Recorded, so a
+    config write that removes the pin brings the default back (#1411)."""
+    if cfg is not None and cfg.llm.profile and cpu_default_exported():  # None: config.json did not load
+        _project_env("MAXIM_LLM_PROFILE", str(cfg.llm.profile), overwrite=True, derived=True)
+
+
+def restart_environ() -> dict[str, str]:
+    """This process's environment for a re-exec of itself, to pass through ``child_env``: without the GPU-less default,
+    which the new process picks again. Inherited, it would read there as the operator's own model."""
+    dropped = "MAXIM_LLM_PROFILE" if cpu_default_exported() else None
+    return {name: value for name, value in os.environ.items() if name != dropped}
 
 
 def _project_env_if_current(name: str, value: str, *, derived_at: int | None, **kwargs: Any) -> bool:
@@ -543,6 +569,7 @@ def _apply_lane_config_to_env_locked(logger_obj: Any | None) -> bool:
     # peer.yml present + cloudflared absent).
     cfg, _lane_env_generation = _load_config_at_a_generation(load_config, logger_obj)
     _withdraw_cloud_auto_detect(cfg, logger_obj)
+    _project_pin_over_cpu_default(cfg)
 
     # Post-implementation field-coverage fold (2026-06-02): C4's
     # original _apply_lane_config_to_env only populated the
@@ -1512,7 +1539,7 @@ class LaneBackendManager:
             # The build's profile (#1538): the lane's prompt format, stop tokens, sampling and fallback window are the
             # model's it serves, not the session's. The GPU-less default is for a model that runs here: a leader gets
             # neither its name nor its context window.
-            unpinned = not self.profile_override and cpu_default_exported()
+            unpinned = _serves_cpu_default(self.profile_override)
             base = load_llm_config(profile_override=saved_llm_profile() if unpinned else self.profile_override)
         except Exception as e:
             logger.warning("Failed to load LLM config for remote lane %s: %s", cfg.name, e)
@@ -2344,9 +2371,10 @@ def _apply_local_llm_override(
     if cfg is None:
         return lane_configs
 
-    # The GPU-less default is Maxim's pick for a model that runs here, not the operator's "run it here".
+    # The GPU-less default is Maxim's pick for a model that runs here, not the operator's "run it here". Offline no
+    # leader can be dialled, so there it still serves.
     on_leader = cfg.placement[0].origin is Origin.PEER if cfg.placement else bool(cfg.remote_url)
-    if on_leader and not (profile or "").strip() and cpu_default_exported():
+    if on_leader and _serves_cpu_default(profile) and not _offline.is_offline():
         return lane_configs
 
     # Phase 3c: if the lane carries an explicit placement (config.json /
@@ -2745,6 +2773,15 @@ def build_primary_router(
     # drops the remote_url so auto-spawn can take over instead of failing
     # every request with a connection error.
     lane_configs = _validate_remote_urls(lane_configs, logger)
+    if _give_dropped_leader_lane_the_cpu_default(lane_configs, profile):
+        lane_configs = _ensure_lane_profiles_available(  # the lane was remote when the preflight above ran
+            lane_configs,
+            capabilities,
+            logger,
+            declined_out=_declined,
+            interactive=interactive,
+            large_declined_out=_large_declined,
+        )
 
     # Auto-spawn a local llama-cpp-server if:
     #  - GPU is available
@@ -2973,6 +3010,16 @@ def _probe_freshness_s(outcome: str, ttl_s: float) -> float:
     if outcome in ("ok", "auth_rejected"):
         return ttl_s
     return min(ttl_s, probe_cache.ttl_for_outcome(outcome))
+
+
+def _give_dropped_leader_lane_the_cpu_default(lane_configs: dict[str, Any], profile: str | None) -> bool:
+    """On a GPU-less box, name the default model on the large lane whose unreachable leader was just dropped: with no
+    model it is no primary, and a ``--cloud-fallback`` tail has nothing to follow. In place; True when it did."""
+    cfg = lane_configs.get("large")
+    if cfg is None or cfg.placement or cfg.remote_url or cfg.model_profile or not _serves_cpu_default(profile):
+        return False
+    lane_configs["large"] = dataclasses.replace(cfg, model_profile=CPU_DEFAULT_PROFILE)
+    return True
 
 
 def _validate_remote_urls(lane_configs: dict[str, Any], logger: Any | None) -> dict[str, Any]:

@@ -472,13 +472,11 @@ def configure_cpu_fallback_model(logger: logging.Logger, home_dir: str = "data")
     if apply_llm_profile_pin():  # the operator's profile (environment or maxim config) stands; nothing to announce
         return
     logger.warning(
-        "No GPU detected; a model run on this machine will be the smaller %s, with CPU inference. "
-        "Performance may be reduced. A leader you have set up is still used.",
+        "No GPU detected; the local model defaults to the smaller %s, with CPU inference. Performance may be reduced.",
         CPU_DEFAULT_PROFILE,
     )
     print(
-        f"  INFO: No GPU detected — a model run on this machine will be {CPU_DEFAULT_PROFILE} (CPU mode).\n"
-        "  A leader you have set up is still used.\n"
+        f"  INFO: No GPU detected — the local model defaults to {CPU_DEFAULT_PROFILE} (CPU mode).\n"
         "  For better results, set a cloud API key (e.g. export ANTHROPIC_API_KEY=...)\n"
         "  or install GPU support: pip install 'pymaxim[llm-torch]'",
         file=sys.stderr,
@@ -570,12 +568,9 @@ def reexec_with_mode(args: argparse.Namespace, *, mode: str) -> None:
         argv.append("--enable-embeddings")
     if operational:
         argv.extend(["--operational-mode", operational])
-    from maxim.runtime.lane_backends import cpu_default_exported
+    from maxim.runtime.lane_backends import restart_environ
 
-    # The child picks its own GPU-less default; inherited, this process's would read as the operator's model.
-    dropped = "MAXIM_LLM_PROFILE" if cpu_default_exported() else None
-    inherited = {name: value for name, value in os.environ.items() if name != dropped}
-    os.execve(sys.executable, argv, child_env(inherited))  # not execv: see maxim.utils.child_env (#1593)
+    os.execve(sys.executable, argv, child_env(restart_environ()))  # not execv: see maxim.utils.child_env (#1593)
 
 
 # Memory targets for --clear-memory, as glob patterns relative to the data home (``utils/paths.py::data_home``).

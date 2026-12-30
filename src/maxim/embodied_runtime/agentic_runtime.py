@@ -1283,7 +1283,8 @@ class AgenticRuntimeMixin:
         - On systems with native GPU: no-op.
         - On macOS with llama.cpp configured: log "Metal is fine" and no-op
           (llama.cpp uses Metal automatically).
-        - Otherwise: switch the default profile to ``smollm-1.7b-instruct`` and
+        - Otherwise: make ``smollm-1.7b-instruct`` the default LOCAL model (a
+          configured leader still serves, and an operator's profile stands) and
           force ``MAXIM_LLM_N_GPU_LAYERS=0`` so the runtime doesn't try to load
           a model it can't run.
         """
@@ -1309,7 +1310,7 @@ class AgenticRuntimeMixin:
         if apply_llm_profile_pin():  # the operator's profile (environment or maxim config) stands; nothing to announce
             return
         export_cpu_default_profile()
-        self.log.info("CPU-friendly LLM for this machine: %s (a configured leader is still used)", CPU_DEFAULT_PROFILE)
+        self.log.info("Local model defaults to the CPU-friendly %s", CPU_DEFAULT_PROFILE)
 
     def _close_robot_default_network(self, default_network: Any) -> None:
         """The robot DefaultNetwork's terminal close (#1866 Q5 (a)), its owner's close: the DN is built

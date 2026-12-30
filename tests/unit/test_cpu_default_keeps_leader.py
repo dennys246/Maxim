@@ -1,22 +1,27 @@
 """A machine with no GPU keeps using its leader: the small model Maxim picks for itself there is not the operator's
-``--llm <local>``, which does mean "run it here" and clears the leader."""
+``--llm <local>``, which does mean "run it here" and clears the leader.
+
+The lane-built router serves the robot runtime and, after the CLI's fallback, ``--sim interactive``. Plain
+``--mode agentic`` builds its model without the lanes (#1737): the last test here pins that it uses no leader."""
 
 from __future__ import annotations
 
 import argparse
+import inspect
 import logging
 import os
 from dataclasses import asdict, replace
 from types import SimpleNamespace
+from unittest.mock import MagicMock
 
 import pytest
 
 from maxim import cli_utils
 from maxim.embodied_runtime import agentic_runtime
-from maxim.runtime import lane_backends
+from maxim.runtime import lane_backends, leader_proxy
 from maxim.runtime.capabilities import RuntimeCapabilities
 from maxim.runtime.config_loader import LaneTierPlacement
-from maxim.runtime.config_writer import apply_cloud_setup, apply_mesh_setup, mutate_config, set_field
+from maxim.runtime.config_writer import apply_cloud_setup, apply_mesh_setup, mutate_config, set_field, unset_field
 
 LOG = logging.getLogger("maxim.test")
 URL = "http://127.0.0.1:9/v1"
@@ -106,19 +111,83 @@ def test_the_leader_serves_on_a_gpu_less_machine(monkeypatch, fallback, leader) 
     assert _settings() == without_fallback
 
 
+def _leader_down(monkeypatch) -> None:
+    apply_mesh_setup(URL, KEY)  # nothing listens there
+    monkeypatch.delenv("MAXIM_SKIP_REMOTE_PROBE")
+
+
 @both_fallbacks
 def test_the_small_model_serves_when_the_leader_is_down(monkeypatch, fallback) -> None:
-    monkeypatch.delenv("MAXIM_SKIP_REMOTE_PROBE")
-    monkeypatch.setattr(
-        lane_backends,
-        "_validate_remote_urls",
-        lambda lanes, logger: {
-            n: replace(c, remote_url=None, remote_model=None, remote_api_key=None) for n, c in lanes.items()
-        },
-    )
-    apply_mesh_setup(URL, KEY)
+    _leader_down(monkeypatch)
     fallback()
     assert _providers() == [("local", "llama_cpp", SMALL)]
+
+
+@both_fallbacks
+@pytest.mark.parametrize("down", [False, True])
+def test_a_cloud_fallback_still_follows_whatever_serves(monkeypatch, fallback, down) -> None:
+    monkeypatch.setenv("MAXIM_CLOUD_FALLBACK_MODEL", "claude-sonnet-4-6")
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-ant-test")
+    apply_mesh_setup(URL, KEY)
+    if down:
+        _leader_down(monkeypatch)
+    fallback()
+    kinds = [kind for _, kind, _ in _providers()]
+    assert kinds == ["llama_cpp" if down else "maxim_peer", "anthropic"]
+
+
+@both_fallbacks
+def test_the_small_model_is_fetched_before_a_cloud_fallback_takes_over(monkeypatch, fallback) -> None:
+    """Leader down and the small model not on disk: it goes through the download gate, as with no leader; without
+    that, the router would go straight to the paid tail."""
+    asked: list[str] = []
+    monkeypatch.setattr(lane_backends, "_profile_has_local_file", lambda profile: False)
+    monkeypatch.setattr("maxim.models.download.ensure_available", lambda p, **k: (asked.append(p), True)[1])
+    monkeypatch.setenv("MAXIM_CLOUD_FALLBACK_MODEL", "claude-sonnet-4-6")
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-ant-test")
+    _leader_down(monkeypatch)
+    fallback()
+    assert [kind for _, kind, _ in _providers()] == ["llama_cpp", "anthropic"]
+    assert asked == [SMALL]
+
+
+def test_a_build_with_its_own_cloud_model_is_not_labelled_with_the_default(monkeypatch) -> None:
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-ant-test")
+    _leader_down(monkeypatch)
+    _robot()
+    _, manager = lane_backends.build_run_router(NO_GPU, profile="claude-sonnet-4-6", interactive=False)
+    assert manager is not None and manager._configs["large"].model_profile != SMALL
+    assert manager.has_cloud_billing_surface()
+
+
+def test_a_config_that_does_not_load_is_not_a_crash() -> None:
+    _robot()
+    lane_backends._project_pin_over_cpu_default(None)
+    assert lane_backends.cpu_default_exported()
+
+
+@both_fallbacks
+def test_offline_the_small_model_serves_as_before(monkeypatch, fallback) -> None:
+    from maxim import _offline
+
+    apply_mesh_setup(URL, KEY)
+    monkeypatch.setattr(_offline, "is_offline", lambda: True)
+    fallback()
+    assert _providers() == [("local", "llama_cpp", SMALL)]
+
+
+@both_fallbacks
+@pytest.mark.parametrize("pin", ["phi-2", SMALL])
+def test_a_local_model_saved_later_in_the_same_process_serves(fallback, pin) -> None:
+    """The console the robot runs can save one: prompts must not go on to the leader until a restart."""
+    apply_mesh_setup(URL, KEY)
+    fallback()
+    assert _providers()[0][1] == "maxim_peer"
+    set_field("llm.profile", pin)
+    kind, model = _providers()[0][1:]
+    assert kind != "maxim_peer" and model == pin
+    unset_field("llm.profile")
+    assert _providers()[0][1] == "maxim_peer" and os.environ["MAXIM_LLM_PROFILE"] == SMALL
 
 
 @both_fallbacks
@@ -160,13 +229,20 @@ def test_a_restarted_child_does_not_take_the_default_for_the_operators_choice(mo
     assert [child.get("MAXIM_LLM_PROFILE") for child in children] == [None, "phi-2"]
 
 
-def test_the_message_does_not_claim_the_small_model_replaces_a_leader(capsys, caplog) -> None:
-    with caplog.at_level(logging.INFO):
-        _cli()
-        os.environ.pop("MAXIM_LLM_PROFILE")
-        _robot()
-    assert "leader you have set up is still used" in capsys.readouterr().err
-    assert caplog.text.count("leader") == 2 and SMALL in caplog.text
+def test_an_admin_restart_does_not_pass_the_default_on() -> None:
+    _robot()
+    assert "MAXIM_LLM_PROFILE" not in lane_backends.restart_environ()
+    assert "sys.argv, child_env(restart_environ()))" in inspect.getsource(leader_proxy)
+
+
+def test_doctor_does_not_call_the_default_a_llm_choice(monkeypatch) -> None:
+    from maxim.doctor.checks import check_peer_vs_local_conflict
+
+    monkeypatch.setattr("maxim.peer.config.read_peer_config", lambda: SimpleNamespace(url=URL))
+    _robot()
+    assert check_peer_vs_local_conflict().status == "ok"
+    monkeypatch.setenv("MAXIM_LLM_PROFILE", "phi-2")
+    assert "will run LOCALLY" in check_peer_vs_local_conflict().message
 
 
 @both_fallbacks
@@ -190,3 +266,21 @@ def test_only_the_fallbacks_own_export_counts_as_the_default(monkeypatch) -> Non
     assert lane_backends.cpu_default_exported()
     monkeypatch.setenv("MAXIM_LLM_PROFILE", "phi-2")
     assert not lane_backends.cpu_default_exported()  # changed since
+
+
+def test_plain_agentic_mode_uses_no_leader_and_does_not_claim_one(monkeypatch, capsys, caplog) -> None:
+    from maxim.agents.exec_agent import BUILD_OWN, ExecAgent
+    from maxim.models.language.router import LLMRouter
+    from maxim.utils.call_identity import CallRole
+
+    built: list[str] = []
+    monkeypatch.setattr(
+        "maxim.agents.exec_agent.consented_router",
+        lambda cfg, **k: (built.append(cfg.profile), (LLMRouter(cfg), None))[1],
+    )
+    apply_mesh_setup(URL, KEY)
+    with caplog.at_level(logging.INFO):
+        _cli()
+    ExecAgent(MagicMock(), MagicMock(), shared_router=BUILD_OWN, role=CallRole.AGENT)._ensure_router(consent="ask")
+    assert built == [SMALL]
+    assert "leader" not in capsys.readouterr().err.lower() + caplog.text.lower()

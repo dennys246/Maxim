@@ -3195,7 +3195,9 @@ class _ProxyHandler(BaseHTTPRequestHandler):
             # Re-exec with the original command line
             # execve with child_env: an execv would hand the re-exec'd leader a .pth-rewritten PYTHONPATH with
             # site-packages first, so it could come back importing a stray site-packages maxim (#1593).
-            os.execve(sys.executable, [sys.executable] + sys.argv, child_env())
+            from maxim.runtime.lane_backends import restart_environ
+
+            os.execve(sys.executable, [sys.executable] + sys.argv, child_env(restart_environ()))
 
         t = threading.Thread(target=_do_restart, name="admin.restart", daemon=True)
         t.start()
