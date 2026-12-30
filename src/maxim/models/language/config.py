@@ -14,7 +14,7 @@ import math
 import os
 import threading
 from dataclasses import dataclass, field, replace
-from typing import Any
+from typing import Any, NamedTuple
 
 logger = logging.getLogger(__name__)
 
@@ -1070,6 +1070,25 @@ def cloud_switch() -> bool | None:
     return None if source == "default" else bool(value)
 
 
+class LLMJsonChoices(NamedTuple):
+    """What llm.json itself says, before env and config.json: see :func:`llm_json_choices`."""
+
+    enabled: bool | None
+    cloud_enabled: bool
+    model: str | None
+
+
+def llm_json_choices() -> LLMJsonChoices:
+    """llm.json's own switches and model, by the rules :func:`load_llm_config` reads them (``leader_report``)."""
+    raw = _read_discovered_llm_config()
+    model = raw.get("profile") or raw.get("model")
+    return LLMJsonChoices(
+        enabled=_as_bool(raw.get("enabled")),
+        cloud_enabled=_as_bool(raw.get("cloud_enabled")) is True,
+        model=str(model) if model else None,
+    )
+
+
 def open_for_cloud(llm_config: LLMConfig) -> LLMConfig:
     """``llm_config`` for a router whose placement (or ``--cloud-fallback``) names a cloud model: cloud dispatch on, and
     the LLM with it, unless the operator switched either off (#2043).
@@ -1081,7 +1100,9 @@ def open_for_cloud(llm_config: LLMConfig) -> LLMConfig:
     return replace(llm_config, cloud_enabled=True, enabled=llm_config.enabled or not llm_switched_off())
 
 
-def _resolve_backend(profile_cfg: dict[str, Any], raw: dict[str, Any], builtin: dict[str, Any], default: str) -> str:
+def _resolve_backend(
+    profile_cfg: dict[str, Any], raw: dict[str, Any], builtin: dict[str, Any], default: str, override: str | None = None
+) -> str:
     """The backend a profile runs on: ``MAXIM_LLM_BACKEND``, else its ``provider``, else its ``backend``, each read
     from the profile before llm.json's top level, then the builtin profile's.
 
@@ -1097,7 +1118,7 @@ def _resolve_backend(profile_cfg: dict[str, Any], raw: dict[str, Any], builtin: 
         return None if cloud and local_engine else value
 
     chosen = (
-        process_wide(os.getenv("MAXIM_LLM_BACKEND"))
+        process_wide(os.getenv("MAXIM_LLM_BACKEND") if override is None else override)
         or profile_cfg.get("provider")
         or process_wide(raw.get("provider"))
         or profile_cfg.get("backend")
@@ -1144,14 +1165,38 @@ def with_cloud_settings(llm_config: LLMConfig) -> LLMConfig:
     return replace(llm_config, redaction=redaction, routing=routing)
 
 
-def load_llm_config(profile_override: str | None = None) -> LLMConfig:
+def _saved_profile(raw: dict[str, Any]) -> Any:
+    return raw.get("profile") or raw.get("model") or LLMConfig().profile
+
+
+def _requested_profile(profile_override: str | None, raw: dict[str, Any]) -> Any:
+    """The caller's profile, else ``MAXIM_LLM_PROFILE`` (an empty one counts as set), else llm.json's or the default."""
+    requested = profile_override or os.getenv("MAXIM_LLM_PROFILE")
+    return _saved_profile(raw) if requested is None else requested
+
+
+def saved_llm_profile() -> str:
+    """The profile :func:`load_llm_config` serves when neither its caller nor ``MAXIM_LLM_PROFILE`` names one."""
+    return str(_saved_profile(_read_discovered_llm_config()))
+
+
+def _stop_tokens(value: Any, default: tuple[str, ...]) -> tuple[str, ...]:
+    """A ``stop`` setting as a list or a comma-separated string, else ``default``."""
+    if isinstance(value, (list, tuple)) and value:
+        return tuple(str(s) for s in value if isinstance(s, (str, int, float)) and str(s).strip())
+    if isinstance(value, str) and value.strip():
+        return tuple(s.strip() for s in value.split(",") if s.strip())
+    return tuple(default)
+
+
+def load_llm_config(profile_override: str | None = None, *, backend_override: str | None = None) -> LLMConfig:
+    """``backend_override`` is read instead of ``MAXIM_LLM_BACKEND`` ("" for none), for a reader that runs before a
+    router build exports config.json's ``llm.backend``, or after an earlier one did (``leader_report``)."""
     default = LLMConfig()
 
     raw = _read_discovered_llm_config()
 
-    profile_raw = profile_override or os.getenv("MAXIM_LLM_PROFILE")
-    if profile_raw is None:
-        profile_raw = raw.get("profile") or raw.get("model") or default.profile
+    profile_raw = _requested_profile(profile_override, raw)
     profile = _normalize_profile(profile_raw) or default.profile
 
     profiles_raw = raw.get("profiles")
@@ -1174,7 +1219,7 @@ def load_llm_config(profile_override: str | None = None) -> LLMConfig:
     if cloud_enabled is None:
         cloud_enabled = False
 
-    backend = _resolve_backend(profile_cfg, raw, builtin, default.backend)
+    backend = _resolve_backend(profile_cfg, raw, builtin, default.backend, backend_override)
 
     model = str(
         os.getenv(
@@ -1328,14 +1373,7 @@ def load_llm_config(profile_override: str | None = None) -> LLMConfig:
         or default.prompt_style
     ).strip()
 
-    stop_val = profile_cfg.get("stop", raw.get("stop", builtin.get("stop")))
-    stop: tuple[str, ...]
-    if isinstance(stop_val, (list, tuple)) and stop_val:
-        stop = tuple(str(s) for s in stop_val if isinstance(s, (str, int, float)) and str(s).strip())
-    elif isinstance(stop_val, str) and stop_val.strip():
-        stop = tuple(s.strip() for s in stop_val.split(",") if s.strip())
-    else:
-        stop = tuple(default.stop)
+    stop = _stop_tokens(profile_cfg.get("stop", raw.get("stop", builtin.get("stop"))), default.stop)
 
     providers = raw.get("providers") if isinstance(raw.get("providers"), dict) else {}
     routing = raw.get("routing") if isinstance(raw.get("routing"), dict) else {}
