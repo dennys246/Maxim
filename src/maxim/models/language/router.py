@@ -11,6 +11,7 @@ from maxim import _offline
 from maxim.utils import call_identity
 from maxim.utils.logging import info, log_swallowed_exception, warn
 from maxim.utils.net import names_private_endpoint, redact_urls
+from maxim.exceptions import PromptStyleUnknown
 from maxim.utils.optional_deps import OptionalDependencyError
 
 logger = logging.getLogger(__name__)
@@ -690,7 +691,7 @@ class LLMRouter:
             model_base=str(model_base or self.cfg.model_base),
             model_path=str(model_path or self.cfg.model_path),
             n_ctx=int(n_ctx or self.cfg.n_ctx),
-            prompt_style=str(prompt_style or self.cfg.prompt_style),
+            prompt_style=str(prompt_style or "").strip() or self.cfg.prompt_style,
             stop=stop,
         )
 
@@ -1765,7 +1766,7 @@ class LLMRouter:
             )
             if text:
                 return text, usage, "success"
-        except OptionalDependencyError:
+        except (OptionalDependencyError, PromptStyleUnknown):  # PromptStyleUnknown: a setup error too (#2097)
             # A requested backend's optional dependency is NOT installed. This
             # is a SETUP error, categorically different from the transient
             # BackendError failures below (which all mean "try the next
@@ -2598,7 +2599,7 @@ Return JSON exactly like:
                 max_tokens=int(max_tokens),
                 request_context=request_context,
             )
-        except (LeaderRefusal, _offline.OfflineRefusal):
+        except (LeaderRefusal, _offline.OfflineRefusal, PromptStyleUnknown):
             raise
         except Exception as e:
             raise ModelInferenceError(f"LLM inference failed: {e}", model_name=self.model_name) from e

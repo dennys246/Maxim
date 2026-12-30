@@ -150,7 +150,7 @@ def _large_lane_model(capabilities: RuntimeCapabilities | None) -> str | None:
         _pick_infer_profile_with_ctx,
         apply_tier_config_overrides,
         detect_tiers,
-        require_valid_llm_routing,
+        require_valid_llm_sections,
     )
     from maxim.runtime.worker_pool import LaneConfig
 
@@ -162,7 +162,7 @@ def _large_lane_model(capabilities: RuntimeCapabilities | None) -> str | None:
         lanes["large"] = replace(lanes["large"], model_profile=picked)
     # The build adds this lane for the leader's URL when the hardware gives none.
     lanes.setdefault("large", LaneConfig(name="large", max_workers=1, requires_gpu=False))
-    tiers, _functions = require_valid_llm_routing()
+    tiers, _functions = require_valid_llm_sections()
     if tiers:
         lanes = apply_tier_config_overrides(lanes, tiers, vram_gb=getattr(capabilities, "vram_gb", None))
     return lanes["large"].model_profile

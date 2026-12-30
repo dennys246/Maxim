@@ -998,11 +998,14 @@ class PromptStyleUnknown(LLMRoutingConfigInvalid):
     """A configured prompt style is not one Maxim can build a prompt in (#2097).
 
     Raised by ``models/language/config.py::require_known_prompt_styles`` when a run starts, and by
-    ``models/language/prompt_formats.py`` for a config built in code. A :class:`LLMRoutingConfigInvalid`, so it is in
-    :data:`CONFIG_REFUSALS` and ``maxim doctor`` reports it.
+    ``models/language/prompt_formats.py`` for a config built in code (the router re-raises that one, never trying the next
+    provider). A :class:`LLMRoutingConfigInvalid`, so it is in :data:`CONFIG_REFUSALS` and ``maxim doctor`` reports it.
     """
 
-    fix_hint = "Use one of the listed names in the setting named above, or remove it to use the model profile's own."
+    fix_hint = (
+        "Use one of the listed names in the setting named above. Remove the setting only if the model's profile has a "
+        "prompt style of its own; without one, the Mistral format is used."
+    )
     event = "prompt_style_unknown"  # the CLI's warning event for this refusal (CONFIG_REFUSALS)
 
 
@@ -1226,7 +1229,7 @@ RUN_REFUSALS: tuple[type[BaseException], ...] = (*SECURITY_REFUSALS, *CONFIG_REF
 """The one tuple a broad ``except Exception`` around starting a run or building the LLM re-raises: every refusal
 (:data:`SECURITY_REFUSALS`) and every model config that cannot be applied as written (:data:`CONFIG_REFUSALS`). A
 build-wrapping handler names this, not either half, so a refusal added to one half reaches every such site (#1601
-review). Handlers around a running model's calls, where no config refusal can fire, keep :data:`SECURITY_REFUSALS`."""
+review). Handlers around a running model's calls keep :data:`SECURITY_REFUSALS`: a run's config was checked at its start."""
 
 EXPECTED_RUN_STOPS: tuple[type[BaseException], ...] = (
     *RUN_REFUSALS,

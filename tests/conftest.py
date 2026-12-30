@@ -743,6 +743,19 @@ def _isolate_cloud_lane_env():
 
 
 @pytest.fixture(autouse=True)
+def _isolate_prompt_style_env():
+    """Scrub ``MAXIM_LLM_PROMPT_STYLE``: an unknown one refuses every router build (#2097), and a known one changes every
+    profile's. Saves and restores ``os.environ`` itself, not through ``monkeypatch``."""
+    saved = os.environ.pop("MAXIM_LLM_PROMPT_STYLE", None)
+    try:
+        yield
+    finally:
+        os.environ.pop("MAXIM_LLM_PROMPT_STYLE", None)
+        if saved is not None:
+            os.environ["MAXIM_LLM_PROMPT_STYLE"] = saved
+
+
+@pytest.fixture(autouse=True)
 def _isolate_maxim_role_env():
     """Scrub ``MAXIM_ROLE`` across every test (Plan 2 R2a).
 

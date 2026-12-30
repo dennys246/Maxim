@@ -1189,19 +1189,36 @@ def _stop_tokens(value: Any, default: tuple[str, ...]) -> tuple[str, ...]:
     return tuple(default)
 
 
-def _prompt_style(profile_cfg: dict[str, Any], raw: dict[str, Any], builtin: dict[str, Any]) -> str:
-    """The first prompt style that is set: env, llm.json's profile entry, its root, then the built-in profile. A blank
-    one is not a choice: a blank env var used to replace the profile's own style with the Mistral default (#2097)."""
-    env = os.getenv("MAXIM_LLM_PROMPT_STYLE")
-    choices = (env, *(src.get("prompt_style") for src in (profile_cfg, raw, builtin)))
+def _first_set(env_name: str, key: str, sources: tuple[dict[str, Any], ...]) -> str:
+    """The first value that is set: the env var, then ``key`` in each source (llm.json's profile entry, its root, the
+    built-in profile); "" when none is. Blank or null is not a choice: a blank env var used to replace the profile's own
+    prompt style, model or file with the default Mistral model's (#2097)."""
+    choices = (os.getenv(env_name), *(src.get(key) for src in sources))
     return next((text for c in choices if c is not None and (text := str(c).strip())), "")
+
+
+_warned_quantizations: set[str] = set()
+
+
+def _quantization(value: str) -> str:
+    """``value`` as a known level, or the default. An unknown one names a different model file, so it is warned (once)."""
+    level = value.upper().replace("-", "_") or DEFAULT_QUANTIZATION
+    if level in QUANTIZATION_LEVELS:
+        return level
+    if level not in _warned_quantizations:
+        _warned_quantizations.add(level)
+        logger.warning(
+            "Unknown quantization %r: using %s (one of %s)", value, DEFAULT_QUANTIZATION, ", ".join(QUANTIZATION_LEVELS)
+        )
+    return DEFAULT_QUANTIZATION
 
 
 def require_known_prompt_styles() -> None:
     """Refuse a run whose ``MAXIM_LLM_PROMPT_STYLE`` or llm.json names a prompt style Maxim doesn't know (#2097).
 
-    Raises :class:`~maxim.exceptions.PromptStyleUnknown`. Called by ``runtime/lane_models.py::require_valid_llm_routing``,
-    so every run entry point and ``maxim doctor`` check it. ``profiles.yml`` styles are checked when that file loads."""
+    Raises :class:`~maxim.exceptions.PromptStyleUnknown`. Called by ``runtime/lane_models.py::require_valid_llm_routing``
+    (every run entry point and ``maxim doctor``) and ``models/download.py::consented_router`` (a router built outside a
+    lane manager). ``profiles.yml`` styles are checked when that file loads."""
     from maxim.models.language.prompt_formats import require_prompt_style
 
     found: list[tuple[str, Any]] = [("MAXIM_LLM_PROMPT_STYLE", os.getenv("MAXIM_LLM_PROMPT_STYLE"))]
@@ -1249,44 +1266,13 @@ def load_llm_config(profile_override: str | None = None, *, backend_override: st
 
     backend = _resolve_backend(profile_cfg, raw, builtin, default.backend, backend_override)
 
-    model = str(
-        os.getenv(
-            "MAXIM_LLM_MODEL",
-            profile_cfg.get("model", raw.get("model", builtin.get("model", default.model))),
-        )
-        or default.model
-    ).strip()
-    # Get quantization level (default Q4_K_M)
-    quantization = (
-        str(
-            os.getenv(
-                "MAXIM_LLM_QUANTIZATION",
-                profile_cfg.get(
-                    "quantization", raw.get("quantization", builtin.get("quantization", default.quantization))
-                ),
-            )
-            or default.quantization
-        )
-        .strip()
-        .upper()
-        .replace("-", "_")
-    )
-    if quantization not in QUANTIZATION_LEVELS:
-        quantization = DEFAULT_QUANTIZATION
-
-    # Get model_base for path construction
-    model_base = str(
-        os.getenv(
-            "MAXIM_LLM_MODEL_BASE",
-            profile_cfg.get("model_base", raw.get("model_base", builtin.get("model_base", default.model_base))),
-        )
-        or default.model_base
-    ).strip()
+    sources = (profile_cfg, raw, builtin)
+    model = _first_set("MAXIM_LLM_MODEL", "model", sources) or default.model
+    quantization = _quantization(_first_set("MAXIM_LLM_QUANTIZATION", "quantization", sources))
+    model_base = _first_set("MAXIM_LLM_MODEL_BASE", "model_base", sources) or default.model_base
 
     # Get model_path - if not explicitly set, build from model_base + quantization
-    explicit_path = os.getenv("MAXIM_LLM_MODEL_PATH")
-    if explicit_path is None:
-        explicit_path = profile_cfg.get("model_path", raw.get("model_path", builtin.get("model_path")))
+    explicit_path = _first_set("MAXIM_LLM_MODEL_PATH", "model_path", sources)
 
     if explicit_path:
         # Resolve the explicit path through the canonical model dir
@@ -1393,7 +1379,7 @@ def load_llm_config(profile_override: str | None = None, *, backend_override: st
         except Exception:
             n_threads = None
 
-    prompt_style = _prompt_style(profile_cfg, raw, builtin) or default.prompt_style
+    prompt_style = _first_set("MAXIM_LLM_PROMPT_STYLE", "prompt_style", sources) or default.prompt_style
 
     stop = _stop_tokens(profile_cfg.get("stop", raw.get("stop", builtin.get("stop"))), default.stop)
 

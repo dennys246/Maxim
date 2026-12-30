@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import dataclasses
 import json
+import logging
 from pathlib import Path
 
 import pytest
@@ -10,6 +12,8 @@ import pytest
 from maxim.exceptions import CONFIG_REFUSALS, PromptStyleUnknown
 from maxim.models.language.config import _BUILTIN_PROFILES, LLMConfig, load_llm_config
 from maxim.models.language.prompt_formats import _build_prompt, list_prompt_styles
+from maxim.models.language.profile_loader import _VALID_PROMPT_STYLES
+from maxim.models.language.router import LLMRouter
 from maxim.runtime.lane_models import require_valid_llm_routing
 
 
@@ -23,7 +27,7 @@ def llm_json(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
 
 
 @pytest.mark.parametrize("style", ["llama3", "", None])
-def test_a_prompt_is_never_built_in_a_guessed_format(style) -> None:
+def test_an_unknown_style_is_never_prompted_as_mistral(style) -> None:
     with pytest.raises(PromptStyleUnknown) as refused:
         _build_prompt(LLMConfig(prompt_style=style), "S", "U")
     assert all(name in str(refused.value) for name in list_prompt_styles())
@@ -35,9 +39,16 @@ def test_a_spelling_variant_still_works() -> None:
     )
 
 
-def test_every_shipped_profile_names_a_known_style() -> None:
-    styles = {name: p["prompt_style"] for name, p in _BUILTIN_PROFILES.items() if "prompt_style" in p}
-    assert styles and set(styles.values()) <= set(list_prompt_styles())
+def test_every_style_we_ship_is_known(llm_json) -> None:
+    import maxim
+
+    local = {n: p for n, p in _BUILTIN_PROFILES.items() if p.get("backend", "llama_cpp") in ("llama_cpp", "pytorch")}
+    assert local and all(p.get("prompt_style") in list_prompt_styles() for p in local.values())
+    named = {p["prompt_style"] for p in _BUILTIN_PROFILES.values() if p.get("prompt_style")}
+    assert named | _VALID_PROMPT_STYLES <= set(list_prompt_styles())
+    template = Path(maxim.__file__).parent / "_data" / "templates" / "llm.json"
+    llm_json(json.loads(template.read_text(encoding="utf-8")))
+    require_valid_llm_routing()
 
 
 def test_the_env_var_is_refused_at_run_start(llm_json, monkeypatch) -> None:
@@ -66,10 +77,99 @@ def test_known_and_blank_settings_are_accepted(llm_json, monkeypatch) -> None:
     assert require_valid_llm_routing() == ({}, {})
 
 
-def test_a_blank_env_var_keeps_the_profiles_own_style(llm_json, monkeypatch) -> None:
-    monkeypatch.setenv("MAXIM_LLM_PROMPT_STYLE", "")
-    qwen = next(n for n, p in _BUILTIN_PROFILES.items() if p.get("prompt_style") == "chatml" and "qwen" in n)
-    assert load_llm_config(profile_override=qwen).prompt_style == "chatml"
+@pytest.mark.parametrize(
+    "payload", [{"profiles": [1]}, {"providers": "x"}, {"profiles": {"a": "b", "c": None}}, {"providers": {"a": 1}}]
+)
+def test_a_section_of_another_shape_is_not_a_prompt_style_error(llm_json, payload) -> None:
+    llm_json(payload)
+    require_valid_llm_routing()
+
+
+def _profile(style: str) -> str:
+    return next(n for n, p in _BUILTIN_PROFILES.items() if p.get("prompt_style") == style and p.get("model_base"))
+
+
+def test_the_env_var_wins_then_the_profile_entry_then_the_root(llm_json, monkeypatch) -> None:
+    name = _profile("chatml")
+    assert load_llm_config(profile_override=name).prompt_style == "chatml"
+    llm_json({"prompt_style": "gemma"})
+    assert load_llm_config(profile_override=name).prompt_style == "gemma"
+    llm_json({"prompt_style": "gemma", "profiles": {name: {"prompt_style": "phi3"}}})
+    assert load_llm_config(profile_override=name).prompt_style == "phi3"
+    monkeypatch.setenv("MAXIM_LLM_PROMPT_STYLE", "mistral")
+    assert load_llm_config(profile_override=name).prompt_style == "mistral"
+
+
+@pytest.mark.parametrize("blank", ["", "  "])
+@pytest.mark.parametrize("field", ["prompt_style", "model", "model_base", "model_path", "quantization"])
+def test_a_blank_setting_keeps_the_profiles_own_value(llm_json, monkeypatch, field, blank) -> None:
+    name, env = _profile("chatml"), f"MAXIM_LLM_{field.upper()}"
+    monkeypatch.delenv(env, raising=False)
+    own = load_llm_config(profile_override=name)
+    monkeypatch.setenv(env, blank)
+    assert load_llm_config(profile_override=name) == own
+    monkeypatch.delenv(env)
+    for value in (blank, None):
+        llm_json({"profiles": {name: {field: value}}, field: value})
+        assert load_llm_config(profile_override=name) == own
+
+
+def test_an_unknown_quantization_warns_once(llm_json, monkeypatch, caplog) -> None:
+    monkeypatch.setattr("maxim.models.language.config._warned_quantizations", set())
+    monkeypatch.setenv("MAXIM_LLM_QUANTIZATION", "q99")
+    with caplog.at_level(logging.WARNING):
+        for _ in range(2):
+            assert load_llm_config(profile_override=_profile("chatml")).quantization == "Q4_K_M"
+    assert sum("Unknown quantization 'q99'" in r.getMessage() for r in caplog.records) == 1
+
+
+class _Backend:
+    requires_prompt_formatting = True
+    supports_model_override = False
+
+    def __init__(self, cfg: LLMConfig) -> None:
+        self.cfg, self.prompts = cfg, []
+
+    def complete(self, prompt: str, **_kw) -> str:
+        self.prompts.append(prompt)
+        return "text"
+
+
+def _two_provider_router(first_style: str) -> tuple[LLMRouter, list[_Backend]]:
+    providers = {"a": {"type": "llama_cpp", "prompt_style": first_style}, "b": {"type": "llama_cpp"}}
+    router = LLMRouter(dataclasses.replace(LLMConfig(), enabled=True, prompt_style="chatml", providers=providers))
+    backends = [_Backend(router._build_provider_config(p)) for p in providers.values()]
+    router._backends.update(zip(providers, backends, strict=True))
+    return router, backends
+
+
+def test_a_call_with_an_unknown_style_raises_and_never_tries_the_next_provider() -> None:
+    router, (first, second) = _two_provider_router("llama3")
+    with pytest.raises(PromptStyleUnknown):
+        router.generate("hi")
+    assert first.prompts == second.prompts == []
+
+
+def test_a_blank_provider_style_uses_the_models_own() -> None:
+    router, (first, _second) = _two_provider_router("  ")
+    assert router.generate("hi") == "text"
+    assert "<|im_start|>" in first.prompts[0]
+
+
+def test_a_router_built_outside_a_lane_manager_is_refused_too(monkeypatch) -> None:
+    from maxim.models.download import LLM_DISABLED, consented_router
+
+    monkeypatch.setenv("MAXIM_LLM_PROMPT_STYLE", "llama3")
+    with pytest.raises(PromptStyleUnknown):
+        consented_router(dataclasses.replace(LLMConfig(), enabled=True), interactive=False)
+    assert consented_router(dataclasses.replace(LLMConfig(), enabled=False), interactive=False) == (None, LLM_DISABLED)
+
+
+def test_the_leader_report_still_reads_the_tiers(llm_json, monkeypatch) -> None:
+    from maxim.runtime.lane_models import require_valid_llm_sections
+
+    monkeypatch.setenv("MAXIM_LLM_PROMPT_STYLE", "llama3")
+    assert require_valid_llm_sections() == ({}, {})
 
 
 def test_every_start_path_refuses_and_doctor_reports(llm_json, monkeypatch) -> None:
@@ -83,4 +183,4 @@ def test_every_start_path_refuses_and_doctor_reports(llm_json, monkeypatch) -> N
             start()
     row = check_llm_routing()
     assert row.status == "fail" and "llama3_instruct" in row.message
-    assert issubclass(PromptStyleUnknown, CONFIG_REFUSALS)  # the CLI exits 2; no broad handler runs without the LLM
+    assert issubclass(PromptStyleUnknown, CONFIG_REFUSALS)  # the CLI exits 2
