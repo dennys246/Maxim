@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import logging
 import os
+import re
 from dataclasses import replace
 from typing import TYPE_CHECKING, Any, NamedTuple
 
@@ -37,7 +38,8 @@ def cloud_model_over_leader(
     config: MaximConfig, capabilities: RuntimeCapabilities | None = None
 ) -> CloudOverLeader | None:
     """The saved cloud model the large lane can use although a leader is configured, or None: a cloud ``placement``
-    always wins over the leader, and any other cloud model wins or takes over when the leader is down.
+    wins over the leader (except where the GPU-less default replaces both), and any other cloud model wins or takes over
+    when the leader is down.
 
     Releases up to 1.3.6 left this state when a leader was chosen after a cloud setup. Choosing cloud after a leader
     writes the same file, so nothing can repair it without asking. The leader may come from the environment.
@@ -45,24 +47,31 @@ def cloud_model_over_leader(
     Raises for settings that cannot be read; :func:`cloud_report` does not."""
     from maxim.models.language.config import get_profile, llm_json_choices
     from maxim.runtime.config_loader import resolve_setting
+    from maxim.runtime.lane_backends import CPU_DEFAULT_PROFILE, cpu_default_exported
 
     if not resolve_setting("lanes.large.remote_url", config=config)[0]:
         return None
-    if _operator_export("MAXIM_LLM_PROFILE") or os.environ.get("MAXIM_CLOUD_LANE_LARGE_MODEL", "").strip():
+    # The GPU-less default is exported too, but nobody asked for it: it is the model that runs without the leader.
+    cpu_default = cpu_default_exported()
+    if (_operator_export("MAXIM_LLM_PROFILE") and not cpu_default) or os.environ.get(
+        "MAXIM_CLOUD_LANE_LARGE_MODEL", ""
+    ).strip():
         return None
     in_llm_json = llm_json_choices()
     enabled = _llm_enabled(config, in_llm_json.enabled)
     switch = _cloud_switch(config)
     if enabled is False or switch is False:
         return None
-    saved = config.llm.profile or None
+    saved = config.llm.profile or (CPU_DEFAULT_PROFILE if cpu_default else None)
     placement = config.lanes.large.placement
+    if saved == CPU_DEFAULT_PROFILE and cpu_default and placement and placement[0].origin == "peer":
+        return None  # the default leaves a leader's placement in place (``lane_backends._outranks_cpu_default``)
     # A saved model that is not a cloud profile's full name replaces the placement's first entry
     # (``_apply_local_llm_override``), so that model decides below.
     if placement and (saved is None or (get_profile(saved) or {}).get("cloud")):
         if placement[0].origin != "cloud":
             return None
-        return CloudOverLeader(_printable(saved or placement[0].model), "config.json", _set_up_again())
+        return CloudOverLeader(printable_model(saved or placement[0].model), "config.json", _set_up_again())
     if not enabled or not (in_llm_json.cloud_enabled if switch is None else switch):
         return None  # before the hardware is looked at: the usual case
     # Exported by a router build, not by doctor. "" when nobody chose one: an earlier build's export is not read.
@@ -72,7 +81,9 @@ def cloud_model_over_leader(
         return None
     if saved is not None and _is_cloud_profile(saved):
         return CloudOverLeader(model, "config.json", _set_up_again())
-    return CloudOverLeader(model, "llm.json", _switch_cloud_off())
+    # Here a placement hides the leader too, so with the cloud off nothing would answer.
+    fix = _set_up_again() if cpu_default and placement else switch_cloud_off()
+    return CloudOverLeader(model, "llm.json", fix)
 
 
 def cloud_report(config: MaximConfig, capabilities: RuntimeCapabilities | None = None) -> CloudOverLeader | None:
@@ -133,13 +144,13 @@ def _cloud_model_without_the_leader(
     if called is None:
         return None
     # A model named by a profile is reported by that name; one from llm.json's ``providers`` by its own.
-    return _printable(called if llm_config.providers else model or called)
+    return printable_model(called if llm_config.providers else model or called)
 
 
-def _printable(model: str | None) -> str:
-    """A model's name for the user, never an address: one can hold a credential."""
+def printable_model(model: str | None) -> str:
+    """A model's name for the user, never an address: one can hold a credential, with a scheme or without."""
     name = str(model or "").strip()
-    return name if name and "://" not in name else _UNNAMED
+    return name if name and not re.search(r"://|:.*@", name) else _UNNAMED
 
 
 def _large_lane_model(capabilities: RuntimeCapabilities | None) -> str | None:
@@ -201,7 +212,7 @@ def _set_up_again() -> str:
     return fix
 
 
-def _switch_cloud_off() -> str:
+def switch_cloud_off() -> str:
     first = ""
     if os.environ.get("MAXIM_CLOUD_FALLBACK_MODEL", "").strip():  # the flag exports the switch below
         first = "leave out --cloud-fallback, then "
