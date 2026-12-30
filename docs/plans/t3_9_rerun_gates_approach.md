@@ -1,7 +1,8 @@
-# Exp 09b and its three gate changes: approach (draft 1, 2026-12-30)
+# Exp 09b and its three gate changes: approach (draft 2, 2026-12-30)
 
-**Status:** design only. The owner approved building this locally on 2026-12-30, with no run. No gate code is written
-until the adversarial review of this note is folded.
+**Status:** design only. The owner approved building this locally on 2026-12-30, with no run. The adversarial
+[review of draft 1](../experiments/rationale/exp09b-narrative-reflexes/gate-design.md) found no blocker and is folded
+here. One rule in G4 waits for the owner.
 
 **Why.** T3-9 is STALE because its only usable run was prompted in the wrong chat format (#2071). A re-run is a new O19
 campaign, and [reproduction.md](../experiments/reproduction.md) says #1168 and #1173 land before one opens. The report
@@ -14,27 +15,34 @@ stamps the chat format since #2096; the gate must read it.
 
 Today only the verdict's writer checks them, so a forged `apparatus_checked: true` skips both.
 
-In `judge_o19`, after the bound judge is established, the gate checks:
+In `judge_o19`, after a successful re-judge, the gate checks the three points below. By then the campaign key and the
+rows path have been validated against the bound judge's table. The gate restates the order rule itself: it never calls
+the bound judge's copy, and `O19_INTERFACE` does not grow, so old judges still load.
 
-1. **Rows history.** The versions of the record's rows file on the first-parent history of `verdict_commit`, oldest
-   first (`git log --first-parent -- <data>`). Each is a byte prefix of the next and the last is the judged bytes. No
-   version, a deletion, or an unreadable blob fails.
-2. **Markers.** The refs under `refs/tags/o19/<key>/`, read with `for-each-ref`, equal the record's
-   `apparatus.markers` exactly: same refs, tag objects, peeled commits and tagger dates; every ref an annotated tag;
+1. **Rows history.** The versions of the rows file on the first-parent history up to the merge-base, oldest first
+   (`git rev-list --first-parent`, with `GIT_NO_REPLACE_OBJECTS=1`). Each is a byte prefix of the next and the
+   last is the judged bytes. No version, a deletion, or an unreadable blob fails.
+2. **Markers.** The refs under the prefix `refs/tags/o19/<key>/` (not a glob, which misses nested tags) equal the record's
+   `apparatus.markers` exactly: same refs, tag objects, peeled commits and tagger dates; every ref an annotated tag
+   on a commit;
    the `k` and run id in each name equal the recorded ones; `k` is 1..n.
 3. **Order.** With the dates now read from tag objects and the landing times from history, `ordering_problems` is
    recomputed: an attempt's rows reached `main` before the next attempt's marker.
 
-`<key>` comes from the bound judge's table, never from the record's marker refs.
+`<key>` is the record's experiment after `rejudge_o19` has matched it to the bound judge's table. It is never read from
+the record's marker refs.
+
+**A failure here means "could not be judged", not "not established".** Otherwise a missing or extra tag would switch off
+the check that evidence was not removed. A git error inside G1 is a failed judgement too; it never skips the gate.
 
 | Input | How it could lie | Answer |
 |---|---|---|
 | `apparatus.markers` | drops a rowless earlier marker, renumbers `k` | compared with the tags; an extra tag fails |
-| local tag refs | not fetched (a shallow or tagless clone) | no tags, or fewer than recorded, fails with the fetch command. CI's checkout uses `fetch-depth: 0`, which fetches tags |
+| local tag refs | not fetched (a shallow or tagless clone) | no tags, or fewer than recorded, fails with a fetch command that forces and prunes that namespace. CI's checkout uses `fetch-depth: 0`, which fetches tags |
 | local tag refs | a tag created or moved only in this clone | a local pass proves nothing; CI's own fetch decides |
 | the tags on origin | moved or deleted | the `o19-markers` ruleset forbids both; its state is checked by the writer only (residual R1) |
-| a marker pushed after the verdict | sinks an established row | fails, on purpose: the harness refuses a new attempt once one is complete, so such a tag is a hand-made one. An owner decides (residual R2) |
-| rows history | a rewrite before landing | invisible to both checks, as today: `main` never held it. The marker without rows shows it |
+| a marker pushed after the verdict | sinks an established row | fails, on purpose. Today the harness itself can push one after an ABORT with attempts left, and the ruleset forbids deleting it. So `check_campaign` now refuses once `verdict.json` is on `origin/main`; after that such a tag is hand-made (residual R2) |
+| rows history | a rewrite before landing | a dropped attempt shows as a marker without rows. An edited row does not show here; G4 re-checks failed rows (residual R4) |
 | rows history | a merge that takes the other parent's older file | first-parent diffing reads each `main` commit's own bytes |
 | shallow clone | history starts late, so an edit is hidden | refused, as `o19_history_problems` does |
 | `verdict_commit` | an old commit with a clean history | already bound: it holds the judged rows and is the executed commit |
@@ -50,8 +58,8 @@ In `judge_o19`, after the bound judge is established, the gate checks:
 | Input | How it could lie | Answer |
 |---|---|---|
 | the exceptions file | missing, not JSON, not a list | refuse: a retirement cannot be ruled out |
-| a redaction record | malformed | still retires (`retired_dirs` fails closed) |
-| `origin/main` | stale local ref | `check_on_main` fetches before `check_campaign` runs; a test pins the order |
+| a redaction record | malformed | refuse if an entry is not an object or resolves to no directory; `retired_dirs` alone would skip it |
+| `origin/main` | stale local ref | `check_on_main` fetches before `check_campaign` runs, with an explicit refspec to `refs/remotes/origin/main`; a test pins the order |
 | the judge's table on `origin/main` | cannot load | the record's own `data_dir` still retires |
 | the working tree's copy | an uncommitted edit removes the record | never read |
 
@@ -83,19 +91,46 @@ PARTIAL, and only an ABORT may be succeeded.
 | base prereg | Exp 09's, bound by hash |
 | gates | `exp09_gates`, unchanged; H3 stays NOT MEASURED (#1026) |
 
-A complete attempt also needs, beyond Exp 09's conditions:
+A complete attempt also needs, beyond Exp 09's conditions, all read from the hash-bound `report.json` and never from the
+row's own copy (the two must be equal):
 
-- the evidence gate's own report checks (C4″, as 63b), so an attempt the gate would refuse never decides;
-- every served call in the phase answered by the pinned Mistral file, by SHA-256;
-- **every served call's chat format from the model file** (`model_file` or `model_file_folded`), and one format only.
+- the evidence gate's own report checks (C4″, as 63b), with `provenance_schema` 6 or later, whatever the executed commit
+  writes;
+- at least one served call for each of narrator and agent, and no successful call without an entry;
+- every served call answered by the pinned Mistral file, by SHA-256, with source `local_file` (`local_file_late` fails);
+- every served call's chat format from the model file (`model_file` or `model_file_folded`), and one format only;
+- no failed `/v1/models` read inside the phase, as 63c: the server's identity is not vouched for across it.
 
-The within-campaign leak bar applies (`09b` is not in `PRE_1079_KEYS`).
+**Before the start marker**, the harness checks the file's SHA-256 and that `resolve_server_chat_format` answers
+`model_file` or `model_file_folded`, so a setup error costs no attempt. `smoke` accepts `09b`.
+
+**Failed rows.** For `09b` the judge hashes a failed row's files and recomputes why it was incomplete. It refuses when it
+finds no reason, unless the row records a harness error.
+
+**The leak bar (OWNER DECISION 1 in the prereg; proposed: strict).** Today's bar reads only an attempt's leading `ok`
+phases. `09b` has one phase, so a failed attempt has none and is never read: the bar would do nothing. Proposed: for
+`09b`, read the gates of any failed attempt whose report and log were committed. One that did not pass, or cannot be
+judged, bars every later attempt.
+
+**The FAIL reading (OWNER DECISION 2 in the prereg).** The judge computes `mechanism` or `stimulus` beside a FAIL and the
+gate compares it. Only `mechanism` supports BROKEN.
+
+**Wiring:** `PROTOCOL`, `EXPERIMENTS`, `LEAK_GATES`, `_gate_passes`, `complete_problems`, `required_files` and the gate
+dispatch in `judge`; `O19_KINDS` in the gate; the pass table, which must be on `main` before the verdict is cited; the
+harness mocks. A test pins the judge's 0.3 to `reflex._HABITUATION_K`.
+
+**`push_marker`** calls any failed push "not an attempt". If the tag did land, the campaign gains a rowless marker. It now
+asks `_marker_landed` first.
 
 ## Residuals, stated
 
 - **R1.** The gate does not read the tag ruleset: that needs a token with admin read. The writer checks it.
 - **R2.** A hand-made marker can block a finished campaign for good. It cannot make one pass.
 - **R3.** Tagger dates are the rig's clock, as before.
+- **R4.** A failed row edited before landing is caught only when its files no longer give a reason to fail.
+- **R5.** For other campaigns, an executed commit that writes schema 5 skips G3. `09b` closes this for itself.
+- **R6.** C4″ does not cover clock skew, or a schema number that differs from the executed code. If such an attempt
+  decides, the gate refuses it and `09b` is closed for good.
 
 ## Order
 
@@ -104,4 +139,5 @@ scripts change before the campaign opens, never after.
 
 ## Guards
 
-One failing test per table row above, a deletion probe for each check, and the six committed verdicts re-judged.
+One failing test per table row above, a deletion probe for each check, the six committed verdicts re-judged, and synthetic
+campaigns for the multi-attempt paths: each committed campaign has one marker and one rows version, so none reaches them.
