@@ -121,10 +121,12 @@ TOOL_SENSITIVITY: dict[str, DataSensitivity] = {
     "call_user": _PRIVATE,
     "sense_presence": _PRIVATE,
     "focus_on_sound": _PRIVATE,
-    # the names of what the camera sees, as ``=== Current Observation ===`` shows them (``track_target`` names none)
+    # what the camera sees, as ``=== Current Observation ===`` shows it: the names of what it found, and with
+    # ``track_target`` whether it is a person (``is_person``, and ``tracked``/``no_target`` for target_class="person"; #2077)
     "focus_interests": _PRIVATE,
     "novelty_track": _PRIVATE,
     "scene_summary": _PRIVATE,
+    "track_target": _PRIVATE,
     # memories and the agent's own reasoning
     "memory_recall": _PRIVATE,
     "similarity_search": _PRIVATE,
@@ -152,7 +154,6 @@ TOOL_SENSITIVITY: dict[str, DataSensitivity] = {
     "sense": _INTERNAL,
     "say": _INTERNAL,
     "speak": _INTERNAL,
-    "track_target": _INTERNAL,
     "examine": _INTERNAL,
     "choose": _INTERNAL,
     "actor": _INTERNAL,
