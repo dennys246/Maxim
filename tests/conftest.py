@@ -1699,8 +1699,15 @@ def _isolate_config_json_env():
         try:
             cp = config_path()
             # api_key = the mesh key; llm_server_key (+ its creation lock) = a non-leader's spawned-server key
-            # (#1314), which any solo test that spawns writes here and a later doctor test would then read.
-            for p in (cp, cp.parent / "api_key", cp.parent / "llm_server_key", cp.parent / "llm_server_key.lock"):
+            # (#1314), which any solo test that spawns writes here and a later doctor test would then read. peer.yml =
+            # a leader URL the projection's fallback dials: one left by a test routed every later build to it (#2075).
+            for p in (
+                cp,
+                cp.parent / "api_key",
+                cp.parent / "llm_server_key",
+                cp.parent / "llm_server_key.lock",
+                cp.parent / "peer.yml",
+            ):
                 try:
                     if p.is_file():
                         p.unlink()

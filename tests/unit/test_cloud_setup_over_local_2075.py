@@ -424,15 +424,12 @@ def test_a_peer_yml_leader_stops_naming_the_remembered_model(monkeypatch, tmp_pa
     ``--list-models`` report (#2075 delta round: one test, ``_setup_outranks_local``). A cloudflared config keeps the
     peer.yml from migrating into config.json, the stale-peer.yml leader the fallback is for."""
     from maxim.runtime import role
-    from maxim.peer.config import PeerConfig, delete_peer_config, write_peer_config
+    from maxim.peer.config import PeerConfig, write_peer_config
     from maxim.runtime.lane_backends import persisted_model_in_use
     from maxim.runtime.llm_server import write_persisted_model
 
     monkeypatch.setattr(role, "_cloudflared_config_exists", lambda: tmp_path / "cloudflared.yml")
     write_persisted_model(LOCAL)
     assert persisted_model_in_use() == LOCAL
-    write_peer_config(PeerConfig(url=LEADER, api_key="sk-test"))
-    try:
-        assert persisted_model_in_use() is None
-    finally:  # conftest cleans config.json between tests, not peer.yml: a left one routed every later build to LEADER
-        delete_peer_config()
+    write_peer_config(PeerConfig(url=LEADER, api_key="sk-test"))  # conftest removes it after the test
+    assert persisted_model_in_use() is None
