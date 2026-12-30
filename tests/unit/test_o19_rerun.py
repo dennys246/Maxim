@@ -1309,6 +1309,7 @@ def test_the_harness_refuses_a_closed_or_unclosed_campaign(monkeypatch) -> None:
     with pytest.raises(h.Refused, match="closed"):
         h.check_campaign("10")
     # The leaked-gate bar reads origin/main (absent in CI's unit-test checkout): its own tests below.
+    monkeypatch.setattr(h, "check_not_settled", lambda exp: None)
     monkeypatch.setattr(v, "materialize", lambda ref, keys, root: root)
     monkeypatch.setattr(v, "chain_leaked_gate_problems", lambda key, data_root: [])
     monkeypatch.setattr(v, "_git_bytes", lambda *a: None)
@@ -1321,6 +1322,174 @@ def test_the_harness_refuses_a_closed_or_unclosed_campaign(monkeypatch) -> None:
     monkeypatch.setattr(v, "subject_problems", lambda key, head: [])  # its own test below
     h.check_campaign("10c2")  # landed before now: may start
     h.check_campaign("09")
+
+
+# ── #1173: no attempt on a campaign whose data can no longer count ─────────────────────────────────────────────
+
+
+def _main_holds(tmp_path, monkeypatch, exceptions: bytes | None, *files: str):
+    """A clone whose origin/main holds the real judge, these exceptions and an empty file at each path in ``files``."""
+    rig = Rig(tmp_path)
+    rig.put("scripts/o19_verdict.py", (REPO / "scripts" / "o19_verdict.py").read_bytes(), "2026-10-01T10:00:00Z")
+    if exceptions is not None:
+        rig.put(h.EXCEPTIONS, exceptions, "2026-10-01T10:10:00Z")
+    for path in files:
+        rig.put(path, b"{}", "2026-10-01T10:20:00Z")
+    monkeypatch.setattr(v, "REPO_ROOT", rig.work)
+    monkeypatch.setattr(h, "REPO_ROOT", rig.work)
+    _git(rig.work, "fetch", "-q", "origin", "+refs/heads/main:refs/remotes/origin/main")
+    return rig
+
+
+def _retires(**fields) -> bytes:
+    return json.dumps([{"kind": "release", "id": "r"}, {"kind": "redaction", "id": "red-1", **fields}]).encode()
+
+
+def test_the_exceptions_path_is_the_gates() -> None:
+    import lint_evidence_gate
+
+    assert h.EXCEPTIONS == lint_evidence_gate.EXCEPTIONS
+
+
+def test_a_campaign_with_nothing_against_it_may_start(tmp_path, monkeypatch) -> None:
+    _main_holds(tmp_path, monkeypatch, _retires(campaign="63", data_dir=v.data_dir("63")))
+    h.check_not_settled("09")
+
+
+@pytest.mark.parametrize("exp", ["10", "10c2"])
+@pytest.mark.parametrize(
+    "fields",
+    [
+        {"campaign": "10"},  # placed by origin/main's own judge
+        {"campaign": None, "data_dir": "docs/experiments/data/{scope}/"},  # by its directory alone
+    ],
+)
+def test_a_retired_campaign_or_successor_is_refused(tmp_path, monkeypatch, exp, fields) -> None:
+    fields = {k: x.format(scope=v.PROTOCOL["10"]["scope"]) if isinstance(x, str) else x for k, x in fields.items()}
+    _main_holds(tmp_path, monkeypatch, _retires(**fields))
+    with pytest.raises(h.Refused, match="retired by redaction record red-1"):
+        h.check_not_settled(exp)
+
+
+def test_a_retired_predecessor_is_refused_when_mains_judge_cannot_load(tmp_path, monkeypatch) -> None:
+    rig = _main_holds(tmp_path, monkeypatch, _retires(campaign="10", data_dir=v.data_dir("10")))
+    rig.put("scripts/o19_verdict.py", b"raise RuntimeError('broken')\n", "2026-10-01T10:30:00Z")
+    _git(rig.work, "fetch", "-q", "origin", "+refs/heads/main:refs/remotes/origin/main")
+    with pytest.raises(h.Refused, match="campaign 10's data directory"):
+        h.check_not_settled("10c2")
+
+
+@pytest.mark.parametrize(
+    "raw, says",
+    [
+        (None, "not a readable list"),
+        (b"not json", "is not JSON"),
+        (b"\xff\xfe", "is not JSON"),
+        (b"{}", "not a readable list"),
+        (b'["redaction"]', "not a readable list"),
+        (b'[{"kind": "redaction", "id": "red-1"}]', "names no data directory"),
+        (b'[{"kind": "redaction", "id": "red-1", "campaign": "no-such", "data_dir": 5}]', "names no data directory"),
+    ],
+)
+def test_a_retirement_that_cannot_be_ruled_out_refuses(tmp_path, monkeypatch, raw, says) -> None:
+    _main_holds(tmp_path, monkeypatch, raw)
+    with pytest.raises(h.Refused, match=says):
+        h.check_not_settled("09")
+
+
+def test_the_working_trees_exceptions_are_never_read(tmp_path, monkeypatch) -> None:
+    rig = _main_holds(tmp_path, monkeypatch, _retires(campaign="09"))
+    (rig.work / h.EXCEPTIONS).write_text("[]")
+    with pytest.raises(h.Refused, match="retired"):
+        h.check_not_settled("09")
+
+
+def test_a_campaign_with_its_verdict_on_main_is_refused(tmp_path, monkeypatch) -> None:
+    _main_holds(tmp_path, monkeypatch, b"[]", f"{v.data_dir('09')}/verdict.json")
+    with pytest.raises(h.Refused, match="already has its verdict"):
+        h.check_not_settled("09")
+    h.check_not_settled("63")
+
+
+def test_check_campaign_asks_whether_the_campaign_is_settled(monkeypatch) -> None:
+    def refuse(exp):
+        raise h.Refused(f"settled {exp}")
+
+    monkeypatch.setattr(h, "check_not_settled", refuse)
+    with pytest.raises(h.Refused, match="settled 09"):
+        h.check_campaign("09")
+
+
+def test_main_is_fetched_before_the_campaign_is_judged(monkeypatch) -> None:
+    """``check_not_settled`` reads origin/main: ``prepare`` must have fetched it first."""
+    monkeypatch.setattr(h._provenance, "assert_repo_interpreter", lambda *a, **k: None)
+    monkeypatch.setattr(h._provenance, "executed_code_provenance", lambda *a, **k: {})
+    monkeypatch.setattr(h._provenance, "append_refusal", lambda *a, **k: None)
+    monkeypatch.setattr(h, "take_lock", lambda exp: None)
+    seen = []
+    monkeypatch.setattr(h, "check_on_main", lambda rows_file: seen.append("fetch"))
+
+    def stop(exp):
+        seen.append("judge")
+        raise h.Refused("stop here")
+
+    monkeypatch.setattr(h, "check_campaign", stop)
+    assert h.main(["run", "--exp", "09", "--write-experiment-results"]) == 2
+    assert seen == ["fetch", "judge"]
+
+
+@pytest.mark.parametrize("fetcher", ["harness", "verdict"])
+def test_main_is_fetched_into_origin_main_whatever_the_clone_maps(tmp_path, monkeypatch, fetcher) -> None:
+    """A clone that maps only another branch: a bare ``git fetch origin main`` leaves origin/main where it was."""
+    rig = _main_holds(tmp_path, monkeypatch, b"[]")
+    _git(rig.work, "config", "remote.origin.fetch", "+refs/heads/other:refs/remotes/origin/other")
+    rig.put("new.txt", b"x", "2026-10-01T12:00:00Z")
+    _git(rig.work, "update-ref", "refs/remotes/origin/main", "HEAD~1")
+    if fetcher == "harness":
+        h.check_on_main(rig.work / rig.REL)
+    else:
+        monkeypatch.setattr(v, "_gh_json", lambda path: pytest.fail("not reached"))
+        with pytest.raises(BaseException):  # noqa: B017, PT011 -- it refuses further on; only the fetch matters here
+            v.check_apparatus("10", rig.REL, b"", {})
+    assert _git(rig.work, "rev-parse", "origin/main") == _git(rig.work, "rev-parse", "HEAD")
+
+
+@pytest.mark.parametrize("landed", [True, False, None])
+def test_a_failed_marker_push_asks_origin_whether_it_landed(monkeypatch, capsys, landed) -> None:
+    """#1173: the push can land and still report a failure. A marker on origin declares the attempt."""
+    calls = []
+
+    def _run(cmd, **k):
+        calls.append(cmd)
+        return h.subprocess.CompletedProcess(cmd, 1 if cmd[:2] == ["git", "push"] else 0, "", "connection lost")
+
+    monkeypatch.setattr(h.subprocess, "run", _run)
+    monkeypatch.setattr(h, "_marker_landed", lambda ref: landed)
+    deleted = lambda: any(c[:3] == ["git", "tag", "-d"] for c in calls)  # noqa: E731
+    if landed:
+        assert h.push_marker("09", 1, "rid", dry_run=False) == h.marker_ref("09", 1, "rid")
+        assert "is on origin" in capsys.readouterr().err
+    else:
+        kind = h.MarkerUnknown if landed is None else h.Refused
+        with pytest.raises(kind) as raised:
+            h.push_marker("09", 1, "rid", dry_run=False)
+        assert type(raised.value) is kind
+    assert deleted() is (landed is False)
+
+
+def test_an_unknown_marker_is_an_aborted_attempt_not_a_refusal(tmp_path, monkeypatch, capsys) -> None:
+    home = tmp_path / "home"
+    home.mkdir()
+    monkeypatch.setattr(
+        h, "prepare", lambda args, exp, mock: (tmp_path / "rows.jsonl", {}, "rid", 1, home, None, None, None, {})
+    )
+
+    def _push(*a, **k):
+        raise h.MarkerUnknown("cannot ask")
+
+    monkeypatch.setattr(h, "push_marker", _push)
+    assert h.main(["run", "--exp", "09", "--write-experiment-results"]) == 1
+    assert "reads as aborted" in capsys.readouterr().err
 
 
 def test_every_gate_choice_goes_through_the_experiment_not_the_key() -> None:
@@ -2315,6 +2484,7 @@ def test_the_harness_refuses_a_successor_on_a_leak_or_another_subject(monkeypatc
     real = (REPO / v.PROTOCOL["10c2"]["supersedes"]["verdict"]).read_bytes()
     monkeypatch.setattr(v, "_git_bytes", lambda *a: real)
     monkeypatch.setattr(v, "landed_on_main", lambda path, want=None: 1.0)
+    monkeypatch.setattr(h, "check_not_settled", lambda exp: None)
     monkeypatch.setattr(v, "materialize", lambda ref, keys, dest: dest)  # an empty data root: nothing readable
     monkeypatch.setattr(v, "subject_problems", lambda key, head: [])
     with pytest.raises(h.Refused, match="cannot be ruled out"):

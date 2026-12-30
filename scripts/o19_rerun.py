@@ -79,6 +79,7 @@ HARNESS = "o19_rerun"
 POLL_S = 5.0
 SERVED_EVERY_S = 30.0
 TERM_GRACE_S = 120.0
+EXCEPTIONS = "docs/experiments/evidence_exceptions.json"  # lint_evidence_gate.EXCEPTIONS; a test pins the two equal
 
 
 class Refused(Exception):
@@ -134,7 +135,9 @@ def attempt_complete(exp: str, rows: list[dict]) -> bool:
 
 def check_on_main(rows_file: Path) -> None:
     """HEAD is on ``origin/main``'s history, and the rows file on disk is ``origin/main``'s, reached append-only."""
-    v._git("fetch", "--quiet", "origin", "main")
+    # The refspec is explicit: a clone whose config does not map main (a single-branch clone of another branch) would
+    # fetch it into FETCH_HEAD only, and every read of origin/main below and in check_campaign would be stale (#1173).
+    v._git("fetch", "--quiet", "origin", "+refs/heads/main:refs/remotes/origin/main")
     head = v._git("rev-parse", "HEAD").strip()
     if not v._is_ancestor(head, "origin/main"):
         raise Refused(f"HEAD {head} is not on origin/main: run from merged code (the rig stays on a main commit)")
@@ -282,8 +285,18 @@ def push_marker(exp: str, k: int, run_id: str, *, dry_run: bool) -> str:
         raise Refused(f"could not create the marker tag (not an attempt): {tag.stderr.strip()[-400:]}")
     out = subprocess.run(["git", "push", "origin", ref], cwd=REPO_ROOT, capture_output=True, text=True)
     if out.returncode != 0:
-        subprocess.run(["git", "tag", "-d", name], cwd=REPO_ROOT, capture_output=True)
-        raise Refused(f"marker push failed (not an attempt): {out.stderr.strip()[-400:]}")
+        # A push can land and still report a failure (a connection lost after the remote took it), so ask origin: a
+        # marker there declares the attempt, and calling it "not an attempt" would leave a rowless marker behind.
+        landed = _marker_landed(ref)
+        if landed is None:
+            raise MarkerUnknown(
+                f"marker push failed and origin could not be asked whether {ref} landed (check: git ls-remote --tags "
+                f"origin {ref}): {out.stderr.strip()[-400:]}"
+            )
+        if not landed:
+            subprocess.run(["git", "tag", "-d", name], cwd=REPO_ROOT, capture_output=True)
+            raise Refused(f"marker push failed (not an attempt): {out.stderr.strip()[-400:]}")
+        print(f"the marker push reported a failure, but {ref} is on origin: the attempt runs", file=sys.stderr)
     return ref
 
 
@@ -609,6 +622,10 @@ def stop_sim(proc) -> None:
         proc.kill()
         proc.wait()
         raise
+
+
+class MarkerUnknown(Refused):
+    """The marker push failed and origin could not be asked whether the marker landed: an attempt may be declared."""
 
 
 class HarnessSignal(BaseException):
@@ -1151,6 +1168,36 @@ def append_row(rows_file: Path, row: dict) -> None:
             signal.pthread_sigmask(signal.SIG_SETMASK, previous)
 
 
+def check_not_settled(exp: str) -> None:
+    """No attempt on a campaign whose data can no longer count (#1173): one with its verdict on ``origin/main``, or one
+    a redaction record there retires, itself or through a predecessor. Read from ``origin/main`` only (fetched by
+    :func:`check_on_main`), never the working tree. A preflight that saves rig time; the evidence gate is the
+    authority. What cannot be read refuses: a retirement cannot be ruled out."""
+    import _evidence_records as R  # noqa: PLC0415
+
+    verdict = f"{v.data_dir(exp)}/verdict.json"
+    if v._git("ls-tree", "--name-only", "origin/main", "--", verdict).strip():
+        raise Refused(f"campaign {exp} already has its verdict on origin/main ({verdict})")
+    raw = v._git_bytes("show", f"origin/main:{EXCEPTIONS}")
+    try:
+        entries = json.loads(raw) if raw is not None else None
+    except ValueError as exc:  # JSONDecodeError and UnicodeDecodeError
+        raise Refused(f"origin/main:{EXCEPTIONS} is not JSON ({exc}): a retirement cannot be ruled out") from exc
+    if not isinstance(entries, list) or not all(isinstance(e, dict) for e in entries):
+        raise Refused(f"origin/main:{EXCEPTIONS} is not a readable list of records: a retirement cannot be ruled out")
+    repo, records = R.Repo(REPO_ROOT), R.redaction_records(entries)
+    for record in records:
+        if not R.retired_dirs(repo, "origin/main", [record]):
+            raise Refused(
+                f"redaction record {record.get('id')!r} on origin/main names no data directory: a retirement cannot "
+                "be ruled out"
+            )
+    retired = R.retired_dirs(repo, "origin/main", records)
+    for key in (exp, *v.predecessors(exp)):
+        if hit := R.retired_by(retired, v.data_dir(key)):
+            raise Refused(f"campaign {key}'s data directory {hit[0]} is retired by redaction record {hit[1]}")
+
+
 def check_campaign(exp: str) -> None:
     """The campaign may start an attempt: the table is sound, the campaign is not closed, and a successor's
     predecessor closed with a pinned ABORT verdict that, with this campaign's prereg, is already on ``origin/main``
@@ -1160,6 +1207,7 @@ def check_campaign(exp: str) -> None:
         raise Refused(f"the campaign table is unsound: {problems}")
     if exp in (closed := v.closed_keys()):
         raise Refused(f"campaign {exp} is closed (superseded by {closed[exp]}): run --exp {closed[exp]}")
+    check_not_settled(exp)
     sup = v.PROTOCOL[exp].get("supersedes")
     if sup is not None:
         # #1059 S7: the preflight half of the strict successor gate (the evidence gate stays the authority): no FAILED
@@ -1301,6 +1349,9 @@ def run(args: argparse.Namespace) -> int:
                 print(f"preflight ok: attempt {k} of Exp {exp} may start (nothing spawned, no marker pushed)")
                 return 0
             marker = None if mock else push_marker(exp, k, run_id, dry_run=False)
+        except MarkerUnknown as exc:
+            print(f"ABORTED before the first phase: {exc}. If it landed, attempt {k} reads as aborted", file=sys.stderr)
+            return 1
         except Refused as exc:
             print(f"REFUSED: {exc}", file=sys.stderr)
             return 2

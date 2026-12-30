@@ -3215,7 +3215,8 @@ def check_apparatus(exp: str, rel_rows: str, judged: bytes, attempts: dict[str, 
     """The remote half: markers, the ruleset, the rows file's history on ``origin/main`` and each attempt's code on
     main. Returns the attempts in k order (``[{run_id, k, rows}]``, rows [] for a marker with none) and the
     apparatus record the verdict stamps. Raises :class:`Refusal`."""
-    _git("fetch", "--quiet", "origin", "main", f"+{MARKER_NAMESPACE}/{exp}/*:{MARKER_NAMESPACE}/{exp}/*")
+    main = "+refs/heads/main:refs/remotes/origin/main"  # explicit: the clone's own mapping may lack main (#1173)
+    _git("fetch", "--quiet", "origin", main, f"+{MARKER_NAMESPACE}/{exp}/*:{MARKER_NAMESPACE}/{exp}/*")
     markers = parse_markers(exp, _git("ls-remote", "--tags", "origin", f"{MARKER_NAMESPACE}/{exp}/*"))
     if not markers:
         raise Refusal("no start markers on origin")
