@@ -137,17 +137,18 @@ DEFAULT_PROMPT_STYLE = "mistral_instruct"
 _warned_models: set[str] = set()
 
 
-def warn_style_never_set(model: str, style: str) -> None:
+def warn_style_never_set(model: str, style: str, where: str = "next to the model") -> None:
     """Warn, once per model, that a model run in this process is prompted in ``style`` though nothing chose it (#2097).
     What to do instead (refuse, or follow the file's own template) is still open there."""
     if model in _warned_models:
         return
     _warned_models.add(model)
     logger.warning(
-        "No prompt_style is set for the model %s, so its prompts use the '%s' format. Set prompt_style next to the model "
+        "No prompt_style is set for the model %s, so its prompts use the '%s' format. Set prompt_style %s "
         "if it expects another one (one of %s).",
         model,
         style,
+        where,
         ", ".join(list_prompt_styles()),
     )
 

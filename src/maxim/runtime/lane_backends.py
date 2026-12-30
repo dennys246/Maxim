@@ -1946,6 +1946,7 @@ def _placement_entry_to_provider(entry: ProviderPlacement, key: str) -> tuple[di
     prov = {
         "type": lc.backend,
         "model": lc.model,
+        "model_base": lc.model_base,  # what transformers loads; without it, the session's own model ran instead
         "model_path": lc.model_path,
         "n_ctx": lc.n_ctx,
         "prompt_style": lc.prompt_style,

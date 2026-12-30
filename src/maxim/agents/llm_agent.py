@@ -181,7 +181,7 @@ class LLMAgent(Agent):
         prompt_style = builtin.get("prompt_style")
         if not prompt_style:
             prompt_style = DEFAULT_PROMPT_STYLE
-            warn_style_never_set(model_path, prompt_style)
+            warn_style_never_set(model_path, prompt_style, "in this profile in profiles.yml")  # llm.json's is not read
         stop = tuple(builtin.get("stop", ["</s>"]))
         n_ctx = builtin.get("n_ctx", self._agent_config.n_ctx)
 

@@ -9,3 +9,5 @@
 - **A model with no prompt style of its own is now warned about** (#2097): when a custom llm.json profile, or a provider
   entry with its own model, sets no `prompt_style`, Maxim still uses the default or the session's format, and now says so
   once per model. A `model_path` set over a built-in profile keeps that profile's style, with no warning.
+- **A local fallback placement on the transformers backend runs its own model** (#2097 review): it used to run the
+  session's model instead, without a warning.

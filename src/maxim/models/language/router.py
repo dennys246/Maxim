@@ -214,21 +214,23 @@ _TORCH_TYPES = ("pytorch", "torch", "transformers", "huggingface", "hf")
 _IN_PROCESS_TYPES = frozenset(LLAMA_CPP_PROVIDER_TYPES + _TORCH_TYPES)
 
 
-def _model_loaded(cfg: LLMConfig) -> str:
+def _model_loaded(cfg: LLMConfig, provider_type: str) -> str:
     """What an in-process backend loads for ``cfg``: transformers reads ``model_base``, llama.cpp ``model_path``."""
-    if normalize_provider_type(cfg.backend) in _TORCH_TYPES or not cfg.model_path:
-        return cfg.model_base
-    return os.path.realpath(os.path.expanduser(cfg.model_path))
+    return cfg.model_base if provider_type in _TORCH_TYPES else cfg.model_path or cfg.model_base
 
 
-def _style_never_set(built: LLMConfig, provider: dict[str, Any], session: LLMConfig) -> bool:
+def _style_never_set(built: LLMConfig, provider: dict[str, Any], session: LLMConfig, provider_type: str) -> bool:
     """Whether nothing chose the prompt style ``built`` uses for its model (#2097): the entry carries that mark (a
-    placement's fallback), or it sets no style and either names a model of its own or the session's has none."""
+    placement's fallback), or it sets no style and either names a model of its own or the session's has none. Never for
+    the default model, whose format the default style is."""
+    loaded, sessions = _model_loaded(built, provider_type), _model_loaded(session, provider_type)
+    if loaded == LLMConfig().model_base and built.prompt_style == DEFAULT_PROMPT_STYLE:
+        return False
     if provider.get("prompt_style_omitted"):
         return True
     if str(provider.get("prompt_style") or "").strip():
         return False
-    if _model_loaded(built) != _model_loaded(replace(session, backend=built.backend)):
+    if os.path.realpath(os.path.expanduser(loaded)) != os.path.realpath(os.path.expanduser(sessions)):
         return True
     return session.prompt_style_omitted and session.prompt_style == DEFAULT_PROMPT_STYLE
 
@@ -719,8 +721,9 @@ class LLMRouter:
             prompt_style=str(prompt_style or "").strip() or self.cfg.prompt_style,
             stop=stop,
         )
-        if _style_never_set(built, provider_cfg, self.cfg):
-            warn_style_never_set(_model_loaded(built), built.prompt_style)
+        provider_type = self._provider_type(provider_cfg)
+        if _style_never_set(built, provider_cfg, self.cfg, provider_type):
+            warn_style_never_set(_model_loaded(built, provider_type), built.prompt_style)
         return built
 
     def _default_provider(self) -> str:

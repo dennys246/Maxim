@@ -226,8 +226,48 @@ def test_the_warning_is_about_the_model_the_backend_loads(llm_json, style_warnin
     assert said(p={"type": "llama_cpp", "model_base": "other"}) == []
     assert said(p={"type": "llama_cpp", "model_path": "sess.gguf"}) == []
     assert said(p={"type": "pytorch", "model_path": "/m/unused.gguf"}) == []
+    assert said(p={"type": "pytorch", "model_base": LLMConfig().model_base, "prompt_style": "mistral_instruct"}) == []
+    (by_backend_key,) = said(p={"backend": "pytorch", "model_base": "Org/C"})
+    assert "model Org/C," in by_backend_key
     first, second = said(a={"type": "pytorch", "model_base": "Org/A"}, b={"type": "pytorch", "model_base": "Org/B"})
     assert "model Org/A," in first and "model Org/B," in second
+
+
+def test_the_same_file_through_home_or_a_link_is_the_same_model(
+    llm_json, style_warnings, monkeypatch, tmp_path
+) -> None:
+    monkeypatch.setenv("HOME", str(tmp_path))
+    (tmp_path / "blob").touch()
+    (tmp_path / "m.gguf").symlink_to(tmp_path / "blob")
+    session = load_llm_config(profile_override=_profile("chatml"))
+    session = dataclasses.replace(session, model_path=str(tmp_path / "m.gguf"))
+    provider = {"type": "llama_cpp", "model_path": "~/m.gguf"}
+    assert style_warnings(dataclasses.replace(session, providers={"p": provider})) == []
+    (said,) = style_warnings(dataclasses.replace(session, prompt_style="mistral_instruct", prompt_style_omitted=True))
+    assert "m.gguf" in said and "blob" not in said  # named as configured, not by the link's target
+
+
+def test_the_model_base_is_named_when_there_is_no_file() -> None:
+    from maxim.models.language.router import _model_loaded
+
+    assert _model_loaded(LLMConfig(model_base="mine", model_path=""), "llama_cpp") == "mine"
+
+
+def test_a_transformers_profile_with_only_a_file_runs_the_default_model_unwarned(llm_json, style_warnings) -> None:
+    llm_json({"profiles": {"mine": {"backend": "pytorch", "model_path": "/m/unread.gguf"}}})
+    assert style_warnings(load_llm_config(profile_override="mine")) == []
+
+
+def test_a_transformers_fallback_runs_its_own_model(llm_json) -> None:
+    """The placement entry left out model_base, so the fallback ran the session's model."""
+    from maxim.runtime.lane_backends import _placement_entry_to_provider
+    from maxim.runtime.worker_pool import Origin, ProviderPlacement
+
+    llm_json({"profiles": {"mine": {"backend": "pytorch", "model_base": "Org/A", "prompt_style": "chatml"}}})
+    entry, _cloud = _placement_entry_to_provider(ProviderPlacement(origin=Origin.LOCAL, model="mine"), "fallback-1")
+    session = load_llm_config(profile_override=_profile("chatml"))
+    router = LLMRouter(dataclasses.replace(session, enabled=True, providers={"fallback-1": entry}))
+    assert router._get_backend_for_provider("fallback-1")._get_model_id() == "Org/A"
 
 
 def test_a_style_chosen_later_ends_the_warning(llm_json, style_warnings) -> None:
@@ -242,7 +282,7 @@ def test_an_llm_agent_with_an_unknown_profile_is_warned_about(llm_json, style_wa
     LLMAgent(profile=_profile("chatml"))._get_llm_config()
     assert "No prompt_style" not in caplog.text
     assert LLMAgent(profile="mine", model_path="/m/mine.gguf")._get_llm_config().prompt_style == "mistral_instruct"
-    assert "/m/mine.gguf" in caplog.text
+    assert "/m/mine.gguf" in caplog.text and "profiles.yml" in caplog.text
 
 
 def test_a_fallback_placement_keeps_the_omission(llm_json, style_warnings) -> None:
