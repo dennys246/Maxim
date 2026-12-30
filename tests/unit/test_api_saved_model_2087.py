@@ -141,6 +141,12 @@ def test_a_leader_switched_off_does_not_count(built, monkeypatch) -> None:
     assert built("run")[0] == ("local", DEFAULT)
 
 
+def test_an_exported_leader_counts_with_the_saved_one_switched_off(built, monkeypatch) -> None:
+    monkeypatch.setenv("MAXIM_DISABLE_PEER_CONFIG", "1")
+    monkeypatch.setenv("MAXIM_LANE_LARGE_REMOTE_URL", LEADER)
+    assert built("run")[0][0] == "peer"
+
+
 def test_a_cloud_model_counts_with_the_leader_switched_off(built, monkeypatch) -> None:
     apply_cloud_setup("anthropic", "claude-sonnet", "sk-ant-test")
     monkeypatch.setenv("MAXIM_DISABLE_PEER_CONFIG", "1")
