@@ -230,12 +230,15 @@ class TestBothLeaderWriters:
         assert _large_origins() == ["peer"]
         assert _cloud_providers() == []
 
-    def test_a_local_model_is_kept(self, choose) -> None:
+    def test_a_local_model_is_replaced_too(self, choose) -> None:
+        """A local ``llm.profile`` goes before the leader's URL, so the leader chosen last never answered (#2075,
+        owner decision 2026-12-30: the latest choice wins, as a cloud setup clears it)."""
         from maxim.runtime.config_writer import set_field
 
         set_field("llm.profile", "mistral-7b-instruct-v0.2")
         choose()
-        assert _saved()["llm"]["profile"] == "mistral-7b-instruct-v0.2"
+        assert "profile" not in _saved().get("llm", {})
+        assert _large_origins() == ["peer"]
 
     def test_a_cloud_entry_behind_another_one_is_cleared_with_its_switch(self, choose) -> None:
         _place("peer", "cloud")
@@ -255,7 +258,9 @@ class TestBothLeaderWriters:
         assert all(os.environ.get(name) for name in exported)
         _cloud()
         assert _large_origins() != ["peer"]
-        assert os.environ.get("MAXIM_LLM_PROFILE")  # only a leader withdraws it
+        assert not os.environ.get(
+            "MAXIM_LLM_PROFILE"
+        )  # the placement withdraws its profile, which outranked it (#2075)
         choose()
         assert _large_origins() == ["peer"]
         assert _cloud_providers() == []
