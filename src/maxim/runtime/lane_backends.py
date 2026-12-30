@@ -2473,10 +2473,15 @@ def _build_profile(profile: str | None) -> str:
 def _setup_outranks_local(cfg: Any | None, has_remote: bool) -> bool:
     """Whether a setup goes before any local profile Maxim picks for itself (#2075): a saved
     large-lane placement in ``cfg``, or ``has_remote``, a remote URL on ANY tier (env, config.json or the peer.yml
-    fallback, as the projection resolves it). Read by :func:`_a_saved_setup_answers` (the restore) and
+    fallback, as the projection resolves it), or an exported large-lane URL, which the lane reads from the environment
+    even while ``MAXIM_DISABLE_PEER_CONFIG`` makes ``has_remote`` False (#2087). Read by :func:`_a_saved_setup_answers` (the restore) and
     :func:`persisted_model_in_use` (what doctor reports). The Python API asks a narrower question, whether the setup
     serves the LARGE lane: :func:`large_lane_is_set_up`."""
-    return bool(has_remote or (cfg is not None and cfg.lanes.large.placement))
+    return bool(has_remote or (cfg is not None and cfg.lanes.large.placement) or _exported_large_url())
+
+
+def _exported_large_url() -> str:
+    return os.environ.get("MAXIM_LANE_LARGE_REMOTE_URL", "").strip()
 
 
 def _a_saved_setup_answers(has_peer_config: bool) -> bool:
@@ -2606,7 +2611,7 @@ def large_lane_is_set_up() -> bool:
     if cfg.lanes.large.placement:
         return True
     if _peer_config_disabled():
-        return bool(os.environ.get("MAXIM_LANE_LARGE_REMOTE_URL", "").strip())
+        return bool(_exported_large_url())
     return "large" in _remote_url_tiers(cfg)
 
 

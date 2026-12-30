@@ -143,9 +143,15 @@ def test_a_leader_switched_off_does_not_count(built, monkeypatch) -> None:
     assert built("run")[0] == ("local", DEFAULT)
 
 
-def test_an_exported_leader_counts_with_the_saved_one_switched_off(built, monkeypatch) -> None:
+@pytest.mark.parametrize("remembered", [False, True])
+def test_an_exported_leader_counts_with_the_saved_one_switched_off(built, monkeypatch, remembered: bool) -> None:
+    from maxim.runtime.lane_backends import persisted_model_in_use
+
+    if remembered:
+        _remember()
     monkeypatch.setenv("MAXIM_DISABLE_PEER_CONFIG", "1")
     monkeypatch.setenv("MAXIM_LANE_LARGE_REMOTE_URL", LEADER)
+    assert persisted_model_in_use() is None  # what doctor names
     assert built("run")[0][0] == "peer"
 
 
@@ -155,8 +161,13 @@ def test_a_cloud_model_counts_with_the_leader_switched_off(built, monkeypatch) -
     assert built("run")[0] == ("cloud", "claude-sonnet")
 
 
-def test_a_remote_small_lane_is_not_a_saved_large_one(built) -> None:
+@pytest.mark.parametrize("peer_yml", [False, True])
+def test_a_remote_small_lane_is_not_a_saved_large_one(built, peer_yml: bool) -> None:
+    from maxim.peer.config import PeerConfig, write_peer_config
+
     set_field("lanes.small.remote_url", LEADER)
+    if peer_yml:  # read only when no lane names a URL
+        write_peer_config(PeerConfig(url=LEADER, api_key=MESH_KEY))
     assert built("run")[0] == ("local", DEFAULT)
 
 
@@ -266,6 +277,20 @@ def test_a_run_whose_build_finds_no_model_refuses(monkeypatch, tmp_path: Path, e
     with pytest.raises(LocalModelUnavailable):
         calls[entry]()
     assert lane_backends.build_run_router() == (None, None)  # outside the API, an unnamed build keeps its no-LLM path
+
+
+@pytest.mark.parametrize("setup", ["cloud", "leader"])
+def test_offline_a_saved_setup_refuses_and_a_local_model_passes(built, monkeypatch, setup: str) -> None:
+    from maxim._offline import OfflineRefusal
+
+    if setup == "cloud":
+        apply_cloud_setup("anthropic", "claude-sonnet", "sk-ant-test")
+    else:
+        apply_mesh_setup(LEADER, MESH_KEY)
+    monkeypatch.setenv("MAXIM_OFFLINE", "1")
+    with pytest.raises(OfflineRefusal):
+        built("run")
+    assert built("run", model=REMEMBERED)[0] == ("local", REMEMBERED)
 
 
 # ── what goes before the saved setup, as on the command line ────────────────────────────────────────────

@@ -12,5 +12,9 @@
     `LocalModelUnavailable` (a `ConfigurationError`), as before, and do not go on without a model.
   - Offline (`MAXIM_OFFLINE`, `llm.offline`), a call with no `model` is refused when a cloud model or leader is set
     up, as on the command line. Pass a local `model`.
+  - With a leader that is down on a machine with a GPU, `run()` answers from the model Maxim picks for the hardware, as
+    the command line does, not from the remembered one.
+  - A leader address exported in `MAXIM_LANE_LARGE_REMOTE_URL` goes before the remembered model with
+    `MAXIM_DISABLE_PEER_CONFIG` set too, on the command line as well. That switch is for the saved leader.
   - A setup changed by another process (`maxim peer connect` beside an open notebook) is used from the next call on.
   - `Session.model`, and the orchestrator model in a research result, name the model that served the run.
