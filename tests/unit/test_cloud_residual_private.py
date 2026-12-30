@@ -363,23 +363,29 @@ def test_track_target_results_reach_a_model_under_relaxed(output: dict[str, Any]
 
 
 def test_no_camera_tool_logs_whether_its_target_is_a_person() -> None:
-    """``log_agentic`` lines are kept on disk; the class that makes a result private stays out of them (#2077 review)."""
+    """``log_agentic`` lines are kept on disk; the class that makes a result private stays out of them (#2077 review).
+    Every dict key and keyword anywhere inside a ``log_agentic`` call counts, nested ones included. A dict built
+    elsewhere and passed by name is out of a source check's reach."""
     import ast
     from pathlib import Path
 
     import maxim.tools.reachy as reachy
 
     tree = ast.parse(Path(reachy.__file__).read_text(encoding="utf-8"))
-    logged = [
-        key.value
-        for call in ast.walk(tree)
-        if isinstance(call, ast.Call) and getattr(call.func, "id", None) == "log_agentic"
-        for arg in call.args
-        if isinstance(arg, ast.Dict)
-        for key in arg.keys
-        if isinstance(key, ast.Constant)
+    calls = [
+        node
+        for node in ast.walk(tree)
+        if isinstance(node, ast.Call) and getattr(node.func, "id", getattr(node.func, "attr", None)) == "log_agentic"
     ]
-    assert logged and "is_person" not in logged
+    logged: set[str] = set()
+    for call in calls:
+        for node in ast.walk(call):
+            if isinstance(node, ast.Dict):
+                logged |= {k.value for k in node.keys if isinstance(k, ast.Constant) and isinstance(k.value, str)}
+            elif isinstance(node, ast.keyword) and node.arg:
+                logged.add(node.arg)
+    assert calls and "target_u" in logged  # the scan reads the calls
+    assert "is_person" not in logged
 
 
 # ── remembered text in an open result ──────────────────────────────────────────────────────────────────────────────
