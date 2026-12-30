@@ -1838,6 +1838,13 @@ def _start_server_llm(logger: logging.Logger) -> str | None:
         _srv_router.warmup()
         if not _srv_router.wait_ready(timeout=180.0):
             return "the LLM did not become ready within 180s"
+        from maxim.runtime.leader_proxy import peers_have_no_model_server
+
+        if peers_have_no_model_server():
+            return (
+                "no model server is running on this leader, so peers get no model; if auto-spawn was tried, its log "
+                "line says why (it is skipped without a GPU, with a remote or cloud model, or when turned off)"
+            )
     except RUN_REFUSALS:
         raise
     except Exception as _srv_err:
@@ -1857,8 +1864,12 @@ def _report_server_not_ready(logger: logging.Logger, reason: str) -> int | None:
         print("  ✗ No LeaderProxy runs in this process: exiting (1).", file=sys.stderr)
         return 1
     leader_proxy.set_server_llm_status(ready=False, reason=reason)
+    from maxim.runtime.llm_server import active_spawner
+
+    # A swap replaces a server this process started; with none it is refused (lane_backends._swap_key).
+    swap = "`maxim peer llm <model>`, " if active_spawner() is not None else ""
     print(
-        "  ✗ Staying up, not ready, so peers can recover it (`maxim peer llm <model>`, `maxim peer update`); "
+        f"  ✗ Staying up, not ready, so peers can recover it ({swap}`maxim peer update`); "
         "/v1/debug/ping reports server_llm.ready=false.",
         file=sys.stderr,
     )
