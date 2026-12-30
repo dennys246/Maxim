@@ -184,6 +184,71 @@ def test_it_is_said_exactly_when_the_router_reaches_a_cloud(case, hardware, monk
     assert said == (reached, reached, reached)
 
 
+@pytest.mark.parametrize("case", [c for c in CASES if c != "llm.json tiers"])  # that build refuses beside the default
+def test_the_no_gpu_default_does_not_silence_the_report(case, caplog) -> None:
+    """The robot runtime exports a small model on a machine with no GPU. Nobody chose it, so the build says that a
+    cloud provider can be used in exactly the cases where one is."""
+    from maxim.runtime.lane_backends import apply_llm_profile_pin, cpu_default_exported, export_cpu_default_profile
+
+    settings, llm_json, _expected = CASES[case]
+    apply_mesh_setup(DOWN, MESH_KEY)
+    for name, value in settings.items():
+        if name == "placement":
+            _place(value)
+        else:
+            set_field(name, value)
+    _llm_json(**llm_json)
+    if not apply_llm_profile_pin():
+        export_cpu_default_profile()
+    assert cpu_default_exported() is ("llm.profile" not in settings)
+    with caplog.at_level(logging.WARNING):
+        reached = _reaches_cloud()
+    said = [r.getMessage() for r in caplog.records if "configured leader" in r.getMessage()]
+    assert bool(said) is reached, said
+
+
+def _on_a_no_gpu_robot(caplog) -> tuple[list[str], list[str]]:
+    """The provider types the router uses, in order, and the warnings of a build beside the default model of a machine with no GPU."""
+    from maxim.runtime.lane_backends import build_run_router, export_cpu_default_profile
+
+    export_cpu_default_profile()
+    caplog.clear()
+    with caplog.at_level(logging.WARNING):
+        router, _manager = build_run_router(interactive=False)
+    assert router is not None
+    return [router._providers[key]["type"] for key in router._provider_order()], [
+        r.getMessage() for r in caplog.records
+    ]
+
+
+@pytest.mark.parametrize("origins", [("peer",), ("peer", "cloud")], ids=["leader", "leader, then a cloud fallback"])
+def test_no_alarm_when_the_no_gpu_default_leaves_the_leader_first(origins, caplog) -> None:
+    apply_mesh_setup(DOWN, MESH_KEY)
+    _place(*origins)
+    _llm_json(**OPEN, providers=PROVIDERS)
+    types, said = _on_a_no_gpu_robot(caplog)
+    assert len(types) == len(origins) and types[0] == "maxim_peer"
+    assert not [m for m in said if "configured leader" in m]
+
+
+def test_a_leftover_cloud_placement_and_an_llm_json_provider_tell_one_story(caplog) -> None:
+    """Beside the no-GPU default llm.json's provider answers. Neither message may say that a model runs here, and the
+    advice must end with the leader first, not with no model at all."""
+    apply_mesh_setup(DOWN, MESH_KEY)
+    _place("cloud")
+    _llm_json(**OPEN, providers=PROVIDERS)
+    types, said = _on_a_no_gpu_robot(caplog)
+    assert types == ["anthropic"]
+    (both,) = [m for m in said if "cannot tell which you chose last" in m]
+    (cloud,) = [m for m in said if "instead of the configured leader" in m]
+    assert "neither comes first" in both and "on this machine" not in both
+    assert "set the leader up again" in cloud
+    apply_mesh_setup(DOWN, MESH_KEY)
+    types, said = _on_a_no_gpu_robot(caplog)
+    assert not [m for m in said if "cannot tell which you chose last" in m]
+    assert [m for m in said if "turn cloud models off" in m]  # the leader is down here, so llm.json's still answers
+
+
 @pytest.mark.parametrize("exported", [None, "1"])
 @pytest.mark.parametrize("saved", [None, CLOUD], ids=["llm.json", "both files"])
 def test_following_the_advice_ends_the_cloud_use(saved, exported, monkeypatch, caplog, capsys) -> None:
@@ -269,7 +334,7 @@ def test_a_config_change_is_seen_before_the_next_build(capsys) -> None:
 def _flags(monkeypatch, *argv: str) -> None:
     """Export what the CLI exports for ``--cloud-lane`` / ``--cloud-fallback`` (cli_utils)."""
     name = {"--cloud-lane": "MAXIM_CLOUD_LANE_LARGE_MODEL", "--cloud-fallback": "MAXIM_CLOUD_FALLBACK_MODEL"}[argv[0]]
-    monkeypatch.setenv(name, "claude-haiku-4-5")
+    monkeypatch.setenv(name, "claude-haiku-4-5-20251001")
     monkeypatch.setenv("MAXIM_LLM_CLOUD_ENABLED", "1")
     monkeypatch.setenv("MAXIM_MAX_CLOUD_LANES", "1")
 
@@ -423,6 +488,20 @@ def test_no_address_from_a_placement_is_printed(capsys) -> None:
         large = replace(config.lanes.large, placement=(entry,))
         found = cloud_report(replace(config, lanes=replace(config.lanes, large=large)))
         assert found is not None and found.model == "model not named"
+
+
+@pytest.mark.parametrize("model", ["claude-sonnet-4-6", "claude-sonnet-4@20250514", "qwen2.5:14b"])
+def test_a_model_name_is_printed(model) -> None:
+    from maxim.runtime.leader_report import printable_model
+
+    assert printable_model(model) == model
+
+
+@pytest.mark.parametrize("address", ["https://user:SECRET@host/v1", "user:SECRET@host/v1", "", None])
+def test_an_address_in_place_of_a_model_name_is_not_printed(address) -> None:
+    from maxim.runtime.leader_report import printable_model
+
+    assert printable_model(address) == "model not named"
 
 
 def test_no_address_or_key_from_a_provider_is_printed(capsys) -> None:
