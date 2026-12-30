@@ -223,7 +223,9 @@ python scripts/analyze_exp37.py --in docs/experiments/data/37_heartbeat_<ver>_<m
 
 **Gates:** in-zone model primary Δ PASS (Qwen32B was +1.43 SD; R1 +2.11 SD);
 out-of-zone results are *expected* FAILs (that IS the Goldilocks claim — a
-Mistral24B ceiling FAIL is confirmatory, not a regression). Read
+Mistral24B ceiling FAIL is confirmatory, not a regression). *(2026-12-29, #2071: do not gate on the R1 or Mistral24B
+numbers; they were, or probably were, measured with the wrong chat format:
+[decision](../chat_format_2071_affected_results.md#decision-owner-2026-12-29).)* Read
 [37_cross_model_results.md](../37_cross_model_results.md) before judging.
 **Gotchas:** `analyze_exp37.py --out` OVERWRITES its target — point it at a
 fresh path; the harness preflight (`assert_subsim_routed_not_local`) exits 4

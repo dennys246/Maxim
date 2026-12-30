@@ -576,6 +576,9 @@ Secondary hits: **0 / 3**
 
 ## Results — R1-Distill-Qwen-32B (2026-06-13)
 
+> **Note 2026-12-29 (#2071):** this model was probably prompted in ChatML, a format it was not trained on. Recorded numbers
+> unchanged. **Owner decision: not cited until re-run** ([decision](chat_format_2071_affected_results.md#decision-owner-2026-12-29)).
+
 Source: `docs/experiments/data/38_results_r1_distill_qwen_32b.jsonl` · Analyzer version: `1.0` · Schema: `1.0`
 
 ### Overall verdict: **COUNTER-PRIOR — dominance demonstrated**
