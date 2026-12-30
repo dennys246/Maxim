@@ -510,7 +510,7 @@
      "loop_components_omitted": [],
      "maxim_version": "<MASKED>",
      "model_changed_during_run": false,
-     "provenance_schema": 5,
+     "provenance_schema": 6,
      "python": "<MASKED>",
      "pythonpath": "<MASKED>",
      "run_evidence": {
@@ -1555,7 +1555,7 @@
      "loop_components_omitted": [],
      "maxim_version": "<MASKED>",
      "model_changed_during_run": false,
-     "provenance_schema": 5,
+     "provenance_schema": 6,
      "python": "<MASKED>",
      "pythonpath": "<MASKED>",
      "run_evidence": {
@@ -2610,7 +2610,7 @@
      "loop_components_omitted": [],
      "maxim_version": "<MASKED>",
      "model_changed_during_run": false,
-     "provenance_schema": 5,
+     "provenance_schema": 6,
      "python": "<MASKED>",
      "pythonpath": "<MASKED>",
      "run_evidence": {
@@ -3608,7 +3608,7 @@
      "loop_components_omitted": [],
      "maxim_version": "<MASKED>",
      "model_changed_during_run": false,
-     "provenance_schema": 5,
+     "provenance_schema": 6,
      "python": "<MASKED>",
      "pythonpath": "<MASKED>",
      "resume": {
@@ -4757,7 +4757,7 @@
      "loop_components_omitted": [],
      "maxim_version": "<MASKED>",
      "model_changed_during_run": false,
-     "provenance_schema": 5,
+     "provenance_schema": 6,
      "python": "<MASKED>",
      "pythonpath": "<MASKED>",
      "run_evidence": {
@@ -5726,7 +5726,7 @@
      "loop_components_omitted": [],
      "maxim_version": "<MASKED>",
      "model_changed_during_run": false,
-     "provenance_schema": 5,
+     "provenance_schema": 6,
      "python": "<MASKED>",
      "pythonpath": "<MASKED>",
      "run_evidence": {
@@ -7009,7 +7009,7 @@
      "loop_components_omitted": [],
      "maxim_version": "<MASKED>",
      "model_changed_during_run": false,
-     "provenance_schema": 5,
+     "provenance_schema": 6,
      "python": "<MASKED>",
      "pythonpath": "<MASKED>",
      "run_evidence": {
@@ -8171,7 +8171,7 @@
      "loop_components_omitted": [],
      "maxim_version": "<MASKED>",
      "model_changed_during_run": false,
-     "provenance_schema": 5,
+     "provenance_schema": 6,
      "python": "<MASKED>",
      "pythonpath": "<MASKED>",
      "run_evidence": {
@@ -8751,5 +8751,5 @@
    "unsorted_prompts": []
   }
  },
- "generated_at_commit": "e1fca5b62d0e"
+ "generated_at_commit": "0dee6f17bd88"
 }
