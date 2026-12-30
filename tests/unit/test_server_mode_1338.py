@@ -182,3 +182,60 @@ def test_ping_payload_carries_the_server_llm_verdict(monkeypatch: pytest.MonkeyP
     leader_proxy._ProxyHandler._handle_debug_ping(_H())  # type: ignore[arg-type]
     assert sent["payload"]["llm_ready"] is False
     assert sent["payload"]["server_llm"]["ready"] is False
+
+
+@pytest.mark.parametrize("served", [False, True])
+def test_a_leader_whose_model_server_never_started_is_not_ready(
+    served: bool, server: dict[str, Any], monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """#2071: the leader's own model was ready in process, so server mode said "ready" while every peer request failed."""
+    _with_proxy(monkeypatch)
+    monkeypatch.setattr(leader_proxy, "peers_have_no_model_server", lambda: not served)
+    server["router"] = _Router(ready=True)
+    assert cli._run_server_mode(LOG) == 0
+    out = capsys.readouterr()
+    assert ("LLM server ready" in out.out) is served
+    assert ("peers get no model; if auto-spawn was tried" in out.err) is not served
+
+
+def test_whether_peers_have_a_model_server_is_asked_of_the_proxys_own_upstream(monkeypatch: pytest.MonkeyPatch) -> None:
+    from http.server import BaseHTTPRequestHandler, HTTPServer
+    from types import SimpleNamespace
+
+    class _Keyed(BaseHTTPRequestHandler):
+        def do_GET(self) -> None:  # a keyed llama server's answer to a keyless probe
+            self.send_response(401)
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+
+        def log_message(self, *args: Any) -> None: ...
+
+    monkeypatch.setattr(leader_proxy, "_leader_proxy_server", None)
+    assert leader_proxy.peers_have_no_model_server() is False  # no proxy: no peers
+    model_server = HTTPServer(("127.0.0.1", 0), _Keyed)
+    url = f"http://127.0.0.1:{model_server.server_port}"
+    # As start_leader_proxy does: the address is on a subclass, and _ProxyHandler keeps its default.
+    handler = type("ProxyHandler", (leader_proxy._ProxyHandler,), {"upstream_url": url})
+    monkeypatch.setattr(leader_proxy, "_leader_proxy_server", SimpleNamespace(RequestHandlerClass=handler))
+    threading.Thread(target=model_server.serve_forever, daemon=True).start()
+    try:
+        assert leader_proxy.peers_have_no_model_server() is False
+    finally:
+        model_server.shutdown()
+        model_server.server_close()
+    assert leader_proxy.peers_have_no_model_server() is True
+
+
+@pytest.mark.parametrize("spawned", [False, True])
+def test_a_swap_is_offered_only_when_there_is_a_server_to_swap(
+    spawned: bool, server: dict[str, Any], monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from maxim.runtime import llm_server
+
+    _with_proxy(monkeypatch)
+    monkeypatch.setattr(llm_server, "active_spawner", lambda: object() if spawned else None)
+    server["router"] = _Router(ready=False)
+    assert cli._run_server_mode(LOG) == 0
+    err = capsys.readouterr().err
+    assert ("maxim peer llm" in err) is spawned
+    assert "maxim peer update" in err

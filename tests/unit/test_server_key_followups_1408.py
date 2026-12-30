@@ -23,6 +23,7 @@ from unittest.mock import patch
 import pytest
 
 from maxim.runtime.llm_server import ProbeResult
+from maxim.runtime.server_chat_format import CHATML
 
 _KEY = "server-key-0123456789abcdef"
 
@@ -131,7 +132,9 @@ def test_the_cmdline_fallback_reads_the_argv_our_spawner_builds() -> None:
     from maxim.runtime.local_server_spawner import LocalServerSpawner
 
     for kv in ("f16", "q8_0"):
-        spawner = LocalServerSpawner(model_path="/models/x.gguf", port=8100, n_ctx=24576, kv_quant_mode=kv)
+        spawner = LocalServerSpawner(
+            chat_format=CHATML, model_path="/models/x.gguf", port=8100, n_ctx=24576, kv_quant_mode=kv
+        )
         assert _n_ctx_from_args(spawner._build_cmd()) == 24576
 
 
@@ -317,7 +320,7 @@ def test_the_probe_prefers_this_processs_own_spawner_on_the_port(monkeypatch) ->
     from maxim.runtime import llm_server as _server_mod
     from maxim.runtime import local_server_spawner as lss
 
-    spawner = lss.LocalServerSpawner(model_path="/m.gguf", port=8100, n_ctx=12288)
+    spawner = lss.LocalServerSpawner(chat_format=CHATML, model_path="/m.gguf", port=8100, n_ctx=12288)
     spawner._process = _Child(alive=True)
     monkeypatch.setattr(_server_mod, "_active_spawner", spawner)
     with patch("maxim.utils.http.fetch_url", side_effect=AssertionError("no request expected")):
@@ -463,7 +466,7 @@ def test_a_dead_own_spawner_is_not_the_truth_for_its_port(monkeypatch) -> None:
     from maxim.runtime import llm_server as _server_mod
     from maxim.runtime import local_server_spawner as lss
 
-    spawner = lss.LocalServerSpawner(model_path="/m.gguf", port=8100, n_ctx=12288)
+    spawner = lss.LocalServerSpawner(chat_format=CHATML, model_path="/m.gguf", port=8100, n_ctx=12288)
     spawner._process = _Child(alive=False)
     monkeypatch.setattr(_server_mod, "_active_spawner", spawner)
     with (

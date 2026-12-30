@@ -28,6 +28,7 @@ import pytest
 from maxim.runtime import lane_backends, llm_server
 from maxim.runtime import local_server_spawner as lss
 from maxim.utils import cancellation
+from maxim.runtime.server_chat_format import CHATML
 
 pytestmark = pytest.mark.skipif(sys.platform == "win32", reason="process groups and killpg are POSIX")
 
@@ -136,7 +137,8 @@ def auto_spawn_env(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> SimpleNam
     monkeypatch.setattr(lane_backends, "_server_key_for_role", lambda: KEY)
     monkeypatch.setattr(lane_backends, "_lane_profile_is_cloud", lambda *a: False)
     monkeypatch.setattr(
-        "maxim.models.language.config.load_llm_config", lambda **_: SimpleNamespace(model_path=str(gguf))
+        "maxim.models.language.config.load_llm_config",
+        lambda **_: SimpleNamespace(model_path=str(gguf), prompt_style="chatml"),
     )
     monkeypatch.setattr(
         "maxim.runtime.leader_mode.detect_role", lambda: SimpleNamespace(role="solo", bind_host="127.0.0.1", reason="t")
@@ -177,9 +179,10 @@ _DRIVER = textwrap.dedent(
     from maxim import cli_signals
     if kind == "server":
         from maxim.runtime.local_server_spawner import LocalServerSpawner
+        from maxim.runtime.server_chat_format import CHATML
         gguf = scratch / "m.gguf"
         gguf.write_bytes(b"GGUF")
-        sp = LocalServerSpawner(model_path=str(gguf), port=1, api_key="k")
+        sp = LocalServerSpawner(chat_format=CHATML, model_path=str(gguf), port=1, api_key="k")
         sp._build_cmd = lambda: [sys.executable, "-c", "import time; time.sleep(120)"]
         sp._health_check = lambda: False  # never ready: the readiness wait runs for the whole test
         threading.Thread(target=lambda: sp.start(timeout_s=60), daemon=True).start()
@@ -340,7 +343,7 @@ def test_g9_stop_ends_the_whole_group_and_never_signals_after_the_reap(
         "print(g.pid, flush=True)\n"
         "time.sleep(120)\n"
     )
-    spawner = lss.LocalServerSpawner(model_path=str(gguf), port=_free_port(), api_key=KEY)
+    spawner = lss.LocalServerSpawner(chat_format=CHATML, model_path=str(gguf), port=_free_port(), api_key=KEY)
     monkeypatch.setattr(spawner, "_build_cmd", lambda: [sys.executable, "-c", code])
     monkeypatch.setattr(spawner, "_wait_ready", lambda _t: True)
     monkeypatch.setattr(lss, "verify_llm_server_exposure", lambda *a, **k: None)
@@ -387,7 +390,7 @@ def test_g10_a_closed_registry_launches_nothing(tmp_path: Path, monkeypatch: pyt
     gguf = tmp_path / "m.gguf"
     gguf.write_bytes(b"GGUF")
     monkeypatch.setattr(lss.subprocess, "Popen", lambda *a, **k: launched.append(True))
-    assert lss.LocalServerSpawner(model_path=str(gguf), api_key=KEY).start(timeout_s=1) is None
+    assert lss.LocalServerSpawner(chat_format=CHATML, model_path=str(gguf), api_key=KEY).start(timeout_s=1) is None
     assert launched == []
 
 

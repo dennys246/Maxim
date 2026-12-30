@@ -3454,6 +3454,16 @@ def leader_proxy_running() -> bool:
     return _leader_proxy_server is not None
 
 
+def peers_have_no_model_server() -> bool:
+    """True when no model server answers this process's LeaderProxy: the leader's own model may be ready in process
+    while every peer request fails (#2071: a model no chat format fits starts no server)."""
+    if _leader_proxy_server is None:
+        return False
+    # start_leader_proxy puts the address on the running server's own handler class, and the probe reads nothing else.
+    handler: Any = _leader_proxy_server.RequestHandlerClass
+    return not handler._probe_upstream_ready(handler)
+
+
 def set_server_llm_status(*, ready: bool, reason: str) -> None:
     """Record server mode's LLM startup verdict for ``/v1/debug/ping`` (#1338: not-ready is reported, not hidden)."""
     global _server_llm_status
