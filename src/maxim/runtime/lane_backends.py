@@ -1938,22 +1938,12 @@ def _placement_entry_to_provider(entry: ProviderPlacement, key: str) -> tuple[di
 
     # LOCAL fallback: resolve the profile to a concrete local provider entry.
     try:
-        from maxim.models.language.config import load_llm_config
+        from maxim.models.language.config import fallback_provider_entry, load_llm_config
 
         lc = load_llm_config(profile_override=entry.model)
     except Exception:
         return None, False
-    prov = {
-        "type": lc.backend,
-        # Its whole identity: a field left out here is filled with the session's, whose model then ran instead (#2097).
-        "profile": lc.profile,  # what the download gate is asked for when the file is missing
-        "model": lc.model,
-        "model_base": lc.model_base,  # what transformers loads
-        "model_path": lc.model_path,
-        "n_ctx": lc.n_ctx,
-        "prompt_style": lc.prompt_style,
-        "prompt_style_omitted": lc.prompt_style_omitted,  # the router warns (#2097)
-    }
+    prov = fallback_provider_entry(lc)
     if entry.timeout_s is not None:
         prov["timeout_s"] = float(entry.timeout_s)
     return prov, False

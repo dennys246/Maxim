@@ -1012,7 +1012,7 @@ def llm_json_routing_sections() -> tuple[dict[str, Any], dict[str, Any]]:
     nothing. Unlike :func:`load_llm_config` (which reads a broken file as empty), this refuses with
     :class:`~maxim.exceptions.LLMRoutingConfigInvalid` an llm.json that exists but does not parse, a root that is not an
     object, and a section that is not an object. The entries are checked by
-    ``runtime/lane_models.py::require_valid_llm_routing``.
+    ``runtime/lane_models.py::require_valid_llm_sections``.
     """
     from maxim.exceptions import LLMRoutingConfigInvalid
 
@@ -1202,6 +1202,17 @@ def _first_set(env_name: str, key: str, sources: tuple[dict[str, Any], ...]) -> 
     return next((text for c in choices if c and (text := str(c).strip())), "")
 
 
+def _number(kind: type, env_name: str, key: str, sources: tuple[dict[str, Any], ...], fallback: Any) -> Any:
+    """The first number that is set, looked up as :func:`_first_set` does (0 is a choice); ``fallback`` when none is, or
+    when the one set is not a number."""
+    choices = (os.getenv(env_name), *(src.get(key) for src in sources))
+    chosen = next((c for c in choices if c is not None and str(c).strip()), None)
+    try:
+        return kind(chosen)
+    except (TypeError, ValueError, OverflowError):
+        return fallback
+
+
 def _prompt_style(sources: tuple[dict[str, Any], ...]) -> tuple[str, bool]:
     """The prompt style, and whether it was omitted for a model file the config names: nothing says that file expects
     the default (Mistral) format. With no file named, the default model is used and the default format is right."""
@@ -1225,6 +1236,19 @@ def _quantization(value: str) -> str:
             "Unknown quantization %r: using %s (one of %s)", value, DEFAULT_QUANTIZATION, ", ".join(QUANTIZATION_LEVELS)
         )
     return DEFAULT_QUANTIZATION
+
+
+RESOLVED_MODEL_KEY = "_resolved_model"  # set only by Maxim, on a provider entry it built from a loaded config
+
+
+def fallback_provider_entry(cfg: LLMConfig) -> dict[str, Any]:
+    """The in-process provider entry that runs ``cfg``'s model behind another session's. It carries the model's whole
+    identity: the router fills a field left out here with the session's, whose model then ran instead (#2097). Sampling
+    settings stay the session's. The fields an llm.json entry does not take go under :data:`RESOLVED_MODEL_KEY`."""
+    shown = ("model", "model_base", "model_path", "n_ctx", "prompt_style", "stop")
+    resolved = ("profile", "quantization", "prompt_style_omitted")
+    entry = {"type": cfg.backend, **{name: getattr(cfg, name) for name in shown}}
+    return {**entry, RESOLVED_MODEL_KEY: {name: getattr(cfg, name) for name in resolved}}
 
 
 def require_known_prompt_styles() -> None:
@@ -1355,47 +1379,21 @@ def load_llm_config(profile_override: str | None = None, *, backend_override: st
         # Build path from model_base and quantization
         model_path = build_model_path(model_base, quantization)
 
-    def _as_int(env_key: str, raw_key: str, fallback: int) -> int:
-        val = os.getenv(env_key)
-        if val is None:
-            val = profile_cfg.get(raw_key, raw.get(raw_key, builtin.get(raw_key)))
-        try:
-            return int(val)
-        except Exception:
-            return int(fallback)
-
-    def _as_float(env_key: str, raw_key: str, fallback: float) -> float:
-        val = os.getenv(env_key)
-        if val is None:
-            val = profile_cfg.get(raw_key, raw.get(raw_key, builtin.get(raw_key)))
-        try:
-            return float(val)
-        except Exception:
-            return float(fallback)
-
-    n_ctx = _as_int("MAXIM_LLM_N_CTX", "n_ctx", default.n_ctx)
-    max_tokens = _as_int("MAXIM_LLM_MAX_TOKENS", "max_tokens", default.max_tokens)
-    temperature = _as_float("MAXIM_LLM_TEMPERATURE", "temperature", default.temperature)
-    top_p = _as_float("MAXIM_LLM_TOP_P", "top_p", default.top_p)
-    top_k = _as_int("MAXIM_LLM_TOP_K", "top_k", default.top_k)
-    repeat_penalty = _as_float("MAXIM_LLM_REPEAT_PENALTY", "repeat_penalty", default.repeat_penalty)
-    n_gpu_layers = _as_int("MAXIM_LLM_N_GPU_LAYERS", "n_gpu_layers", default.n_gpu_layers)
-    seed = _as_int("MAXIM_LLM_SEED", "seed", default.seed)
-
-    # n_threads: None means auto-detect
-    n_threads_val = os.getenv("MAXIM_LLM_N_THREADS")
-    if n_threads_val is None:
-        n_threads_val = profile_cfg.get("n_threads", raw.get("n_threads", builtin.get("n_threads")))
-    n_threads: int | None = None
-    if n_threads_val is not None:
-        try:
-            n_threads = int(n_threads_val)
-        except Exception:
-            n_threads = None
+    n_ctx = _number(int, "MAXIM_LLM_N_CTX", "n_ctx", sources, default.n_ctx)
+    max_tokens = _number(int, "MAXIM_LLM_MAX_TOKENS", "max_tokens", sources, default.max_tokens)
+    temperature = _number(float, "MAXIM_LLM_TEMPERATURE", "temperature", sources, default.temperature)
+    top_p = _number(float, "MAXIM_LLM_TOP_P", "top_p", sources, default.top_p)
+    top_k = _number(int, "MAXIM_LLM_TOP_K", "top_k", sources, default.top_k)
+    repeat_penalty = _number(float, "MAXIM_LLM_REPEAT_PENALTY", "repeat_penalty", sources, default.repeat_penalty)
+    n_gpu_layers = _number(int, "MAXIM_LLM_N_GPU_LAYERS", "n_gpu_layers", sources, default.n_gpu_layers)
+    seed = _number(int, "MAXIM_LLM_SEED", "seed", sources, default.seed)
+    n_threads = _number(int, "MAXIM_LLM_N_THREADS", "n_threads", sources, None)  # None: auto-detect
 
     prompt_style, prompt_style_omitted = _prompt_style(sources)
 
-    stop = _stop_tokens(profile_cfg.get("stop", raw.get("stop", builtin.get("stop"))), default.stop)
+    stop = default.stop
+    for src in reversed(sources):
+        stop = _stop_tokens(src.get("stop"), stop)
 
     providers = raw.get("providers") if isinstance(raw.get("providers"), dict) else {}
     routing = raw.get("routing") if isinstance(raw.get("routing"), dict) else {}

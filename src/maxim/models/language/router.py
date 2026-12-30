@@ -42,7 +42,7 @@ from maxim.models.language.prompt_formats import (
 )
 from maxim.models.language.json_parser import _extract_json_object
 from maxim.models.language.llama_backend import _LlamaCppBackend
-from maxim.models.language.config import LLMConfig, load_llm_config
+from maxim.models.language.config import RESOLVED_MODEL_KEY, LLMConfig, _stop_tokens, load_llm_config
 from maxim.models.language.types import (
     LLMResponse,
     RoutingPolicy,
@@ -226,7 +226,7 @@ def _style_never_set(built: LLMConfig, provider: dict[str, Any], session: LLMCon
     loaded, sessions = _model_loaded(built, provider_type), _model_loaded(session, provider_type)
     if loaded == LLMConfig().model_base and built.prompt_style == DEFAULT_PROMPT_STYLE:
         return False
-    if provider.get("prompt_style_omitted"):
+    if (provider.get(RESOLVED_MODEL_KEY) or {}).get("prompt_style_omitted"):
         return True
     if str(provider.get("prompt_style") or "").strip():
         return False
@@ -703,29 +703,22 @@ class LLMRouter:
         n_ctx = provider_cfg.get("n_ctx", self.cfg.n_ctx)
         backend = provider_cfg.get("type", self.cfg.backend)
         prompt_style = provider_cfg.get("prompt_style", self.cfg.prompt_style)
-        stop_val = provider_cfg.get("stop", self.cfg.stop)
-        stop: tuple[str, ...]
-        if isinstance(stop_val, (list, tuple)) and stop_val:
-            stop = tuple(str(s) for s in stop_val if isinstance(s, (str, int, float)) and str(s).strip())
-        elif isinstance(stop_val, str) and stop_val.strip():
-            stop = tuple(s.strip() for s in stop_val.split(",") if s.strip())
-        else:
-            stop = tuple(self.cfg.stop)
         built = replace(
             self.cfg,
             backend=str(backend or self.cfg.backend),
-            profile=str(provider_cfg.get("profile") or "").strip() or self.cfg.profile,
             model=str(model or "").strip() or self.cfg.model,
             model_base=str(model_base or "").strip() or self.cfg.model_base,
             model_path=str(model_path or "").strip() or self.cfg.model_path,
             n_ctx=int(n_ctx or self.cfg.n_ctx),
             prompt_style=str(prompt_style or "").strip() or self.cfg.prompt_style,
-            stop=stop,
+            stop=_stop_tokens(provider_cfg.get("stop"), tuple(self.cfg.stop)),
+            **(provider_cfg.get(RESOLVED_MODEL_KEY) or {}),
         )
         provider_type = self._provider_type(provider_cfg)
-        if _style_never_set(built, provider_cfg, self.cfg, provider_type):
+        never_set = _style_never_set(built, provider_cfg, self.cfg, provider_type)
+        if never_set:
             warn_style_never_set(_model_loaded(built, provider_type), built.prompt_style)
-        return built
+        return replace(built, prompt_style_omitted=never_set)
 
     def _default_provider(self) -> str:
         if self._routing_policy.provider_priority:

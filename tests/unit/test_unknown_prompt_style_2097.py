@@ -272,6 +272,60 @@ def test_a_transformers_fallback_runs_its_own_model(llm_json) -> None:
     assert router._get_backend_for_provider("fallback-1")._get_model_id() == "Org/A"
 
 
+@pytest.mark.parametrize("name", [n for n, p in _BUILTIN_PROFILES.items() if not p.get("cloud")])
+def test_a_fallback_runs_as_its_own_profile_does(llm_json, name) -> None:
+    """Every field that says which model runs and how it is prompted, so one left out later fails here."""
+    from maxim.runtime.lane_backends import _placement_entry_to_provider
+    from maxim.runtime.worker_pool import Origin, ProviderPlacement
+
+    session = load_llm_config(profile_override=_profile("chatml"))
+    entry, _cloud = _placement_entry_to_provider(ProviderPlacement(origin=Origin.LOCAL, model=name), "fallback-1")
+    built = LLMRouter(dataclasses.replace(session, enabled=True))._build_provider_config(entry)
+    sessions = {"max_tokens", "temperature", "top_p", "top_k", "repeat_penalty", "n_gpu_layers", "n_threads", "seed"}
+    own, got = (dataclasses.asdict(c) for c in (load_llm_config(profile_override=name), built))
+    assert {k: got[k] for k in own if k not in sessions | {"enabled"}} == {
+        k: v for k, v in own.items() if k not in sessions | {"enabled"}
+    }
+
+
+def test_a_users_provider_entry_cannot_rename_the_model_asked_for() -> None:
+    router, _backends = _two_provider_router("chatml")
+    built = router._build_provider_config({"type": "llama_cpp", "profile": "other", "quantization": "Q8_0"})
+    assert (built.profile, built.quantization) == (router.cfg.profile, router.cfg.quantization)
+
+
+@pytest.mark.parametrize("blank", ["", "  "])
+def test_a_blank_number_or_stop_keeps_the_profiles_own(llm_json, monkeypatch, blank) -> None:
+    name = _profile("llama3_instruct")
+    own = load_llm_config(profile_override=name)
+    assert own.n_ctx != LLMConfig().n_ctx and own.stop != LLMConfig().stop
+    keys = (
+        "n_ctx",
+        "max_tokens",
+        "temperature",
+        "top_p",
+        "top_k",
+        "repeat_penalty",
+        "n_gpu_layers",
+        "seed",
+        "n_threads",
+    )
+    for value in (blank, None):
+        llm_json({"profiles": {name: dict.fromkeys((*keys, "stop"), value)}})
+        assert load_llm_config(profile_override=name) == own
+    llm_json({})
+    for key in keys:
+        monkeypatch.setenv(f"MAXIM_LLM_{key.upper()}", blank)
+    assert load_llm_config(profile_override=name) == own
+    monkeypatch.setenv("MAXIM_LLM_N_GPU_LAYERS", "0")
+    monkeypatch.setenv("MAXIM_LLM_N_CTX", "many")
+    chosen = load_llm_config(profile_override=name)
+    assert (chosen.n_gpu_layers, chosen.n_ctx) == (
+        0,
+        LLMConfig().n_ctx,
+    )  # 0 is a choice; a word still gives the default
+
+
 @pytest.mark.parametrize("own_base", [None, "Qwen2.5-14B-Instruct"], ids=["file-only", "base-on-disk"])
 def test_a_fallback_whose_file_is_missing_loads_nothing_else(llm_json, monkeypatch, tmp_path, own_base) -> None:
     """The gate is asked for the fallback's own model. It used to be asked for the session's, which is on disk, and then
