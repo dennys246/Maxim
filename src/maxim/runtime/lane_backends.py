@@ -662,13 +662,12 @@ def _apply_lane_config_to_env_locked(logger_obj: Any | None) -> bool:
     # env var is set (truthy), short-circuit to no-remote-routing so the
     # router falls back to the profile's default backend (e.g.,
     # ``_AnthropicBackend`` for ``claude-sonnet-*``).
-    _disable_peer = _os.environ.get("MAXIM_DISABLE_PEER_CONFIG", "").strip().lower()
     if _peer_config_disabled():
         if logger_obj is not None:
             logger_obj.info(
                 "MAXIM_DISABLE_PEER_CONFIG=%s — skipping peer.yml + config.json "
                 "lane routing. Router will use profile-default backend for each tier.",
-                _disable_peer,
+                _os.environ.get("MAXIM_DISABLE_PEER_CONFIG", "").strip().lower(),
             )
         _lane_env_has_remote = False
         _lane_env_cfg = _config_placements_read(logger_obj)
@@ -2555,8 +2554,9 @@ def persisted_model_in_use(config: Any | None = None) -> str | None:
 
 
 def _peer_config_disabled() -> bool:
-    """``MAXIM_DISABLE_PEER_CONFIG`` is set: the projection routes no lane remote and applies no config placement.
-    Read by :func:`_apply_lane_config_to_env_locked` and :func:`_resolves_remote_routing`."""
+    """``MAXIM_DISABLE_PEER_CONFIG`` is set: the projection routes no lane remote (no URL from env, config.json or
+    peer.yml). Config placements still apply (:func:`_config_placements_read`). Read by
+    :func:`_apply_lane_config_to_env_locked` and :func:`_resolves_remote_routing`."""
     from maxim._offline import truthy
 
     return truthy(os.environ.get("MAXIM_DISABLE_PEER_CONFIG"))
