@@ -3066,6 +3066,7 @@ def test_the_real_pass_table_scopes_match_each_rows_current_head() -> None:
             "T3-9 is STALE (owner 2026-12-30, #2071: its only usable run was prompted in the wrong chat format); "
             "exp09_verdict targets the move out of it, not a re-date at STALE"
         ),
+        ("exp09b_verdict", "T3-9"): "T3-9 is STALE; exp09b_verdict targets the move out of it, not a re-date at STALE",
         # B4 prerequisite 7 (docs/plans/b4_prereq7_evidence_approach.md §1): T1-2 is STALE until B4's confirmatory
         # fire; leaving STALE is a move to the kinds' targets, never a re-date at STALE, and the pilot kind moves no row.
         ("b4_verdict", "T1-2"): "T1-2 is STALE; b4_verdict targets the move out of it, not a re-date at STALE",
@@ -4153,8 +4154,60 @@ def test_a_replace_ref_cannot_hide_a_rewrite(rig, monkeypatch) -> None:
     _rewritten_history(rig, monkeypatch)
     _git(rig.root, "replace", "--graft", rig.base_sha)  # the landing commit, with its parents hidden
     assert "earlier version" not in _git(rig.root, "log", "--format=%s", rig.base_sha)
-    failures = rig.run()[0]
+    failures = rig.run()[0]  # every git call of the gate must see the real parents, its ancestry checks included
     assert any("the rows file was rewritten on main" in f for f in failures), failures
+    assert "GIT_NO_REPLACE_OBJECTS" not in os.environ
+
+
+def _two_branch_rows(root: Path) -> tuple[Path, str]:
+    """A repository whose main holds one row and a branch of it, with a second row then landed on main."""
+    _git(root, "init", "-q", "-b", "main")
+    rows = root / "rows.jsonl"
+    rows.write_text("{}\n")
+    _git(root, "add", "-A")
+    _git(root, "commit", "-q", "-m", "one row", date=BASE_DATE)
+    _git(root, "branch", "old")
+    rows.write_text("{}\n{}\n")
+    _git(root, "commit", "-q", "-am", "two rows", date=BASE_DATE)
+    return rows, _git(root, "rev-parse", "HEAD")
+
+
+def test_a_merge_that_takes_the_older_rows_is_a_rewrite(tmp_path) -> None:
+    """git's default history walk follows the parent whose file is the same, and would never show the dropped row."""
+    rows, landed = _two_branch_rows(tmp_path)
+    tree = _git(tmp_path, "rev-parse", "old^{tree}")
+    merge = _git(tmp_path, "commit-tree", tree, "-p", landed, "-p", "old", "-m", "merge", date=BASE_DATE)
+    versions = R._rows_versions(R.Repo(tmp_path), merge, rows.name)
+    assert len(versions) == 3
+    assert "rewritten on main" in R._rows_history_problems(versions, versions[-1][0])[0]
+
+
+def test_a_rows_file_deleted_and_restored_is_refused(tmp_path) -> None:
+    rows, _ = _two_branch_rows(tmp_path)
+    kept = rows.read_text()
+    rows.unlink()
+    _git(tmp_path, "commit", "-q", "-am", "gone", date=BASE_DATE)
+    rows.write_text(kept)
+    _git(tmp_path, "add", "-A")
+    _git(tmp_path, "commit", "-q", "-m", "back", date=BASE_DATE)
+    with pytest.raises(R.GateError):
+        R._rows_versions(R.Repo(tmp_path), "HEAD", rows.name)
+
+
+def test_every_committed_campaigns_record_holds() -> None:
+    """#1168 on the REAL evidence. Needs full history and the ``o19`` tags: CI's unit-tests job has both."""
+    repo = R.Repo(REPO)
+    if repo.is_shallow() or not repo.git("tag", "-l", "o19/*").strip():
+        pytest.skip("this clone has no full history or no o19 tags")
+    ctx = R.Ctx(repo=repo, base="HEAD", ref="HEAD", legacy={}, prereg={}, table={}, retired={})
+    seen = []
+    for path in sorted((REPO / DATA).glob("*/verdict.json")):
+        rec = json.loads(path.read_text())
+        if rec.get("kind") in R.O19_KINDS:
+            rows = R.json_lines(repo.blob("HEAD", rec["data"]))
+            assert R.campaign_record_problems(rec, rows, rec["data"], ctx) == [], path
+            seen.append(rec["experiment"])
+    assert {"09", "10", "10c2", "63", "63b", "63c"} <= set(seen)
 
 
 def test_rows_appended_after_the_verdict_are_refused(rig, monkeypatch) -> None:

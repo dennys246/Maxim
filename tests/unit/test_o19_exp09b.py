@@ -4,7 +4,9 @@ complete attempt needs since #2096, the strict bar on a failed attempt and the F
 
 from __future__ import annotations
 
+import ast
 import gzip
+import inspect
 import json
 import re
 import sys
@@ -67,6 +69,8 @@ def test_the_protocol_is_the_preregs() -> None:
     assert f"`{p['experiment']}`; campaign table scope `{p['scope']}`" in text
     assert p["phases"] == v.PROTOCOL["09"]["phases"] and "supersedes" not in p
     assert p["base_preregs"] == [v.PROTOCOL["09"]["prereg"]] and Path(p["base_preregs"][0]).name in text
+    base = (REPO / p["base_preregs"][0]).read_text()  # what 09b inherits, bound by hash: test_o19_rerun pins its values
+    assert "At most 3 attempts" in base and f"`llm.n_ctx {v.N_CTX}`" in base and f"`{v.RULESET_INCLUDE}`" in base
     assert f"`{p['gguf_sha256']}`" in text and f"`{v.MODEL_GGUF}`" in text
     assert v.LEAK_GATES["09b"] == v.LEAK_GATES["09"] and "09b" not in v.PRE_1079_KEYS
     assert v.protocol_problems() == [] and v.required_files("09b") == v.required_files("09")
@@ -105,6 +109,18 @@ def test_the_judges_list_of_a_rows_sim_record_is_the_harnesss() -> None:
     P = h._provenance
     assert v.SIM_RECORD_KEYS == {"session_id", "report_found", *P._EVIDENCE_TOP, *P._EVIDENCE_PROVENANCE}
     assert v.SIM_RECORD_ROLE_SUFFIXES == P._EVIDENCE_ROLE_SUFFIXES
+
+
+def test_every_reason_of_the_judges_own_is_known_as_one() -> None:
+    """A reason whose start is not recognised would read as a harness error and excuse a relabelled row."""
+    starts = []
+    for f in (v.complete_problems, v.exp09b_problems, v.exp63c_serving_problems):
+        for node in ast.walk(ast.parse(inspect.getsource(f))):
+            if isinstance(node, ast.JoinedStr) and isinstance(node.values[0], ast.Constant):
+                first = node.values[0].value
+                if first.rstrip().endswith(":") or re.match(r"\S+ $", first):
+                    starts.append(first)
+    assert len(starts) > 30 and not [x for x in starts if not v._JUDGE_PROBLEM.match(x)], starts
 
 
 # ── a complete attempt ───────────────────────────────────────────────────────────────────────────────────
@@ -385,6 +401,12 @@ def test_c_needs_the_firings_own_damage_line() -> None:
         assert _reading([*lines[:-2], own, lines[-1]]) == ("stimulus", [])
     twice = [*lines[:-2], lines[-2], {"e": "sim_reflex", "reflex": "startle", "intensity": 0.1}, lines[-1]]
     assert v._reflex_firings(twice)[-1]["integrity_before"] is None
+
+
+def test_c_allows_for_the_logs_rounding() -> None:
+    fired = {"n": 1, "predictions": 0, "integrity_before": 0.99}
+    assert v._should_clear_h5({**fired, "raw_intensity": 0.6})
+    assert not v._should_clear_h5({**fired, "raw_intensity": 0.4})  # 0.99 may be 0.995, and the intensity rounded down
 
 
 def test_c_the_first_firing_is_never_the_repeated_one() -> None:

@@ -114,7 +114,7 @@ phases. `09b` has one phase, so a failed attempt has none and is never read: the
 judged (no report or no log among them), bars every later attempt.
 
 **The FAIL reading (OWNER DECISION 2 in the prereg, 2026-12-30).** The judge computes `mechanism` or `stimulus` beside a FAIL and the
-gate compares it. Only `mechanism` supports BROKEN.
+gate compares it. Only `mechanism` supports BROKEN; no check ties the ledger's token to it (outstanding M44).
 
 **Wiring:** `PROTOCOL`, `EXPERIMENTS`, `LEAK_GATES`, `_gate_passes`, `complete_problems`, `required_files` and the gate
 dispatch in `judge`; `O19_KINDS` in the gate; the pass table, which must be on `main` before the verdict is cited; the

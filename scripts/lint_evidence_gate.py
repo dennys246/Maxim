@@ -809,6 +809,7 @@ def build_ctx(repo: Repo, base: str, *, prereg: dict[str, str] | None = None) ->
     return ctx, failures
 
 
+@_lint_git.no_replace_refs()
 def gate(
     repo_root: Path = REPO_ROOT, *, base: str | None = None, prereg: dict[str, str] | None = None
 ) -> tuple[list[str], list[str], list[RowResult]]:

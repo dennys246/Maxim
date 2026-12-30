@@ -187,8 +187,8 @@ def test_goals_caps_and_scope_are_the_preregs() -> None:
     assert "`--embodiment bodies/base_humanoid`, `--sim-max-turns 8`, `--sim-run-full-turns`" in p09
     assert v.PROTOCOL["09"]["phases"][0][4] == ["--embodiment", "bodies/base_humanoid", "--sim-run-full-turns"]
     for exp in (
-        k for k in v.PROTOCOL if v.experiment_of(k) not in ("63", "63b", "63c")
-    ):  # their preregs: test_exp63*_protocol_* (63c's in tests/unit/test_o19_exp63c.py)
+        k for k in v.PROTOCOL if v.experiment_of(k) not in ("63", "63b", "63c", "09b")
+    ):  # their preregs: test_exp63*_protocol_* (63c's in tests/unit/test_o19_exp63c.py, 09b's in test_o19_exp09b.py)
         assert f"**Scope:** `{v.PROTOCOL[exp]['scope']}`" in PREREG[exp]
         assert f"--data {v.rows_path(exp)}" in _squash(PREREG[exp]).replace("\\ ", "")
         assert f"`{v.MODEL_GGUF}`" in PREREG[exp] and f"`llm.profile {v.MODEL_PROFILE}`" in PREREG[exp]

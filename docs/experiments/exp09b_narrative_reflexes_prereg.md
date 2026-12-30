@@ -59,14 +59,17 @@ plan asks for. Nothing from the plan is built here.
   least one recorded call, and the hash was taken before the calls (`local_file`, not `local_file_late`).
 - Every model call's recorded chat format came from the model file (`model_file`, or `model_file_folded` when the
   template has no system role), and the run has one format. The source is chosen once, at server start.
+- Every call went through the local server (`backend_kind` `peer`). The harness read the served model's name at least once,
+  and no read failed or named another model between the first and the last good one.
+- The row's copy of the run's record is whole and equals the report.
 
 The model file and the resolved chat format are also checked before the start marker, so a setup error costs no attempt.
 
 **An attempt that misses one is aborted: it cannot decide.** None of these conditions reads a gate. Exp 09's inherited
 `max_turns` condition does depend on what the models do.
 
-**OWNER DECISION 1 (2026-12-30: strict).** When an aborted attempt committed its session files, its gates are still read,
-and a gate that did not pass, or cannot be judged, bars every later attempt from supporting T3-9. Without this rule an operator could see a
+**OWNER DECISION 1 (2026-12-30: strict).** When an aborted attempt committed its session files, H1, H2 and H4–H7 are still
+read, and one that did not pass, or cannot be judged, bars every later attempt from supporting T3-9. Without this rule an operator could see a
 bad result in an aborted attempt and simply run again. Session files without the report or the run log cannot be judged,
 so they bar too: a run that dies after its files were copied can end the campaign. An aborted attempt that names no files
 must record an error of the harness's own; otherwise the judge refuses the campaign.
@@ -100,7 +103,8 @@ frozen before data. A FAIL is a **mechanism failure** when at least one of these
 Any other FAIL is a **stimulus failure**. The attempt still decides and there is no retry. Cues are read from
 `enrichment_trace.cue_text`, never from reflex records.
 "The deliberation gate passed" is the trace's own `reflexes_evaluated` field (added for this run). "The log shows as damaged" is read from the firing's own damage line (what was left plus what it removed), because a
-narrator can restore a part without logging damage. The judge's copies of
+narrator can restore a part without logging damage. A cue counts as
+"more than 1.0 s apart" only above 1.01 s, for the log's rounding. The judge's copies of
 the keywords, the cooldown and the two constants are pinned to the code by a test.
 
 | Verdict | T3-9 | Allowed wording |
@@ -122,5 +126,6 @@ deliberation" becomes "on percepts that pass the deliberation gate, reflexes run
 
 ## Reported, never gating
 
-For each firing: its source (narration or the agent's own text), `raw_intensity`, `intensity / raw_intensity` and the
+For each firing: whether its text came with the goal (a think-tool thought does not; a turn's input and the agent's
+later reasoning in that turn do), `raw_intensity`, `intensity / raw_intensity` and the
 number of predictions present. Also the number of damage lines not caused by a reflex before H5's deciding record.

@@ -980,8 +980,9 @@ def _h6_hit_in_code_words(log_bytes: bytes) -> bool:
 
 
 def exp09b_reported(lines: list[dict], h5: dict) -> dict:
-    """The prereg's reported, never gating values. ``goal_text``: whether the text came with the goal, as a turn's input
-    does; the agent's own thoughts come without one."""
+    """The prereg's reported, never gating values. ``goal_text``: whether the text came with the goal. A
+    think-tool thought comes without one; a turn's input does, and so does the agent's reasoning on a later cycle of the
+    same turn, so True does not mean narration."""
     firings = _reflex_firings(lines)
     rows = []
     for f in firings:
@@ -3070,7 +3071,7 @@ def _failed_phase_was_seen(key: str, row: dict) -> bool:
 
 def _attempt_leak(key: str, label: str, attempt_rows: list[dict], data_root: Path) -> tuple[object, str] | None:
     """One attempt's leaked-gate reading, shared by both bars (#1059 between campaigns, #1079 within one): over the
-    attempt's leading ``ok`` phases (``data_root`` = its campaign's data directory), every gate :data:`LEAK_GATES`
+    attempt's leading ``ok`` phases, and for Exp 09b a failed one that was seen (:func:`_failed_phase_was_seen`) (``data_root`` = its campaign's data directory), every gate :data:`LEAK_GATES`
     says they decide must pass. Returns None (no committed ``ok`` prefix, or every decided gate passed), else
     ``(status, prose)``: ``status`` is the SORTED failed gate names or ``"unjudgeable"`` (a prefix that cannot be
     judged bars too), the structured form #1079's verdict field carries; ``prose`` (``label`` first) is for humans

@@ -14,7 +14,6 @@ import gzip
 import hashlib
 import importlib.util
 import json
-import os
 import posixpath
 import re
 import subprocess
@@ -232,7 +231,8 @@ class Judgement:
     # An O19 verdict re-judged by its bound judge: {"rejudged": its output, "protocol": its PROTOCOL, "harness_env":
     # its HARNESS_ENV, "model": its model pins} (JSON-plain), what the succession rules read (#1059). None until the re-judge agrees.
     o19: dict | None = None
-    # The judge itself raised one of CODE_ERRORS (a gate defect, not bad bytes): set where the exception is caught,
+    # Nothing about the record was decided: the judge itself raised one of CODE_ERRORS (a gate defect, not bad bytes), or
+    # git could not answer for the campaign's history or markers (#1168). Set where the exception is caught,
     # never parsed back out of a reason string (#1037).
     code_error: bool = False
 
@@ -1391,9 +1391,8 @@ def judge_o19(rec: dict, rows: list[dict], data_rel: str, j: Judgement, ctx: Ctx
 
 def _campaign_git(repo: Repo, *args: str) -> bytes:
     """git's stdout with replace refs off (a local graft can hide a version); any failure is a :class:`GateError`."""
-    out = subprocess.run(
-        ["git", *args], cwd=repo.root, capture_output=True, env={**os.environ, "GIT_NO_REPLACE_OBJECTS": "1"}
-    )
+    with _lint_git.no_replace_refs():  # also when called outside the gate, which already sets it
+        out = subprocess.run(["git", *args], cwd=repo.root, capture_output=True)
     if out.returncode != 0:
         raise GateError(f"git {' '.join(args)[:200]}: {out.stderr.decode(errors='replace').strip()[:200]}")
     return out.stdout
