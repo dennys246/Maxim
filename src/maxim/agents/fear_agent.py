@@ -1,7 +1,8 @@
 """FearAgent: General-purpose safety enforcement layer.
 
 Provides risk assessment for potentially dangerous actions before execution.
-Uses local LLM for code/action analysis with deterministic settings.
+Uses a self-hosted LLM for code analysis with deterministic settings. The review prompt holds the code whole, so it is
+never sent to a cloud model, whatever the redaction policy; with no self-hosted model the built-in patterns decide.
 """
 
 from __future__ import annotations
@@ -14,7 +15,7 @@ from enum import Enum
 from typing import TYPE_CHECKING, Any
 
 from maxim.utils.call_identity import CallRole, role_scope
-
+from maxim.utils.cloud_redaction import self_hosted_only
 from maxim.utils.input_source import derived_scope
 
 if TYPE_CHECKING:
@@ -133,7 +134,7 @@ class FearAgent:
         """Initialize FearAgent.
 
         Args:
-            llm: Optional LLM router for code analysis. If not provided,
+            llm: Optional LLM router for code analysis. If not provided, or if it has no self-hosted model,
                  FearAgent will use pattern matching only (less accurate).
             role: Whose cognition this gate's LLM calls are (#1227). Required when ``llm`` is given: a gate that
                 thinks must say for whom, so a forgotten role is a ``TypeError``, never a silent ``unattributed``.
@@ -143,6 +144,7 @@ class FearAgent:
         if llm is not None and not isinstance(role, CallRole):
             raise TypeError(f"FearAgent: role= must be a CallRole when llm= is given, got {role!r} (#1227)")
         self._llm = llm
+        self._said_patterns_only = False
         self.role = role if role is not None else CallRole.UNATTRIBUTED
         # Use name-mangled attributes to make them harder to bypass
         self.__enabled = bool(enabled)
@@ -316,22 +318,36 @@ class FearAgent:
         source: str,
         context: str,
     ) -> list[Finding]:
-        """Use LLM to analyze code for security issues."""
+        """Use a self-hosted LLM to analyze code for security issues; no findings when there is none.
+
+        ``self_hosted_only`` is what keeps the code off a cloud model; asking the router first only avoids a call that
+        must fail."""
         if not self._llm:
             return []
-
         prompt = self._build_review_prompt(code, source, context)
 
         try:
+            has_self_hosted = getattr(self._llm, "has_self_hosted_provider", None)
+            if callable(has_self_hosted) and not has_self_hosted():
+                if not self._said_patterns_only:
+                    self._said_patterns_only = True
+                    logger.warning(
+                        "Safety review: no self-hosted model qualifies (the code may go only to an in-process model, a "
+                        "Maxim peer, or a local server whose address can only be a private one, and never through a "
+                        "proxy that can read it), so the built-in patterns decide alone. If a proxy is configured, "
+                        "list the server's host in NO_PROXY"
+                    )
+                return []
             # Use deterministic settings for consistent reviews
             llm = self._llm
-            with derived_scope():  # #1944 PR B2: a derived call (D1)
-                with role_scope(self.role):
-                    result = llm.generate_json(
-                        prompt,
-                        temperature=0.0,
-                        max_tokens=2048,
-                    )
+            with self_hosted_only():
+                with derived_scope():  # #1944 PR B2: a derived call (D1)
+                    with role_scope(self.role):
+                        result = llm.generate_json(
+                            prompt,
+                            temperature=0.0,
+                            max_tokens=2048,
+                        )
 
             if not result:
                 return []

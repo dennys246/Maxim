@@ -23,6 +23,7 @@ import re
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
+from maxim.utils.command_text import event_may_hold_command_text, may_hold_command_text
 from maxim.utils.prompt_text import RECALLED_WORDS_MAX_CHARS, frame_external
 from maxim.memory.types import record_success
 from maxim.utils.logging import log_swallowed_exception
@@ -357,12 +358,21 @@ class BioEnrichmentPipeline:
             lines.append("Predictions from past actions:")
             for pred in result.predictions[:3]:
                 conf_word = "high" if pred.confidence >= 0.7 else "moderate"
-                lines.append(f"  - {pred.event} → {pred.outcome} ({conf_word} confidence, {pred.valence})")
+                outcome = pred.outcome
+                if event_may_hold_command_text(pred.event):
+                    outcome = frame_external("recalled_cause", outcome, secret=True)
+                lines.append(f"  - {pred.event} → {outcome} ({conf_word} confidence, {pred.valence})")
 
         if result.concepts:
             # ATL names are stored text (formed from what the agent heard and did), so framed (#1516 F15).
-            concept_names = ", ".join(c.concept for c in result.concepts[:5])
-            lines.append(f"Related concepts: {frame_external('recalled_concepts', concept_names)}")
+            # A concept promoted from a learned link is named after it, outcome included, so those get their own frame.
+            links: tuple[list[str], list[str]] = ([], [])
+            for c in result.concepts[:5]:
+                links[event_may_hold_command_text(c.concept)].append(c.concept)
+            for secret, names in enumerate(links):
+                if names:
+                    shown = frame_external("recalled_concepts", ", ".join(names), secret=bool(secret))
+                    lines.append(f"Related concepts: {shown}")
 
         if result.affordances:
             lines.append(f"Available actions (use via use tool): {', '.join(result.affordances[:5])}")
@@ -1058,7 +1068,8 @@ class BioEnrichmentPipeline:
         if hasattr(mem, "outcome") and hasattr(mem.outcome, "result"):
             said = _bounded_text(_result_text(mem.outcome.result), _RECALLED_RESULT_MAX_CHARS)
             if said:
-                parts.append(f"→ {frame_external('recalled_outcome', said)}")
+                shown = frame_external("recalled_outcome", said, secret=may_hold_command_text(tool))
+                parts.append(f"→ {shown}")
 
         if parts:
             return " ".join(parts)

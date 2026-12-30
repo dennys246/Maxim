@@ -50,7 +50,7 @@ from maxim.agents.exec_prompts import (
 )
 from maxim.agents.llm_agent import ChatLLMAgent, LLMAgentConfig
 from maxim.agents.llm_worker import LLMWorker
-from maxim.exceptions import SECURITY_REFUSALS
+from maxim.exceptions import RUN_REFUSALS
 from maxim.models.download import LLM_DISABLED, consent_interactive, consented_router
 from maxim.models.language.cloud_dispatch import ANTHROPIC_TYPES
 from maxim.models.language.router import LLMRouter, load_llm_config
@@ -64,6 +64,7 @@ from maxim.utils.logging import warn
 logger = logging.getLogger(__name__)
 from maxim.utils.prompts import get_agent_prompt
 from maxim.utils.structured_logging import log_structured
+from maxim.utils.command_text import event_may_hold_command_text
 from maxim.utils.content_safety import neutralize_section_body
 from maxim.utils.prompt_text import Provenance, frame_external, sourced_line, stored_percept_text
 
@@ -1221,7 +1222,7 @@ class ExecAgent(Agent):
             status = (
                 "OK"
                 if out.get("success")
-                else (f"FAILED: {frame_external('tool_error', str(error))}" if error else "FAILED")
+                else (f"FAILED: {frame_external('tool_error', str(error), secret=True)}" if error else "FAILED")
             )
             outcome_lines.append(f"  - {out.get('tool_name', out.get('goal_id', '?'))}: {status}")
         outcome_str = neutralize_section_body("\n".join(outcome_lines)) if outcome_lines else "  (none)"
@@ -1315,7 +1316,9 @@ STATISTICAL PATTERNS ({ctx.active_pattern_count} active):
             for pred in ctx.causal_context[:5]:
                 valence = pred.get("valence", "neutral")
                 conf = pred.get("confidence", 0)
-                what = frame_external("recalled_cause", f"{pred.get('event', '?')} → {pred.get('outcome', '?')}")
+                event = pred.get("event", "?")
+                secret = event_may_hold_command_text(event)
+                what = frame_external("recalled_cause", f"{event} → {pred.get('outcome', '?')}", secret=secret)
                 causal_lines.append(f"  - {what} (valence={valence}, confidence={conf:.2f})")
             causal_str = "\n".join(causal_lines)
 
@@ -1325,7 +1328,8 @@ STATISTICAL PATTERNS ({ctx.active_pattern_count} active):
             for entry in ctx.valence_context[:5]:
                 v = entry.get("valence", 0.0)
                 sentiment = "negative" if v < -0.1 else ("positive" if v > 0.1 else "neutral")
-                concept = frame_external("recalled_association", str(entry.get("concept", "?")))
+                name = str(entry.get("concept", "?"))
+                concept = frame_external("recalled_association", name, secret=event_may_hold_command_text(name))
                 valence_parts.append(f"{concept}: {sentiment} ({v:+.2f})")
             valence_str = "\n\nLEARNED ASSOCIATIONS: " + "; ".join(valence_parts)
 
@@ -1444,8 +1448,10 @@ Based on this context, what goal should be proposed?"""
             )
             return goal
 
-        except SECURITY_REFUSALS:
-            raise  # a refusal is not a "language model error" (#1315 item 10b); the worker loop ends on it
+        except RUN_REFUSALS:
+            # A refusal is not a "language model error" (#1315 item 10b); the worker loop ends on it. The router may be
+            # built in this very call (``BUILD_OWN``), so a config refusal reaches here too (#2043).
+            raise
         except Exception as e:
             warn("Language model error during plan generation: %s", e)
             return None
@@ -1872,7 +1878,7 @@ Based on this context, what goal should be proposed?"""
             ctx = self._memory.build_context()
             try:
                 proposal = self._propose_goal_as_owner(ctx)
-            except SECURITY_REFUSALS as refusal:
+            except RUN_REFUSALS as refusal:
                 # The run's router was refused (#1315 item 10b): said once, by name, and the worker ends, rather than
                 # a dead thread or a "language model error" every turn. No caller starts this worker today
                 # (MaximAgent.on_start is never called); this keeps the refusal typed for when one does.

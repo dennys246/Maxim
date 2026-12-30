@@ -521,9 +521,9 @@ def test_a_plan_prompt_shows_the_tool_and_params_that_will_run() -> None:
 def test_the_timeout_prompt_offers_only_the_answers_it_reads() -> None:
     import inspect
 
-    from maxim.agents import llm_worker
+    from maxim.turn import timeout  # the prompt's text moved out of agents/llm_worker.py (B2 #1352)
 
-    src = inspect.getsource(llm_worker)
+    src = inspect.getsource(timeout)
     assert "'no' to skip" not in src
     assert "or 'no'." in src
 
@@ -656,7 +656,8 @@ def test_asleep_the_loop_does_not_wake_for_a_change() -> None:
 
 def test_no_follow_up_predicate_reads_a_lines_wording() -> None:
     """Fold 5, superseded (#835, owner 2026-12-18): the one ``[ACTION_FOLLOWUP`` predicate is gone with the synthetic
-    line it recognised. No site in the loop (agent_loop.py + runtime/loop_*.py) judges an input by that prefix."""
+    line it recognised. No site in the loop (agent_loop.py + runtime/loop_*.py + turn/*.py) judges an input by that
+    prefix."""
     import maxim.runtime.loop_perception as loop_perception
 
     from tests.unit._loop_source import loop_source

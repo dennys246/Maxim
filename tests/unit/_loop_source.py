@@ -10,7 +10,8 @@ use these: a slice that moves that code must update the pin consciously.
 Resolved from THIS file's path, never ``maxim.__file__``: an installed editable package can shadow a
 worktree, and the text that must be pinned is this checkout's.
 
-The glob takes in EVERY ``runtime/loop_*.py``, which already includes three modules that predate the
+The glob takes in EVERY ``runtime/loop_*.py`` and, since B2 #1352 moved the turn policy out of them, every
+``turn/*.py``. It already includes three modules that predate the
 decomposition: ``loop_controller.py``, ``loop_state.py`` and ``loop_types.py``. A "contains X" pin
 therefore also matches X there, and a text pin can also hit X's own ``def`` line or a helper: prefer
 a call-site form of the string, or ``loop_call_count`` (an AST count of CALLS) -- the slice-0
@@ -75,12 +76,15 @@ from __future__ import annotations
 import ast
 from pathlib import Path
 
-RUNTIME = Path(__file__).resolve().parents[2] / "src" / "maxim" / "runtime"
+MAXIM = Path(__file__).resolve().parents[2] / "src" / "maxim"
+RUNTIME = MAXIM / "runtime"
+TURN = MAXIM / "turn"
 
 
 def loop_source_paths() -> list[Path]:
-    """``runtime/agent_loop.py`` first, then every ``runtime/loop_*.py``, sorted by name."""
-    paths = [RUNTIME / "agent_loop.py", *sorted(RUNTIME.glob("loop_*.py"))]
+    """``runtime/agent_loop.py`` first, then every ``runtime/loop_*.py``, then every ``turn/*.py`` (the turn policy the
+    loop calls, moved out of the loop's modules by B2 #1352), each group sorted by name."""
+    paths = [RUNTIME / "agent_loop.py", *sorted(RUNTIME.glob("loop_*.py")), *sorted(TURN.glob("*.py"))]
     missing = [p for p in paths if not p.is_file()]
     if missing:
         raise FileNotFoundError(f"loop source missing: {missing}")
@@ -88,8 +92,8 @@ def loop_source_paths() -> list[Path]:
 
 
 def loop_source_relpaths() -> set[str]:
-    """The loop's modules as ``runtime/<name>.py`` (relative to the ``maxim`` package)."""
-    return {f"runtime/{p.name}" for p in loop_source_paths()}
+    """The loop's modules as ``runtime/<name>.py`` / ``turn/<name>.py`` (relative to the ``maxim`` package)."""
+    return {p.relative_to(MAXIM).as_posix() for p in loop_source_paths()}
 
 
 def loop_source() -> str:

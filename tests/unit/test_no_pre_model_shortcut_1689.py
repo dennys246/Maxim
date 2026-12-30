@@ -102,8 +102,10 @@ def test_the_fallback_never_keyword_answers(text: str, monkeypatch: pytest.Monke
     """The fallback runs on any missing or unparseable model reply, and outside a sim it is spoken as the turn's
     answer. So it must not bring the deleted keyword answers back: it says it is having trouble (review fold, #1689)."""
     from maxim.agents import llm_fallback
+    from maxim.turn import fallback  # generate_llm_fallback's home since B2 #1352; llm_fallback re-exports it
 
-    monkeypatch.setattr(llm_fallback, "get_fallback_responses", lambda: {})  # the shipped default templates
+    # The shipped default templates: patched where generate_llm_fallback looks the loader up.
+    monkeypatch.setattr(fallback, "get_fallback_responses", lambda: {})
     action = llm_fallback.generate_llm_fallback(_request(text))
     assert action is not None and action["tool_name"] == "respond"
     message = action["params"]["message"]

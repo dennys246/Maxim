@@ -770,9 +770,9 @@ def test_a_resume_of_an_owed_session_loads_nothing_and_says_so(
     from maxim.simulation.sim_aut_build import _restore_aut_from_session
     from maxim.simulation.report import resume_stamp
 
-    monkeypatch.setattr(paths, "sim_reports", lambda: tmp_path)
-    session = tmp_path / "s1"
-    session.mkdir()
+    monkeypatch.setenv("MAXIM_DATA_HOME", str(tmp_path))  # the resume resolves under the data home (#932)
+    session = tmp_path / paths.RUN_DIR_KINDS["sim"] / "s1"
+    session.mkdir(parents=True)
     (session / td.AUT_STATE_OWED_FILE).write_text("{}")  # unreadable as a store list: every store owed
     (session / "aut_hippocampus.json").write_text("{}")  # a torn set: the exit cut the late save mid-way
     hippo = MagicMock()
@@ -845,9 +845,9 @@ def test_a_resume_loads_the_stores_a_partial_save_wrote_and_owes_the_rest(
     import maxim.utils.paths as paths
     from maxim.simulation.sim_aut_build import _restore_aut_from_session
 
-    monkeypatch.setattr(paths, "sim_reports", lambda: tmp_path)
-    session = tmp_path / "s1"
-    session.mkdir()
+    monkeypatch.setenv("MAXIM_DATA_HOME", str(tmp_path))  # the resume resolves under the data home (#932)
+    session = tmp_path / paths.RUN_DIR_KINDS["sim"] / "s1"
+    session.mkdir(parents=True)
     td._write_aut_state_owed(session / td.AUT_STATE_OWED_FILE, ("ec",))
     (session / "aut_hippocampus.json").write_text("{}")
     (session / "aut_nac.json").write_text("{}")
@@ -892,9 +892,9 @@ def test_owed_stores_are_owed_on_every_restore_branch(
     from maxim.simulation.sim_aut_build import _restore_aut_from_session
     from maxim.simulation.report import resume_stamp
 
-    monkeypatch.setattr(paths, "sim_reports", lambda: tmp_path)
-    session = tmp_path / "s1"
-    session.mkdir()
+    monkeypatch.setenv("MAXIM_DATA_HOME", str(tmp_path))  # the resume resolves under the data home (#932)
+    session = tmp_path / paths.RUN_DIR_KINDS["sim"] / "s1"
+    session.mkdir(parents=True)
     td._write_aut_state_owed(session / td.AUT_STATE_OWED_FILE, td.AUT_STATE_STORES)
     kwargs: dict[str, Any] = {
         "persistent_agent": None,

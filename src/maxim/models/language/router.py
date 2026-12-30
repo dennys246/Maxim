@@ -10,7 +10,7 @@ from typing import Any
 from maxim import _offline
 from maxim.utils import call_identity
 from maxim.utils.logging import info, log_swallowed_exception, warn
-from maxim.utils.net import redact_urls
+from maxim.utils.net import names_private_endpoint, redact_urls
 from maxim.utils.optional_deps import OptionalDependencyError
 
 logger = logging.getLogger(__name__)
@@ -18,7 +18,13 @@ from maxim.utils.structured_logging import log_agentic, log_structured
 from maxim.models.language import call_accounting
 from maxim.models.language.lane_metrics import record_session_call
 from maxim.models.language.cost_tracker import CostTracker
-from maxim.utils.cloud_redaction import CloudRedactionFilter, RedactionResult, note_dispatch, text_shape
+from maxim.utils.cloud_redaction import (
+    CloudRedactionFilter,
+    RedactionResult,
+    note_dispatch,
+    self_hosted_only_active,
+    text_shape,
+)
 from maxim.utils.cloud_audit import CloudAuditEntry, CloudAuditLogger
 
 # Internal imports — only symbols actually used by LLMRouter
@@ -26,7 +32,7 @@ from maxim.models.language.token_counter import (
     TokenCounter,
     _LazyTokenCounter,
 )
-from maxim.models.language.prompt_formats import _build_prompt
+from maxim.models.language.prompt_formats import PROMPT_SEGMENT_DELIMITER, _build_prompt
 from maxim.models.language.json_parser import _extract_json_object
 from maxim.models.language.llama_backend import _LlamaCppBackend
 from maxim.models.language.config import LLMConfig, load_llm_config
@@ -43,6 +49,7 @@ from maxim.models.language.types import (
     BackendModelMissing,
     BackendInferenceBroken,
     BackendContextOverflow,
+    _normalize_request_context,
 )
 from maxim.models.language.cloud_dispatch import (
     ANTHROPIC_TYPES,
@@ -74,7 +81,7 @@ def normalize_provider_type(raw: object) -> str:
 def _session_and_lane(request_context: Any) -> tuple[str | None, str | None]:
     """The simulation session a dispatch is bound to and its lane (#1265): the request dict's value when it has one,
     else the bound request context's (``utils.http.current_context``, which every sim path binds with
-    ``context_scope``), the same layering as ``llm_worker._normalize_request_context`` without minting a request id.
+    ``context_scope``), the same layering as ``models.language.types._normalize_request_context`` without minting a request id.
     ``None`` for either when neither holds a string. Never raises: it runs before the dispatch's ``try``."""
     d = request_context if isinstance(request_context, dict) else {}
     session_id, lane = d.get("session_id"), d.get("lane")
@@ -106,9 +113,11 @@ def _inference_lock_timeout_s() -> float:
     if not raw:
         return 600.0
     try:
-        return max(60.0, min(3600.0, float(raw)))
+        value = float(raw)
     except ValueError:
         return 600.0
+    # "nan" parses, and min/max would turn it into the 3600 ceiling (the D9 defect, B2 #1352): it is invalid input
+    return 600.0 if value != value else max(60.0, min(3600.0, value))
 
 
 def _record_unclassified_backend_error(provider_key: str) -> None:
@@ -209,7 +218,6 @@ def _split_prompt_segments(tool_prompt: str) -> tuple[str, str, bool]:
     True, and the router counts it in its session record (``prompt_guard_counts``, #1749), since such a prompt is never
     cached."""
     global _segment_split_refused
-    from maxim.agents.prompt_builder import PROMPT_SEGMENT_DELIMITER
     from maxim.utils.cloud_redaction import has_private_section
 
     count = tool_prompt.count(PROMPT_SEGMENT_DELIMITER)
@@ -493,6 +501,49 @@ class LLMRouter:
         provider_type = self._provider_type(provider_cfg)
         return provider_type in ANTHROPIC_TYPES or provider_type in OPENAI_TYPES
 
+    def _sends_to_cloud(self, provider_cfg: dict[str, Any]) -> bool:
+        """Whether this provider is treated as cloud: the opt-in gate, the redaction policy and the cost checks apply.
+
+        Self-hosted openai-compatible servers (llama-cpp-server, Ollama, vLLM) opt out by setting
+        ``allow_local_endpoints=True``. The flag is the operator's word: the URL check only refuses a cleartext public
+        address, so a public ``https://`` host with the flag set is not treated as cloud. ``_is_self_hosted`` is the
+        stricter question."""
+        return self._provider_is_cloud(provider_cfg) and not provider_cfg.get("allow_local_endpoints", False)
+
+    def _is_self_hosted(self, provider_cfg: dict[str, Any]) -> bool:
+        """Whether this provider may get a prompt no cloud model may see: an in-process model, a Maxim peer, or an
+        openai-compatible server flagged local whose URL can only reach a private network
+        (``utils/net.py::names_private_endpoint``). A cloud vendor's own type never is, whatever its flags say.
+
+        A peer's address is the operator's word (a leader behind a public tunnel looks like any public host), except
+        that an ``http://`` one a proxy carries does not qualify: the proxy would read the prompt (owner, 2026-12-28).
+        ``https://`` is tunnelled through a proxy unread. Only this verdict changes: other calls to that peer still
+        take the proxy (#921)."""
+        from maxim.utils.http import env_proxy_carries, provider_strict_address_check  # lazy: closure stays httpx-free
+
+        if not self._provider_is_cloud(provider_cfg):
+            url = str(provider_cfg.get("base_url") or "").strip()
+            if self._provider_in_process(provider_cfg) or not url.lower().startswith("http://"):
+                return True
+            return provider_strict_address_check(provider_cfg) or not env_proxy_carries(url)
+
+        return (
+            self._provider_type(provider_cfg) in OPENAI_TYPES
+            and not self._sends_to_cloud(provider_cfg)
+            and names_private_endpoint(provider_cfg.get("base_url"), strict=provider_strict_address_check(provider_cfg))
+        )
+
+    def _cloud_refused(self, provider_cfg: dict[str, Any]) -> bool:
+        """Whether the current call may not use this provider: it is cloud and cloud use is off, or the caller's prompt
+        may go to a self-hosted model only (``cloud_redaction.self_hosted_only``) and it is not one."""
+        if self_hosted_only_active() and not self._is_self_hosted(provider_cfg):
+            return True
+        return self._sends_to_cloud(provider_cfg) and not self._cloud_allowed
+
+    def has_self_hosted_provider(self) -> bool:
+        """Whether any configured provider is one ``self_hosted_only`` leaves usable."""
+        return any(self._is_self_hosted(cfg) for cfg in self._providers.values())
+
     def _provider_in_process(self, provider_cfg: dict[str, Any]) -> bool:
         return self._provider_type(provider_cfg) in _IN_PROCESS_TYPES
 
@@ -658,7 +709,7 @@ class LLMRouter:
     def _local_providers(self) -> list[str]:
         locals_only = []
         for key, cfg in self._providers.items():
-            if not self._provider_is_cloud(cfg):
+            if not self._cloud_refused(cfg) and not self._sends_to_cloud(cfg):
                 locals_only.append(key)
         return locals_only
 
@@ -734,14 +785,10 @@ class LLMRouter:
             if self._drain_constraint is not None and self._drain_constraint(key):
                 drained_keys.append(key)
                 continue
-            # Self-hosted openai-compatible servers (llama-cpp-server, Ollama,
-            # vLLM on a private IP) opt out of the cloud gate by setting
-            # allow_local_endpoints=True — the SSRF check in _OpenAIBackend
-            # still enforces that the URL actually resolves locally.
-            is_self_hosted = bool(cfg.get("allow_local_endpoints", False))
-            if self._provider_is_cloud(cfg) and not is_self_hosted:
-                if not self._cloud_allowed or (policy.require_cloud_opt_in and not self.cfg.cloud_enabled):
-                    continue
+            if self._cloud_refused(cfg):
+                continue
+            if self._sends_to_cloud(cfg) and policy.require_cloud_opt_in and not self.cfg.cloud_enabled:
+                continue
             state = self._provider_states.get(key)
             if state and state.backoff_until > now:
                 continue
@@ -982,7 +1029,7 @@ class LLMRouter:
         state. They are NOT in ``_dispatch_attempts`` (never tried).
 
         **R3 review fix:** delegates to
-        :func:`maxim.agents.llm_worker._normalize_request_context` (the
+        :func:`maxim.models.language.types._normalize_request_context` (the
         canonical Plan 2 R2b shim) instead of reading ``ctx.get("agent")``
         inline. The shim is the only sanctioned bridge between the
         legacy dict-shape ``request_context`` and typed
@@ -991,10 +1038,6 @@ class LLMRouter:
         """
         attempts = list(self._dispatch_attempts)
         self._dispatch_attempts.clear()
-
-        # Lazy import avoids a circular dependency via
-        # agents.llm_worker → router.
-        from maxim.agents.llm_worker import _normalize_request_context
 
         ctx = _normalize_request_context(request_context)
         data: dict[str, Any] = {
@@ -1027,8 +1070,6 @@ class LLMRouter:
         Plan 4 C4: fires IFF all candidates were eliminated by drain
         AND there were candidates before drain.
         """
-        from maxim.agents.llm_worker import _normalize_request_context
-
         ctx = _normalize_request_context(request_context)
         log_structured(
             logger,
@@ -1077,9 +1118,6 @@ class LLMRouter:
         """Append one cloud-audit record. Its identity is the normalized one (#1227): ``agent`` is the BOUND
         agent_id (``"unattributed"`` when no boundary bound one), ``role`` the dispatch's claimed role and
         ``component`` the request dict's legacy ``"agent"`` label. Before #1227 ``agent`` was that raw label."""
-        # Lazy import avoids a circular dependency via agents.llm_worker → router.
-        from maxim.agents.llm_worker import _normalize_request_context
-
         ctx = _normalize_request_context(request_context)
         entry = CloudAuditEntry(
             timestamp=time.time(),
@@ -1545,6 +1583,8 @@ class LLMRouter:
                     request_context=request_context,
                     drained_keys=self._last_drained_keys,
                 )
+            elif self_hosted_only_active():
+                logger.info("No self-hosted model is available now for a request that may not go to a cloud model")
             else:
                 warn(
                     "No eligible LLM providers for request. "
@@ -1579,8 +1619,6 @@ class LLMRouter:
         # (``any_call_in_flight(tier=<its lane>)``). The cost-budget tier
         # ("normal"/"warning"/...) never matched it, so every nudge fired
         # during legitimate inference (#1042).
-        from maxim.agents.llm_worker import _normalize_request_context
-
         lane = _normalize_request_context(request_context).lane
         # The time the caller allowed this call (LLMWorker stamps its effective timeout): a non-streaming call is
         # judged wedged by age against it.
@@ -1669,8 +1707,7 @@ class LLMRouter:
               - ``"failed"`` — caller should try the next provider
         """
         provider_cfg = self._providers.get(provider_key, {})
-        is_self_hosted = bool(provider_cfg.get("allow_local_endpoints", False))
-        if self._provider_is_cloud(provider_cfg) and not is_self_hosted and not self._cloud_allowed:
+        if self._cloud_refused(provider_cfg):
             return None
 
         backend = self._get_backend_for_provider(provider_key)
@@ -1684,7 +1721,7 @@ class LLMRouter:
         # Cost checks + PII redaction only apply to real cloud providers,
         # not to self-hosted openai-compatible servers (llama-cpp-server,
         # Ollama, vLLM) running on a private IP.
-        treat_as_cloud = self._provider_is_cloud(provider_cfg) and not is_self_hosted
+        treat_as_cloud = self._sends_to_cloud(provider_cfg)
         budget_status = self._check_provider_budget(
             provider_key=provider_key,
             provider_cfg=provider_cfg,
@@ -1997,12 +2034,12 @@ class LLMRouter:
     ) -> tuple[str, dict[str, Any] | None]:
         """Dispatch to a backend's complete()/complete_with_usage() and bookkeep.
 
-        Records cost + emits cloud-audit on success. Returns ``(text, usage)``;
+        Records cost + emits cloud-audit on any structured reply the provider
+        charged for (with text, it also notes a success). Returns ``(text, usage)``;
         ``usage`` is ``None`` for the legacy prompt-formatting path.
 
         ``treat_as_cloud`` is the caller's (``_try_provider``) already-computed
-        "genuinely metered cloud" predicate — ``_provider_is_cloud(cfg) and not
-        allow_local_endpoints``. It, and ONLY it, decides whether a missing
+        "genuinely metered cloud" predicate (``_sends_to_cloud``). It, and ONLY it, decides whether a missing
         pricing entry at record time is loud. Do NOT substitute the provider
         config's ``pricing_required`` flag here: lane_backends hardcodes
         ``pricing_required: False`` on every remote lane entry (including
@@ -2059,92 +2096,37 @@ class LLMRouter:
                     model=resp.model or model_override or model,
                     backend=backend,
                 )
-                usage = {
-                    "input_tokens": resp.input_tokens,
-                    "output_tokens": resp.output_tokens,
-                    "model": resp.model,
-                    "provider": resp.provider,
-                    # CC12: cached_tokens is the public-contract field
-                    # name; cached_input_tokens is the legacy alias kept
-                    # for CostTracker / router internals.
-                    "cached_tokens": resp.cached_input_tokens,
-                    "cached_input_tokens": resp.cached_input_tokens,
-                    "uncached_input_tokens": resp.uncached_input_tokens,
-                }
-                try:
-                    cost_usd = self._cost_tracker.record(
-                        provider=resp.provider or provider_key,
-                        model=resp.model or model_override,
-                        input_tokens=resp.input_tokens,
-                        output_tokens=resp.output_tokens,
-                        cached_input_tokens=resp.cached_input_tokens,
-                        uncached_input_tokens=resp.uncached_input_tokens,
-                        # Metering is decided by treat_as_cloud (genuinely
-                        # metered cloud call), NOT by the provider config's
-                        # pricing_required flag — that flag opts remote lanes
-                        # out of the pre-dispatch estimate gate and is False
-                        # even on kind=="cloud" URL lanes, so keying record()
-                        # on it would silently unmeter real cloud spend.
-                        # Local/self-hosted (treat_as_cloud=False): a missing
-                        # pricing entry is BY DESIGN, record quietly as $0
-                        # (2026-08-03: conflating the two produced a WARNING
-                        # on every single local LLM call).
-                        pricing_required=treat_as_cloud,
-                    )
-                except Exception as e:
-                    # Pricing data corruption or type error on a METERED
-                    # call — the session cost ceiling will not trigger.
-                    # WARN once per (provider, model) so operators see it
-                    # without a per-call flood; repeats drop to DEBUG.
-                    warn_key = (
-                        str(resp.provider or provider_key),
-                        str(resp.model or model_override or ""),
-                    )
-                    if warn_key not in self._cost_record_warned:
-                        self._cost_record_warned.add(warn_key)
-                        logger.warning(
-                            "CostTracker.record failed (provider=%s model=%s): %s — cost ceiling will not trigger for these calls (further failures for this provider/model logged at DEBUG)",
-                            warn_key[0],
-                            warn_key[1],
-                            e,
-                        )
-                    else:
-                        logger.debug(
-                            "CostTracker.record failed (provider=%s model=%s): %s",
-                            warn_key[0],
-                            warn_key[1],
-                            e,
-                        )
-                    cost_usd = 0.0
-                usage["cost_usd"] = cost_usd
-                self._session_cost += cost_usd
-
-                # Cloud audit is for CLOUD calls — data leaving to a third
-                # party, with cost attached. Peer-tunnel/self-hosted traffic
-                # was filling data/logs/cloud_audit.jsonl (13 MB in a day)
-                # and emitting a console "cloud_audit" INFO per call
-                # (2026-08-04 live session). Gate on the same metering
-                # predicate record() uses.
-                if treat_as_cloud:
-                    if redaction_result is None:
-                        redaction_result = RedactionResult(
-                            system=redacted_system,
-                            user=redacted_user,
-                            categories_sent=[],
-                            categories_redacted=[],
-                            policy="unknown",
-                        )
-                    self._emit_cloud_audit(
-                        provider_key=provider_key,
-                        model=resp.model or model_override,
-                        usage=usage,
-                        cost_usd=cost_usd,
-                        redaction=redaction_result,
-                        request_context=request_context,
-                    )
+                usage = self._bill_reply(
+                    resp,
+                    provider_key=provider_key,
+                    model_override=model_override,
+                    treat_as_cloud=treat_as_cloud,
+                    redaction_result=redaction_result,
+                    redacted_system=redacted_system,
+                    redacted_user=redacted_user,
+                    request_context=request_context,
+                )
                 return resp.content, usage
+            # The backend took the structured call and answered nothing (or failed): that IS this attempt's
+            # outcome. Falling through to Path C made a second full call, retries and all, with only the user
+            # string (no system prompt, no tier model, no tools or thinking), and an answer from it was never
+            # billed or audited. Path C is for backends without ``complete_with_usage`` only.
+            if isinstance(resp, LLMResponse) and (resp.input_tokens > 0 or resp.output_tokens > 0):
+                # A reply the provider charged for but whose text is empty (thinking used up ``max_tokens``, two
+                # or more tool calls and no text, a refusal): billed and audited, never noted as a success.
+                self._bill_reply(
+                    resp,
+                    provider_key=provider_key,
+                    model_override=model_override,
+                    treat_as_cloud=treat_as_cloud,
+                    redaction_result=redaction_result,
+                    redacted_system=redacted_system,
+                    redacted_user=redacted_user,
+                    request_context=request_context,
+                )
+            return "", None
 
-        # Path C: fallback — treat user string as prompt
+        # Path C: fallback — treat user string as prompt (a backend without ``complete_with_usage``)
         text = backend.complete(
             redacted_user,
             max_tokens=max_tokens,
@@ -2154,6 +2136,108 @@ class LLMRouter:
         if text:
             self._note_provider_success(provider_key, model=model_override or model, backend=backend)
         return text, None
+
+    def _bill_reply(
+        self,
+        resp: LLMResponse,
+        *,
+        provider_key: str,
+        model_override: str | None,
+        treat_as_cloud: bool,
+        redaction_result: RedactionResult | None,
+        redacted_system: str,
+        redacted_user: str,
+        request_context: dict[str, Any] | None,
+    ) -> dict[str, Any]:
+        """Record what a structured reply cost (the cost ledger, the session cost and, for a cloud call, the cloud
+        audit) and return its usage dict. It runs for every reply the provider charged for, including one whose text
+        is empty; it notes no provider success, which the caller does only for a reply with text."""
+        usage = {
+            "input_tokens": resp.input_tokens,
+            "output_tokens": resp.output_tokens,
+            "model": resp.model,
+            "provider": resp.provider,
+            # CC12: cached_tokens is the public-contract field
+            # name; cached_input_tokens is the legacy alias kept
+            # for CostTracker / router internals.
+            "cached_tokens": resp.cached_input_tokens,
+            "cached_input_tokens": resp.cached_input_tokens,
+            "uncached_input_tokens": resp.uncached_input_tokens,
+            "cache_write_input_tokens": resp.cache_write_input_tokens,
+        }
+        try:
+            cost_usd = self._cost_tracker.record(
+                provider=resp.provider or provider_key,
+                model=resp.model or model_override,
+                input_tokens=resp.input_tokens,
+                output_tokens=resp.output_tokens,
+                cached_input_tokens=resp.cached_input_tokens,
+                uncached_input_tokens=resp.uncached_input_tokens,
+                cache_write_input_tokens=resp.cache_write_input_tokens,
+                # Metering is decided by treat_as_cloud (genuinely
+                # metered cloud call), NOT by the provider config's
+                # pricing_required flag — that flag opts remote lanes
+                # out of the pre-dispatch estimate gate and is False
+                # even on kind=="cloud" URL lanes, so keying record()
+                # on it would silently unmeter real cloud spend.
+                # Local/self-hosted (treat_as_cloud=False): a missing
+                # pricing entry is BY DESIGN, record quietly as $0
+                # (2026-08-03: conflating the two produced a WARNING
+                # on every single local LLM call).
+                pricing_required=treat_as_cloud,
+            )
+        except Exception as e:
+            # Pricing data corruption or type error on a METERED
+            # call — the session cost ceiling will not trigger.
+            # WARN once per (provider, model) so operators see it
+            # without a per-call flood; repeats drop to DEBUG.
+            warn_key = (
+                str(resp.provider or provider_key),
+                str(resp.model or model_override or ""),
+            )
+            if warn_key not in self._cost_record_warned:
+                self._cost_record_warned.add(warn_key)
+                logger.warning(
+                    "CostTracker.record failed (provider=%s model=%s): %s — cost ceiling will not trigger for these calls (further failures for this provider/model logged at DEBUG)",
+                    warn_key[0],
+                    warn_key[1],
+                    e,
+                )
+            else:
+                logger.debug(
+                    "CostTracker.record failed (provider=%s model=%s): %s",
+                    warn_key[0],
+                    warn_key[1],
+                    e,
+                )
+            cost_usd = 0.0
+        usage["cost_usd"] = cost_usd
+        self._session_cost += cost_usd
+
+        # Cloud audit is for CLOUD calls — data leaving to a third
+        # party, with cost attached. Peer-tunnel/self-hosted traffic
+        # was filling data/logs/cloud_audit.jsonl (13 MB in a day)
+        # and emitting a console "cloud_audit" INFO per call
+        # (2026-08-04 live session). Gate on the same metering
+        # predicate record() uses.
+        if treat_as_cloud:
+            if redaction_result is None:
+                redaction_result = RedactionResult(
+                    system=redacted_system,
+                    user=redacted_user,
+                    categories_sent=[],
+                    categories_redacted=[],
+                    policy="unknown",
+                )
+            self._emit_cloud_audit(
+                provider_key=provider_key,
+                model=resp.model or model_override,
+                usage=usage,
+                cost_usd=cost_usd,
+                redaction=redaction_result,
+                request_context=request_context,
+            )
+        return usage
 
     @staticmethod
     def _log_provider_error(provider_key: str, exc: Exception) -> None:
@@ -2539,6 +2623,7 @@ Return JSON exactly like:
         tools: list[dict[str, Any]] | None = None,
         thinking: dict[str, Any] | None = None,
         stream: bool = False,
+        tool_system: str | None = None,
     ) -> dict[str, Any] | None:
         """Generate a JSON response from a prompt.
 
@@ -2554,10 +2639,16 @@ Return JSON exactly like:
             tools: Optional tool definitions for native tool use (Claude/OpenAI).
             thinking: Optional extended thinking config (e.g. {"budget_tokens": 5000}).
             stream: Whether to stream the response.
+            tool_system: For a ``TOOL_PROMPT|`` prompt only, the system prompt in place of
+                ``SYSTEM_TOOL_RESPONSE``, with no planning-mode swap (B2 #1352: the bare-LLM floor arm sends its
+                own prompt through the same tool-call reading). ``None`` (every Maxim caller) keeps today's path.
+                Given with any other prompt it raises ``ValueError``: the caller's system prompt would be dropped.
 
         Returns:
             Parsed JSON dict or None if generation failed.
         """
+        if tool_system is not None and not prompt.startswith("TOOL_PROMPT|"):
+            raise ValueError("generate_json(tool_system=...) takes a TOOL_PROMPT| prompt only (it would be dropped)")
         if not self.enabled():
             return None
         backend = self._get_backend()
@@ -2590,6 +2681,7 @@ Return JSON exactly like:
                 max_tokens,
                 provider_hint=provider_hint,
                 request_context=request_context,
+                system=tool_system,
             )
 
         # Standard JSON generation path
@@ -2710,6 +2802,7 @@ Return JSON exactly like:
         *,
         provider_hint: str | None = None,
         request_context: dict[str, Any] | None = None,
+        system: str | None = None,
     ) -> dict[str, Any] | None:
         """Generate a tool-aware response with full context.
 
@@ -2720,6 +2813,10 @@ Return JSON exactly like:
         - Agent states
 
         Returns a structured response with action, reasoning, and optional next_actions.
+
+        ``system`` (B2 #1352) replaces ``SYSTEM_TOOL_RESPONSE`` and turns the planning-mode detection off: a caller
+        that brings its own system prompt (the bare-LLM floor arm) gets the JSON-only path whatever the prompt says.
+        ``None`` keeps today's behaviour byte for byte.
         """
         # Detect PLANNING mode from the prompt banner. Match against key phrase
         # that appears in both old and new banner formats. Detect on the FULL
@@ -2730,7 +2827,7 @@ Return JSON exactly like:
 
         # Decided on the prompt's own text only: a framed page must not flip the system prompt (#823).
         _prompt_own_text = outside_tool_output(tool_prompt)
-        is_planning_mode = "PLANNING MODE" in _prompt_own_text and "APPROVAL" in _prompt_own_text
+        is_planning_mode = system is None and "PLANNING MODE" in _prompt_own_text and "APPROVAL" in _prompt_own_text
 
         # Prompt-caching split (prompt_caching_for_cloud_backends.md Phase 1):
         # PromptBuilder emits ``<stable_prefix>\x1e<dynamic_remainder>``. Route
@@ -2755,7 +2852,7 @@ IMPORTANT: Follow the PLANNING MODE format exactly as shown above.
 First write your proposal in plain text, then <|action_json|>, then the JSON."""
         else:
             # NORMAL MODE: JSON-only response
-            system = _SYSTEM_TOOL_RESPONSE
+            system = _SYSTEM_TOOL_RESPONSE if system is None else system
             user = f"""{tool_prompt}
 
 Respond with ONLY a valid JSON object. No text before or after the JSON."""

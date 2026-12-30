@@ -103,6 +103,7 @@ from maxim.utils.gpu_compat import env_flag as _env_flag
 from maxim.utils.content_safety import prepare_written_content
 
 from .base import (
+    NOT_RUN,
     Effect,
     Tool,
     ToolErrorKind,
@@ -133,6 +134,7 @@ def _rebase_relative(path: str, allowed_dirs: list[str] | None) -> str:
 class ReadFileTool(Tool):
     name = "read_file"
     effect = Effect.READ
+    untrusted_output = True  # a file's text: framed external (#2057)
     description = "Read a file from disk"
     input_schema = {
         "path": str,
@@ -396,6 +398,7 @@ class ExecuteFileTool(Tool):
                 return ToolResult(
                     success=False,
                     error="ExecuteFileTool disabled. Set MAXIM_ALLOW_EXECUTE_FILE=1 to enable.",
+                    prompt_evidence=NOT_RUN,
                 )
 
             raw_path = kwargs["path"]
@@ -918,7 +921,22 @@ class RequestDirectoryChangeTool(Tool):
                 )
 
             # Import here to avoid circular dependency
-            from maxim.utils.filesystem_policy import set_effective_cwd, ensure_workspace_exists
+            from maxim.exceptions import ContainmentRootRefused
+            from maxim.utils.filesystem_policy import (
+                ensure_workspace_exists,
+                refuse_linked_workspace,
+                set_effective_cwd,
+            )
+
+            # Refuse a linked workspace in the new directory, creating nothing, then create the scaffold, and only
+            # then move: a refusal or a scaffold that cannot be made leaves the effective CWD where it was (#1811).
+            # The move itself fails only if the directory vanished or was replaced after the isdir check above,
+            # which can leave an empty scaffold behind there.
+            try:
+                refuse_linked_workspace(abs_path)
+            except ContainmentRootRefused as e:
+                return ToolResult(success=False, error=str(e), error_kind=ToolErrorKind.PERMISSION_DENIED)
+            sandbox_path = ensure_workspace_exists(abs_path)
 
             # Update effective CWD
             if not set_effective_cwd(abs_path):
@@ -926,9 +944,6 @@ class RequestDirectoryChangeTool(Tool):
                     success=False,
                     error=f"Failed to change to directory: {abs_path}",
                 )
-
-            # Ensure sandbox exists in new directory
-            sandbox_path = ensure_workspace_exists(abs_path)
 
             return ToolResult(
                 success=True,
@@ -958,6 +973,7 @@ class BashTool(Tool):
 
     name = "bash"
     effect = Effect.ALL  # runs a model-chosen shell command
+    untrusted_output = True  # a command's text: framed external (#2057)
     description = "Execute shell commands"
     input_schema = {
         "command": str,  # Required: command to execute
@@ -1045,6 +1061,7 @@ class BashTool(Tool):
                 return ToolResult(
                     success=False,
                     error="BashTool disabled. Set MAXIM_ALLOW_BASH=1 to enable.",
+                    prompt_evidence=NOT_RUN,
                 )
 
             command = kwargs.get("command")

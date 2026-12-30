@@ -182,7 +182,7 @@ class TestCheckEmbodimentRef:
         from maxim.doctor.platform_detect import detect_platform
 
         with self._stub_heavy_doctor_checks():
-            sections = checks_mod.run_all_checks(detect_platform(), embodiment_ref=None)
+            sections = checks_mod.run_all_checks(detect_platform(), embodiment_ref=None, allow_fetch=False)
 
         section_names = [name for name, _ in sections]
         assert "Embodiment" not in section_names
@@ -197,6 +197,7 @@ class TestCheckEmbodimentRef:
             sections = checks_mod.run_all_checks(
                 detect_platform(),
                 embodiment_ref="weapons/rusty_sword",
+                allow_fetch=False,
             )
 
         section_names = [name for name, _ in sections]
@@ -448,28 +449,31 @@ class TestPeerCLI:
     def test_parse_key_from_flag(self):
         from maxim.doctor.cli import _parse_peer_opts
 
-        key, model = _parse_peer_opts(["--key", "abc123"])
+        key, model = _parse_peer_opts("https://leader.example/v1", ["--key", "abc123"])
         assert key == "abc123"
         assert model is None
 
     def test_parse_key_from_env(self, monkeypatch):
+        monkeypatch.setenv("MAXIM_LANE_LARGE_REMOTE_URL", "https://leader.example/v1")
         monkeypatch.setenv("MAXIM_LANE_LARGE_REMOTE_API_KEY", "env-key")
         from maxim.doctor.cli import _parse_peer_opts
 
-        key, _ = _parse_peer_opts([])
+        key, _ = _parse_peer_opts("https://leader.example/v1", [])
         assert key == "env-key"
 
     def test_flag_overrides_env(self, monkeypatch):
+        # The env pair names the tested URL, so the env key WOULD be the default: --key must still win.
+        monkeypatch.setenv("MAXIM_LANE_LARGE_REMOTE_URL", "https://leader.example/v1")
         monkeypatch.setenv("MAXIM_LANE_LARGE_REMOTE_API_KEY", "env-key")
         from maxim.doctor.cli import _parse_peer_opts
 
-        key, _ = _parse_peer_opts(["--key", "flag-key"])
+        key, _ = _parse_peer_opts("https://leader.example/v1", ["--key", "flag-key"])
         assert key == "flag-key"
 
     def test_parse_model_flag(self):
         from maxim.doctor.cli import _parse_peer_opts
 
-        _, model = _parse_peer_opts(["--model", "mistral-7b"])
+        _, model = _parse_peer_opts("https://leader.example/v1", ["--model", "mistral-7b"])
         assert model == "mistral-7b"
 
 
@@ -528,7 +532,7 @@ class TestCheckTierDetection:
 
         with patch("maxim.runtime.capabilities.detect_compute_resources") as mock:
             mock.return_value = (True, "NVIDIA RTX 5080", 15.9, 16.0)
-            sections = run_all_checks(_info())
+            sections = run_all_checks(_info(), allow_fetch=False)
             env_section = next(s for name, s in sections if name == "Environment")
             tier_results = [r for r in env_section if r.name == "LLM Tiers"]
             assert len(tier_results) == 1
@@ -908,7 +912,7 @@ class TestRunAllChecksNewSections:
     def test_environment_includes_disk_and_ram(self):
         from maxim.doctor.checks import run_all_checks
 
-        sections = run_all_checks(_info(), role="solo")
+        sections = run_all_checks(_info(), role="solo", allow_fetch=False)
         env_section = next(s for name, s in sections if name == "Environment")
         names = [r.name for r in env_section]
         assert "Disk space" in names
@@ -917,7 +921,7 @@ class TestRunAllChecksNewSections:
     def test_api_key_section_includes_hygiene_checks(self):
         from maxim.doctor.checks import run_all_checks
 
-        sections = run_all_checks(_info(), role="solo")
+        sections = run_all_checks(_info(), role="solo", allow_fetch=False)
         key_section = next(s for name, s in sections if name == "API key")
         names = [r.name for r in key_section]
         assert "Key age" in names
@@ -927,7 +931,7 @@ class TestRunAllChecksNewSections:
     def test_local_llm_includes_inference_coherence(self):
         from maxim.doctor.checks import run_all_checks
 
-        sections = run_all_checks(_info(), role="solo")
+        sections = run_all_checks(_info(), role="solo", allow_fetch=False)
         llm_section = next(s for name, s in sections if name == "Local LLM")
         names = [r.name for r in llm_section]
         assert "Inference coherence" in names
@@ -935,7 +939,7 @@ class TestRunAllChecksNewSections:
     def test_peer_mode_replaces_sections(self):
         from maxim.doctor.checks import run_all_checks
 
-        sections = run_all_checks(_info(), role="peer", peer_url="https://fake.invalid/v1")
+        sections = run_all_checks(_info(), role="peer", peer_url="https://fake.invalid/v1", allow_fetch=False)
         section_names = [name for name, _ in sections]
         assert "Peer Connectivity" in section_names
         assert "Local LLM" not in section_names

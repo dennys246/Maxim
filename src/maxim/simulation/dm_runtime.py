@@ -564,7 +564,9 @@ class DMRuntime:
     def _classify_choice(self, response: dict[str, Any], encounter: EncounterDef) -> str:
         """Map AUT response to one of the encounter's declared choices.
 
-        Uses LLM one-shot classification. Falls back to first choice on failure.
+        Uses LLM one-shot classification. Falls back to first choice on failure. The model reads only what the AUT
+        said and the names of the tools it called, never the bridge's result itself: that holds its tools' output, and
+        this prompt has no section for cloud redaction to withhold.
         """
         if not encounter.choices:
             return ""
@@ -582,8 +584,13 @@ class DMRuntime:
                     action_names.append(action.get("tool_name", ""))
                 elif isinstance(action, str):
                     action_names.append(action)
+        said = response.get("response") if isinstance(response, dict) else response
+        said = said.strip() if isinstance(said, str) else ""
+        shown = said[:300] or (
+            f"(no words; called {', '.join(filter(None, action_names))})"[:300] if action_names else ""
+        )
         if not response_text:
-            response_text = str(response)
+            response_text = str(response)  # matched here, never sent
 
         # Combine all text for matching: response + tool names + tool reasoning
         search_text = f"{response_text} {' '.join(action_names)}".lower()
@@ -598,12 +605,12 @@ class DMRuntime:
                     return choice
 
         # LLM fallback — one-shot classification via generate_json
-        if self._llm is not None:
+        if self._llm is not None and shown:
             try:
                 choices_str = ", ".join(encounter.choices)
                 prompt = (
                     f"The player was given these choices: {choices_str}\n"
-                    f'The player responded: "{response_text[:300]}"\n'
+                    f'The player responded: "{shown}"\n'
                     f'Which choice did the player pick? Reply with JSON: {{"choice": "<choice_name>"}}'
                 )
                 with derived_scope():  # #1944 PR B2: a derived call (D1)

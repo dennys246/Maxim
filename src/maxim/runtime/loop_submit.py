@@ -47,6 +47,7 @@ from maxim.agents.llm_types import FollowupView
 from maxim.runtime.loop_controller import is_unread_input
 from maxim.runtime.loop_perception import context_addresses_the_llm, waiting_input_texts
 from maxim.runtime.loop_state import operational_mode
+from maxim.turn.followup import framed_followup as _framed_followup, followup_view  # noqa: F401  (B2 #1352)
 from maxim.utils.input_source import InputSource, as_input_source, with_origins
 
 # The SAME logger object as ``agent_loop.logger`` (logging returns one logger per name), so records keep
@@ -128,35 +129,6 @@ def _warn_slept_followup(scan: _ContextScan | None) -> None:
             logger.warning(
                 "Sleep state: a tool result is dropped unshown (tool=%s, %d chars)", view.tool, len(view.framed_result)
             )
-
-
-def _framed_followup(followup: Any) -> tuple[str, str]:
-    """THE framing step for a follow-up's result (#823, #1549), used only by ``followup_view`` (#1943; #835 deleted the
-    synthetic ``[ACTION_FOLLOWUP`` input line), so no producer can bypass the frame: the safe tool name, and the
-    result framed as data (external for ``batched_exploration`` and a tool that declares ``untrusted_output``: either
-    may carry fetched pages, recalled or stored text). The safe tool name is ``safe_tool_name``'s (#1549 review): a
-    refused follow-up names the tool the MODEL chose, which may carry a line break or a header."""
-    from maxim.modes.definitions import output_is_external
-    from maxim.utils.content_safety import frame_tool_output, safe_tool_name
-
-    tool = followup.tool
-    external = output_is_external(tool, untrusted_output=followup.untrusted_output)
-    return safe_tool_name(tool), frame_tool_output(tool, followup.result or "", external=external)
-
-
-def followup_view(followup: Any) -> FollowupView:
-    """The follow-up as the prompt renders it (#1943, P3): its framed result and safe tool name (``_framed_followup``)
-    with the query it answers and that query's bound origin (``ActionFollowup.query_origin``), carried on the request
-    so the prompt never re-finds the follow-up by a text prefix."""
-    tool, framed = _framed_followup(followup)
-    return FollowupView(
-        followup_type=str(followup.followup_type),
-        tool=tool,
-        mode=str(followup.mode),
-        framed_result=framed,
-        query=str(followup.original_query or ""),
-        query_origin=as_input_source(followup.query_origin),
-    )
 
 
 def prepare_submission(

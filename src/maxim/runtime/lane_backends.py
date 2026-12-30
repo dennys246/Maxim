@@ -137,6 +137,9 @@ def _safe_float_env(
     except (ValueError, TypeError):
         logger.warning("Invalid %s=%r, using default %s", name, raw, default)
         return default
+    if value != value:  # "nan" parses but passes every bound check: invalid input (D9, B2 #1352)
+        logger.warning("Invalid %s=%r, using default %s", name, raw, default)
+        return default
     if min_value is not None and value < min_value:
         return min_value
     if max_value is not None and value > max_value:
@@ -217,6 +220,47 @@ _lane_env_written: dict[str, tuple[str | None, str]] = {}
 # One projection at a time (#1411 review): a long-lived process (maxim serve) builds routers on several threads, and
 # an undo-then-reproject must never be observed half done. Re-entrant: the projection's helpers call _project_env.
 _lane_env_lock = threading.RLock()
+# The env vars the solo cloud auto-detect exported at startup (``cli_utils.configure_cloud_solo_auto_detect``). It does
+# not fire on a box with a leader, so a leader chosen later in the same process withdraws them.
+_auto_detect_env: dict[str, str] = {}
+# The small model a GPU-less start picks for itself, and whether MAXIM_LLM_PROFILE was set to it for that reason. Its own
+# mark, not one of the ledgers above: the next projection undoes a recorded write (the box would lose its model),
+# ``_auto_detect_env`` is withdrawn once a leader is configured (the box needs it if the leader is down), and
+# ``mark_env_derived`` means a copy of config.json's own setting.
+CPU_DEFAULT_PROFILE = "smollm-1.7b-instruct"
+_cpu_default_set: bool = False
+
+
+def record_auto_detect_env(name: str, value: str) -> None:
+    """Remember that the cloud auto-detect, not the operator, set ``name``."""
+    with _lane_env_lock:
+        _auto_detect_env[name] = value
+
+
+def exported_by_maxim(name: str) -> bool:
+    """Whether ``name``'s value is one this process exported itself (config.json's, or the cloud auto-detect's), not
+    the operator's. A value changed since is the operator's."""
+    value = os.environ.get(name)
+    with _lane_env_lock:
+        written = _lane_env_written.get(name)
+        return value is not None and (
+            value == _auto_detect_env.get(name) or (written is not None and value == written[1])
+        )
+
+
+def _withdraw_cloud_auto_detect(cfg: Any, logger_obj: Any | None) -> None:
+    """Unset what the cloud auto-detect exported once a leader is configured, as a restart would: its cloud profile
+    otherwise clears the leader's URL in this process. A value changed since is the operator's and stays."""
+    from maxim.runtime.config_loader import resolve_setting
+
+    if not _auto_detect_env or not resolve_setting("lanes.large.remote_url", config=cfg)[0]:
+        return
+    for name, value in _auto_detect_env.items():
+        if os.environ.get(name) == value:
+            del os.environ[name]
+    if logger_obj is not None:
+        logger_obj.info("A leader is configured: withdrew the cloud auto-detect (%s)", ", ".join(_auto_detect_env))
+    _auto_detect_env.clear()
 
 
 def _reset_lane_env_applied() -> None:
@@ -227,7 +271,8 @@ def _reset_lane_env_applied() -> None:
     """
     from maxim.runtime.config_loader import forget_derived_env
 
-    global _lane_env_applied, _lane_env_has_remote, _lane_env_generation, _peer_yml_key_warned
+    global _lane_env_applied, _lane_env_has_remote, _lane_env_generation, _peer_yml_key_warned, _cpu_default_set
+    _cpu_default_set = False
     _lane_env_applied = False
     _lane_env_has_remote = False
     _lane_env_generation = None
@@ -235,6 +280,7 @@ def _reset_lane_env_applied() -> None:
     for name in _lane_env_written:  # only this module's marks: it is their one writer
         forget_derived_env(name)
     _lane_env_written.clear()
+    _auto_detect_env.clear()
 
 
 def _project_env(
@@ -282,6 +328,48 @@ def apply_llm_profile_pin() -> bool:
         return False
     _project_env("MAXIM_LLM_PROFILE", profile, derived=True)
     return True
+
+
+def export_cpu_default_profile() -> None:
+    """Export the GPU-less default model, remembering that Maxim, not the operator, chose it.
+
+    For both CPU fallbacks, after :func:`apply_llm_profile_pin` found no operator pin. The served model on a GPU-less
+    box comes from ``load_llm_config``, whose only input for this default is the env, so it still reads as pinned:
+    offline a missing default refuses by name (owner decision V31, fail closed; the lane-built router is #1737). It is
+    not a request to run locally, though: :func:`_apply_local_llm_override` leaves a configured leader in place."""
+    global _cpu_default_set
+    with _lane_env_lock:
+        _cpu_default_set = True
+        os.environ["MAXIM_LLM_PROFILE"] = CPU_DEFAULT_PROFILE
+
+
+def cpu_default_exported() -> bool:
+    """Whether ``MAXIM_LLM_PROFILE`` holds :func:`export_cpu_default_profile`'s value, not an operator's choice."""
+    with _lane_env_lock:
+        return (
+            _cpu_default_set
+            and "MAXIM_LLM_PROFILE" not in _lane_env_written  # a config.json pin made since (_project_pin_...)
+            and os.environ.get("MAXIM_LLM_PROFILE") == CPU_DEFAULT_PROFILE
+        )
+
+
+def _serves_cpu_default(profile: str | None) -> bool:
+    """Whether a build handed ``profile`` would serve the GPU-less default: it names no model and nobody else did."""
+    return not (profile or "").strip() and cpu_default_exported()
+
+
+def _project_pin_over_cpu_default(cfg: Any) -> None:
+    """A ``llm.profile`` saved after the GPU-less default was exported replaces it, as a restart would. Recorded, so a
+    config write that removes the pin brings the default back (#1411)."""
+    if cfg is not None and cfg.llm.profile and cpu_default_exported():  # None: config.json did not load
+        _project_env("MAXIM_LLM_PROFILE", str(cfg.llm.profile), overwrite=True, derived=True)
+
+
+def restart_environ() -> dict[str, str]:
+    """This process's environment for a re-exec of itself, to pass through ``child_env``: without the GPU-less default,
+    which the new process picks again. Inherited, it would read there as the operator's own model."""
+    dropped = "MAXIM_LLM_PROFILE" if cpu_default_exported() else None
+    return {name: value for name, value in os.environ.items() if name != dropped}
 
 
 def _project_env_if_current(name: str, value: str, *, derived_at: int | None, **kwargs: Any) -> bool:
@@ -491,6 +579,8 @@ def _apply_lane_config_to_env_locked(logger_obj: Any | None) -> bool:
     # config.json migration conditions match (config.json absent +
     # peer.yml present + cloudflared absent).
     cfg, _lane_env_generation = _load_config_at_a_generation(load_config, logger_obj)
+    _withdraw_cloud_auto_detect(cfg, logger_obj)
+    _project_pin_over_cpu_default(cfg)
 
     # Post-implementation field-coverage fold (2026-06-02): C4's
     # original _apply_lane_config_to_env only populated the
@@ -513,10 +603,11 @@ def _apply_lane_config_to_env_locked(logger_obj: Any | None) -> bool:
     )
     for field_path, env_name in _llm_env_map:
         try:
-            value, _ = resolve_setting(field_path, config=cfg)
+            value, source = resolve_setting(field_path, config=cfg)
         except Exception:
             continue
-        if value is None or value == "":
+        # A default backend is nobody's choice: exported, it overrode llm.json's and the profile's own (#2043).
+        if value is None or value == "" or (field_path == "llm.backend" and source == "default"):
             continue
         _project_env(env_name, str(value))
 
@@ -1275,7 +1366,7 @@ class LaneBackendManager:
         who get a fresh derivation.
         """
         try:
-            from maxim.models.language.config import load_llm_config
+            from maxim.models.language.config import load_llm_config, open_for_cloud, with_cloud_settings
             from maxim.models.language.router import LLMRouter
         except Exception as e:
             logger.warning("Language model modules not available: %s", e)
@@ -1303,10 +1394,9 @@ class LaneBackendManager:
             # Exec #3; also removes that fold's silent except-pass, Arch #2).
             # An operator-exported env key still wins at the backend (env >
             # config precedence).
-            replace_kwargs: dict[str, Any] = {"cloud_enabled": True}
+            llm_config = open_for_cloud(llm_config)
             if primary.api_key:
-                replace_kwargs["api_key"] = primary.api_key
-            llm_config = dataclasses.replace(llm_config, **replace_kwargs)
+                llm_config = dataclasses.replace(llm_config, api_key=primary.api_key)
 
         if "MAXIM_LLM_N_GPU_LAYERS" not in os.environ:
             try:
@@ -1324,6 +1414,7 @@ class LaneBackendManager:
             llm_config = _inject_placement_tail(llm_config, cfg.placement[1:], lane_name=cfg.name, logger=logger)
         else:
             llm_config = self._maybe_inject_cloud_fallback(cfg, llm_config)
+        llm_config = with_cloud_settings(llm_config)
 
         # Plan 4 C4: inject drain constraint so drained mesh nodes are
         # skipped during dispatch. Returns None (no-op) for non-mesh
@@ -1383,7 +1474,7 @@ class LaneBackendManager:
             return llm_config
 
         try:
-            from maxim.models.language.config import get_profile
+            from maxim.models.language.config import get_profile, open_for_cloud
         except Exception:
             return llm_config
 
@@ -1418,20 +1509,7 @@ class LaneBackendManager:
             priority.append("cloud-fallback")
         routing["provider_priority"] = priority
 
-        # Apply session budget override if set
-        budget = os.environ.get("MAXIM_CLOUD_SESSION_BUDGET", "").strip()
-        if budget:
-            try:
-                routing["max_session_cost"] = float(budget)
-            except ValueError:
-                pass
-
-        return dataclasses.replace(
-            llm_config,
-            cloud_enabled=True,
-            providers=providers,
-            routing=routing,
-        )
+        return open_for_cloud(dataclasses.replace(llm_config, providers=providers, routing=routing))
 
     def _build_remote_backend(
         self, cfg: LaneConfig, primary: ProviderPlacement | None = None, kind: str | None = None
@@ -1453,7 +1531,12 @@ class LaneBackendManager:
         standalone/test callers, who get fresh derivations.
         """
         try:
-            from maxim.models.language.config import load_llm_config
+            from maxim.models.language.config import (
+                load_llm_config,
+                open_for_cloud,
+                saved_llm_profile,
+                with_cloud_settings,
+            )
             from maxim.models.language.router import LLMRouter
         except Exception as e:
             logger.warning("LLM modules not available for remote lane %s: %s", cfg.name, e)
@@ -1465,8 +1548,10 @@ class LaneBackendManager:
             kind = self._classify(cfg)
         try:
             # The build's profile (#1538): the lane's prompt format, stop tokens, sampling and fallback window are the
-            # model's it serves, not the session's.
-            base = load_llm_config(profile_override=self.profile_override)
+            # model's it serves, not the session's. The GPU-less default is for a model that runs here: a leader gets
+            # neither its name nor its context window.
+            unpinned = _serves_cpu_default(self.profile_override)
+            base = load_llm_config(profile_override=saved_llm_profile() if unpinned else self.profile_override)
         except Exception as e:
             logger.warning("Failed to load LLM config for remote lane %s: %s", cfg.name, e)
             return None
@@ -1558,8 +1643,10 @@ class LaneBackendManager:
                 # long-context window is unreachable by construction).
                 n_ctx=(_served if _served > 0 else base.n_ctx),
                 # Self-hosted is not cloud; cloud lanes still require cloud_enabled.
-                cloud_enabled=(True if kind == "cloud" else base.cloud_enabled),
             )
+            if kind == "cloud":
+                # A peer lane is always on; a cloud one obeys the operator's off-switches (#2043).
+                remote_cfg = open_for_cloud(dataclasses.replace(remote_cfg, enabled=base.enabled))
         except Exception as e:
             logger.warning("Failed to build remote lane config for %s: %s", cfg.name, e)
             return None
@@ -1570,6 +1657,7 @@ class LaneBackendManager:
         # no-op.
         if cfg.placement:
             remote_cfg = _inject_placement_tail(remote_cfg, cfg.placement[1:], lane_name=cfg.name, logger=logger)
+        remote_cfg = with_cloud_settings(remote_cfg)
 
         try:
             return LLMRouter(remote_cfg)
@@ -1599,6 +1687,30 @@ def _config_placement_to_runtime(entry: Any, *, where: str) -> ProviderPlacement
     )
     validate_placement_coherence(p, where=where)
     return p
+
+
+def _warn_cloud_over_leader(log: Any | None, *, profile: str | None, capabilities: Any | None = None) -> None:
+    """Say that a saved cloud model can be used instead of the configured leader, unless the caller named the model of
+    this build. The rule is ``leader_report.cloud_model_over_leader``."""
+    from maxim.exceptions import ConfigurationError
+    from maxim.runtime.config_loader import get_config
+    from maxim.runtime.leader_report import cloud_report
+
+    if profile:
+        return
+    try:
+        config = get_config()
+    except (ConfigurationError, OSError):
+        return  # the config reader reports it
+    found = cloud_report(config, capabilities)
+    if found is not None:
+        (log or logging.getLogger(__name__)).warning(
+            "Lane 'large' can send text to a cloud provider (%s) instead of the configured leader: %s names that "
+            "cloud model. If you meant to use only the leader, %s",
+            found.model,
+            found.named_in,
+            found.fix,
+        )
 
 
 def _apply_config_placements(
@@ -1890,18 +2002,10 @@ def _inject_placement_tail(
             priority.append(key)
         any_cloud = any_cloud or is_cloud
     routing["provider_priority"] = priority
-    budget = os.environ.get("MAXIM_CLOUD_SESSION_BUDGET", "").strip()
-    if budget:
-        try:
-            routing["max_session_cost"] = float(budget)
-        except ValueError:
-            pass
-    return dataclasses.replace(
-        llm_config,
-        providers=providers,
-        routing=routing,
-        cloud_enabled=(llm_config.cloud_enabled or any_cloud),
-    )
+    from maxim.models.language.config import open_for_cloud
+
+    compiled = dataclasses.replace(llm_config, providers=providers, routing=routing)
+    return open_for_cloud(compiled) if any_cloud else compiled
 
 
 def _refuse_unserved_cloud_lane_env() -> None:
@@ -2245,6 +2349,10 @@ def _apply_local_llm_override(
     +---------------------------+-------------------------------------+
     | No ``--llm``, peer config | Peer wins (unchanged behavior).     |
     +---------------------------+-------------------------------------+
+    | No ``--llm``, no GPU      | Peer wins. The GPU-less default     |
+    | + peer config             | serves only if the leader is        |
+    |                           | dropped as unreachable.             |
+    +---------------------------+-------------------------------------+
 
     Scoped to the ``large`` tier by design. Medium/small lanes do not
     have remote_url set today; if a future feature distributes them
@@ -2271,6 +2379,12 @@ def _apply_local_llm_override(
     target_lane = "large"
     cfg = out.get(target_lane)
     if cfg is None:
+        return lane_configs
+
+    # The GPU-less default is Maxim's pick for a model that runs here, not the operator's "run it here". Offline no
+    # leader can be dialled, so there it still serves.
+    on_leader = cfg.placement[0].origin is Origin.PEER if cfg.placement else bool(cfg.remote_url)
+    if on_leader and _serves_cpu_default(profile) and not _offline.is_offline():
         return lane_configs
 
     # Phase 3c: if the lane carries an explicit placement (config.json /
@@ -2669,6 +2783,15 @@ def build_primary_router(
     # drops the remote_url so auto-spawn can take over instead of failing
     # every request with a connection error.
     lane_configs = _validate_remote_urls(lane_configs, logger)
+    if _give_dropped_leader_lane_the_cpu_default(lane_configs, profile):
+        lane_configs = _ensure_lane_profiles_available(  # the lane was remote when the preflight above ran
+            lane_configs,
+            capabilities,
+            logger,
+            declined_out=_declined,
+            interactive=interactive,
+            large_declined_out=_large_declined,
+        )
 
     # Auto-spawn a local llama-cpp-server if:
     #  - GPU is available
@@ -2812,6 +2935,7 @@ def _primary_router_and_manager(
     # llama-cpp-server. For a derived lane this yields [<spawned/derived primary>,
     # CLOUD]; the tail-injection then builds the fallback once.
     lane_configs = _apply_cloud_fallback_override(lane_configs, logger, _has_peer_config)
+    _warn_cloud_over_leader(logger, profile=profile, capabilities=capabilities)
 
     fn_router = _function_router_for(lane_configs, _llm_json_func_config)
 
@@ -2896,6 +3020,16 @@ def _probe_freshness_s(outcome: str, ttl_s: float) -> float:
     if outcome in ("ok", "auth_rejected"):
         return ttl_s
     return min(ttl_s, probe_cache.ttl_for_outcome(outcome))
+
+
+def _give_dropped_leader_lane_the_cpu_default(lane_configs: dict[str, Any], profile: str | None) -> bool:
+    """On a GPU-less box, name the default model on the large lane whose unreachable leader was just dropped: with no
+    model it is no primary, and a ``--cloud-fallback`` tail has nothing to follow. In place; True when it did."""
+    cfg = lane_configs.get("large")
+    if cfg is None or cfg.placement or cfg.remote_url or cfg.model_profile or not _serves_cpu_default(profile):
+        return False
+    lane_configs["large"] = dataclasses.replace(cfg, model_profile=CPU_DEFAULT_PROFILE)
+    return True
 
 
 def _validate_remote_urls(lane_configs: dict[str, Any], logger: Any | None) -> dict[str, Any]:
@@ -3222,6 +3356,60 @@ def _auto_spawn_profile(infer_cfg: Any, profile: str | None, logger: Any | None)
     return effective_profile
 
 
+def _auto_spawn_model(effective_profile: str, infer_cfg: Any, logger: Any | None) -> tuple[str, str] | None:
+    """The profile's GGUF path and prompt style, or None (warned) when there is no file to serve."""
+    # Resolve the profile's GGUF path
+    try:
+        from maxim.models.language.config import load_llm_config
+
+        profile_cfg = load_llm_config(profile_override=effective_profile)
+        model_path = getattr(profile_cfg, "model_path", "")
+    except Exception as e:
+        if logger is not None:
+            logger.warning("Auto-spawn: failed to resolve model profile %r: %s", effective_profile, e)
+        return None
+    if not model_path or not Path(model_path).is_file():
+        if logger is not None:
+            logger.warning(
+                "Auto-spawn skipped: GGUF file not found at %s (profile=%s). "
+                "Run: maxim --list-models to see download status, or set MAXIM_LLM_PROFILE.",
+                model_path,
+                infer_cfg.model_profile,
+            )
+        return None
+    return model_path, profile_cfg.prompt_style
+
+
+def _auto_spawn_chat_format(
+    model_path: str, prompt_style: str, lane_profile: str, role: str, logger: Any | None
+) -> Any | None:
+    """The server's chat format (#2071), or None (reported) when none fits: the lane then runs its own profile in
+    process, where the prompt is built from that profile's style. Never a guess at ChatML."""
+    from maxim.exceptions import ServerChatFormatError
+    from maxim.runtime.server_chat_format import resolve_server_chat_format
+
+    try:
+        return resolve_server_chat_format(model_path, prompt_style)
+    except ServerChatFormatError as e:
+        if logger is not None:
+            logger.warning("Auto-spawn skipped, falling back to in-process inference with %s: %s", lane_profile, e)
+            if role == "leader":
+                logger.error("This leader has no model server, so peers get no model. Restart it with another model.")
+        return None
+
+
+def _warn_reused_chat_format(model_path: str, prompt_style: str, port: int, logger: Any | None) -> None:
+    """Warn when a server this process did not start may be sending the model the wrong format (#2071)."""
+    ours = _server_mod._active_spawner
+    if logger is None or (ours is not None and ours.is_running and ours.base_url == f"http://127.0.0.1:{port}/v1"):
+        return
+    from maxim.runtime.server_chat_format import reused_server_warning
+
+    message = reused_server_warning(model_path, prompt_style, port)
+    if message:
+        logger.warning("%s", message)
+
+
 def _maybe_auto_spawn_server(
     capabilities: Any,
     lane_configs: dict[str, Any],
@@ -3285,24 +3473,10 @@ def _maybe_auto_spawn_server(
 
     effective_profile = _auto_spawn_profile(infer_cfg, profile, logger)
 
-    # Resolve the profile's GGUF path
-    try:
-        from maxim.models.language.config import load_llm_config
-
-        profile_cfg = load_llm_config(profile_override=effective_profile)
-        model_path = getattr(profile_cfg, "model_path", "")
-    except Exception as e:
-        logger.warning("Auto-spawn: failed to resolve model profile %r: %s", effective_profile, e)
+    resolved_model = _auto_spawn_model(effective_profile, infer_cfg, logger)
+    if resolved_model is None:
         return lane_configs
-    if not model_path or not Path(model_path).is_file():
-        if logger is not None:
-            logger.warning(
-                "Auto-spawn skipped: GGUF file not found at %s (profile=%s). "
-                "Run: maxim --list-models to see download status, or set MAXIM_LLM_PROFILE.",
-                model_path,
-                infer_cfg.model_profile,
-            )
-        return lane_configs
+    model_path, prompt_style = resolved_model
 
     # Decide bind host + port from role
     try:
@@ -3331,6 +3505,7 @@ def _maybe_auto_spawn_server(
     existing_url = f"http://127.0.0.1:{port}/v1"
     decision = _existing_server_decision(existing_url, port, api_key, model_path, effective_profile, logger)
     if decision == "reuse":
+        _warn_reused_chat_format(model_path, prompt_style, port, logger)
         return _route_to_reused_server(
             lane_configs, _infer_tier, infer_cfg, existing_url, port, api_key, effective_profile, sources_out, logger
         )
@@ -3364,8 +3539,12 @@ def _maybe_auto_spawn_server(
         logger=logger,
     )
 
+    chat_format = _auto_spawn_chat_format(model_path, prompt_style, infer_cfg.model_profile, role_decision.role, logger)
+    if chat_format is None:
+        return lane_configs
     spawner = LocalServerSpawner(
         model_path=model_path,
+        chat_format=chat_format,
         port=port,
         bind_host="127.0.0.1",
         n_ctx=resolved_n_ctx,
@@ -3634,6 +3813,7 @@ def _start_swap_server(
     *,
     cfg: Any,
     model_path: str,
+    chat_format: Any,
     api_key: str,
     port: int,
     logger_obj: Any | None,
@@ -3662,6 +3842,7 @@ def _start_swap_server(
         n_ctx = _estimate_swap_n_ctx(cfg, fallback=8192)
     spawner = LocalServerSpawner(
         model_path=model_path,
+        chat_format=chat_format,
         port=port,
         bind_host=bind_host,
         n_ctx=n_ctx,
@@ -3738,12 +3919,18 @@ def swap_llm_server(
 
         previous_model = _server_mod._active_model or "none"
 
+        # Before the running server stops: a model no chat format fits is refused while the old one serves (#2071).
+        from maxim.runtime.server_chat_format import resolve_server_chat_format
+
+        chat_format = resolve_server_chat_format(model_path, cfg.prompt_style)
+
         _drain_in_flight_requests(deadline_s=5.0, in_flight=in_flight)
         _stop_active_server(logger)
 
         spawner, startup_s, n_ctx = _start_swap_server(
             cfg=cfg,
             model_path=model_path,
+            chat_format=chat_format,
             api_key=api_key,
             port=port,
             logger_obj=logger,

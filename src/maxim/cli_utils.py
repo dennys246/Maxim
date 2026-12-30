@@ -135,6 +135,9 @@ def normalize_args(args: argparse.Namespace) -> None:
     cloud_lane = getattr(args, "cloud_lane", None)
     cloud_budget = getattr(args, "cloud_budget", None)
 
+    if cloud_budget is not None:  # on its own too: it caps --llm's cloud model and a configured placement (#2043)
+        os.environ["MAXIM_CLOUD_SESSION_BUDGET"] = str(cloud_budget)
+
     if cloud_lane:
         from maxim.exceptions import CloudLaneUnserved
         from maxim.runtime.config_loader import SERVED_LANE_TIERS
@@ -170,11 +173,7 @@ def normalize_args(args: argparse.Namespace) -> None:
             lane_name, model_name = cloud_lane
             resolved = normalize_llm_profile(model_name)
             os.environ[f"MAXIM_CLOUD_LANE_{lane_name.strip().upper()}_MODEL"] = resolved
-        if cloud_budget is not None:
-            os.environ["MAXIM_CLOUD_SESSION_BUDGET"] = str(cloud_budget)
-
         os.environ.setdefault("MAXIM_LLM_CLOUD_ENABLED", "1")
-        os.environ.setdefault("MAXIM_LLM_REDACTION_POLICY", "standard")
         current_max = int(os.environ.get("MAXIM_MAX_CLOUD_LANES", "0"))
         needed = sum(1 for x in [cloud_fallback, cloud_lane] if x)
         if current_max < needed:
@@ -310,8 +309,7 @@ def configure_cloud_solo_auto_detect(logger: logging.Logger) -> None:
 
     Sets ONLY env vars that are not already set (operator overrides
     always win). Where ``config.json`` sets the field, it exports THAT
-    value rather than its own default: the cloud gates are read only from
-    the environment at runtime, so skipping would silently drop the
+    value rather than its own default, so an implicit default never hides the
     operator's ``maxim config set`` value (#1030). Each implicit set logs
     INFO so the auto-config is visible.
 
@@ -379,18 +377,26 @@ def configure_cloud_solo_auto_detect(logger: logging.Logger) -> None:
         logger.info("C7a auto-detect skipped: config.json sets llm.profile=%s (not a cloud profile)", configured)
         return
 
+    from maxim.runtime.lane_backends import record_auto_detect_env
+
     # Pick the highest-priority available profile
     chosen_env, chosen_profile = available[0]
     n_keys_present = len(available)
 
     # Apply the implicit defaults — only if the environment does not set them, and config.json's own value where
-    # it sets one (the runtime reads these gates from the environment only).
-    def _setdefault_with_log(name: str, field_path: str, default: str) -> None:
+    # it sets one.
+    # ``default=None`` exports nothing: a default spend cap in the env would read as the operator's choice and raise
+    # a lower one set in llm.json (#2043).
+    def _setdefault_with_log(name: str, field_path: str, default: str | None) -> None:
         if os.environ.get(name, "").strip():
             return
         configured_value = _config_value(field_path)
         value = default if configured_value is None else _env_text(configured_value)
+        if value is None:
+            return
         os.environ[name] = value
+        if name not in ("MAXIM_LLM_REDACTION_POLICY", "MAXIM_CLOUD_SESSION_BUDGET"):  # limits stay with a leader too
+            record_auto_detect_env(name, value)
         logger.info(
             "C7a auto-detect (solo + %s present): %s=%s%s",
             chosen_env,
@@ -403,7 +409,7 @@ def configure_cloud_solo_auto_detect(logger: logging.Logger) -> None:
     _setdefault_with_log("MAXIM_LLM_CLOUD_ENABLED", "cloud.enabled", "1")
     _setdefault_with_log("MAXIM_MAX_CLOUD_LANES", "cloud.max_lanes", str(min(n_keys_present, 3)))
     _setdefault_with_log("MAXIM_LLM_REDACTION_POLICY", "cloud.redaction_policy", "standard")
-    _setdefault_with_log("MAXIM_CLOUD_SESSION_BUDGET", "cloud.session_budget_usd", "5.0")
+    _setdefault_with_log("MAXIM_CLOUD_SESSION_BUDGET", "cloud.session_budget_usd", None)
     llm_profile_was_set = bool(os.environ.get("MAXIM_LLM_PROFILE", "").strip())
     _setdefault_with_log("MAXIM_LLM_PROFILE", "llm.profile", chosen_profile)
     if not llm_profile_was_set:  # who chose it, for a reader of the plan (maxim embody, #1806 PR 2b-ii delta review)
@@ -461,24 +467,21 @@ def configure_cpu_fallback_model(logger: logging.Logger, home_dir: str = "data")
         return
 
     os.environ.setdefault("MAXIM_LLM_N_GPU_LAYERS", "0")
-    from maxim.runtime.lane_backends import apply_llm_profile_pin
+    from maxim.runtime.lane_backends import CPU_DEFAULT_PROFILE, apply_llm_profile_pin, export_cpu_default_profile
 
     if apply_llm_profile_pin():  # the operator's profile (environment or maxim config) stands; nothing to announce
         return
     logger.warning(
-        "No GPU detected; falling back to smaller model (smollm-1.7b-instruct) "
-        "with CPU inference. Performance may be reduced."
+        "No GPU detected; the local model defaults to the smaller %s, with CPU inference. Performance may be reduced.",
+        CPU_DEFAULT_PROFILE,
     )
     print(
-        "  INFO: No GPU detected — using smollm-1.7b-instruct (CPU mode).\n"
+        f"  INFO: No GPU detected — the local model defaults to {CPU_DEFAULT_PROFILE} (CPU mode).\n"
         "  For better results, set a cloud API key (e.g. export ANTHROPIC_API_KEY=...)\n"
         "  or install GPU support: pip install 'pymaxim[llm-torch]'",
         file=sys.stderr,
     )
-    # The served model on a GPU-less box comes from load_llm_config, whose only input for this default is the env, so
-    # it reads as the operator's pin: offline a missing default refuses by name (owner decision V31, fail closed).
-    # A GPU-less router built from the lane system, where it could fall back, is #1737.
-    os.environ["MAXIM_LLM_PROFILE"] = "smollm-1.7b-instruct"
+    export_cpu_default_profile()
 
 
 def reexec_with_mode(args: argparse.Namespace, *, mode: str) -> None:
@@ -565,7 +568,9 @@ def reexec_with_mode(args: argparse.Namespace, *, mode: str) -> None:
         argv.append("--enable-embeddings")
     if operational:
         argv.extend(["--operational-mode", operational])
-    os.execve(sys.executable, argv, child_env())  # not execv: see maxim.utils.child_env (#1593)
+    from maxim.runtime.lane_backends import restart_environ
+
+    os.execve(sys.executable, argv, child_env(restart_environ()))  # not execv: see maxim.utils.child_env (#1593)
 
 
 # Memory targets for --clear-memory, as glob patterns relative to the data home (``utils/paths.py::data_home``).

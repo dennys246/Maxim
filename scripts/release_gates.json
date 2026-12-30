@@ -468,8 +468,26 @@
           "id": "932.resume-sim",
           "ref": "#932",
           "scope": "The orchestrator's --resume-sim lookup goes through utils/paths.py::resolve_run_dir: an unknown session id is an error, and the lookup creates no directory.",
-          "evidence": [],
-          "red_gate": null
+          "evidence": [
+            "tests/unit/test_resume_sim_932.py::test_the_restore_and_the_prompt_read_one_directory",
+            "tests/unit/test_resume_sim_932.py::test_a_prefix_of_several_sessions_is_an_error",
+            "tests/unit/test_resume_sim_932.py::test_the_lookup_creates_no_directory",
+            "tests/unit/test_resume_sim_932.py::test_load_session_creates_no_directory",
+            "tests/unit/test_resume_sim_932.py::test_a_folder_that_is_not_a_session_is_refused",
+            "tests/unit/test_resume_sim_932.py::test_the_lookup_creates_no_data_home",
+            "tests/unit/test_resume_sim_932.py::test_a_prefix_skips_a_folder_that_is_not_a_session",
+            "tests/unit/test_resume_sim_932.py::test_the_restore_refuses_an_unknown_session",
+            "tests/unit/test_resume_sim_932.py::test_the_cli_refuses_an_unknown_resume_session",
+            "tests/unit/test_resume_sim_932.py::test_the_cli_refuses_resume_sim_on_a_sim_that_drops_it",
+            "tests/unit/test_resume_sim_932.py::test_an_early_dispatch_refuses_resume_sim",
+            "tests/unit/test_resume_sim_932.py::test_an_early_dispatch_refuses_goal_too",
+            "tests/unit/test_resume_sim_932.py::test_the_goal_paths_still_take_resume_sim",
+            "tests/unit/test_resume_sim_932.py::test_an_unknown_session_is_refused_before_any_model_is_built"
+          ],
+          "red_gate": {
+            "commit": "473ba1328ea11c5729aae8eaa6a6268b47f7dc71",
+            "nodeid": "tests/unit/test_resume_sim_932.py::test_the_restore_and_the_prompt_read_one_directory"
+          }
         },
         {
           "id": "1288.tool_dispatch-conversation",

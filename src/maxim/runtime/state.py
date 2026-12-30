@@ -7,14 +7,15 @@ import time
 from dataclasses import dataclass, field
 from typing import Any
 
+from maxim.turn.observation import CLI_INPUT_TYPED_BY  # noqa: F401
 from maxim.utils.atomic_io import atomic_write_json
 from maxim.utils.net import redact_urls
 
 # The local interactive CLI reader's own slot (``loop_perception``'s comment on ``LOCAL_CLI_LOCK``; #1342 item 2), and
 # the sim adapter's "a person typed this" note on an observation (``sim_adapter._operator_origin``, #1944). Defined
-# once, here: every writer, reader and filter imports them.
+# once: the slot here, the note in ``maxim.turn.observation`` with the binder that reads it (B2 #1352), re-exported
+# here; every writer, reader and filter imports them from here.
 LOCAL_CLI_SLOT = "pending_local_cli_input"
-CLI_INPUT_TYPED_BY = "cli_input_typed_by"
 
 
 def _forget_origins(data: dict[str, Any]) -> None:

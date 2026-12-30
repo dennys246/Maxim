@@ -903,11 +903,12 @@ def consented_router(
     :data:`LLM_DISABLED` for a config whose LLM is switched off (checked here, once, for every caller; #1680). Never
     prints.
     """
+    from maxim.models.language.config import with_cloud_settings
     from maxim.models.language.router import LLMRouter
 
     if not llm_config.enabled:
         return None, LLM_DISABLED
-    router = LLMRouter(llm_config)
+    router = LLMRouter(with_cloud_settings(llm_config))
     cause = router_model_problem(router, interactive=interactive, declined=declined, logger=logger)
     return (router, None) if cause is None else (None, cause)
 

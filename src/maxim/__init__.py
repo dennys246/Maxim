@@ -13,7 +13,7 @@ Public API (verb-based):
     maxim.introspect("causal")   # alias for observe
 """
 
-__version__ = "1.3.6"
+__version__ = "1.3.7"
 
 
 def _self_engage_offline() -> None:
@@ -98,6 +98,10 @@ _API_TYPES = {
     "StoreOverwriteRefused": "maxim.exceptions",
     # Leaf, exported because a stable verb raises it: load.session() on an ambiguous ID or prefix (#932).
     "RunDirAmbiguous": "maxim.exceptions",
+    # Leaf, exported because a stable verb raises it: imagine(resume=) on a session that does not exist (#932).
+    "RunDirNotFound": "maxim.exceptions",
+    # Leaf, exported because a stable verb raises it: imagine(resume=) whose saved memory does not load (#2066).
+    "ResumeStoreUnloadable": "maxim.exceptions",
     "PlanningError": "maxim.exceptions",
     "HardwareError": "maxim.exceptions",
     "MaximRuntimeError": "maxim.exceptions",
@@ -164,6 +168,8 @@ __all__ = [
     "MemoryCorruptionError",
     "StoreOverwriteRefused",
     "RunDirAmbiguous",
+    "RunDirNotFound",
+    "ResumeStoreUnloadable",
     "PlanningError",
     "HardwareError",
     "MaximRuntimeError",

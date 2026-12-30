@@ -703,7 +703,8 @@ def _inject_opening(
 
     The resume and the carry come from ``resume_record``, :func:`_restore_aut_from_session`'s stamp: ``None`` when
     the run is neither, a ``via`` on a ``/new`` carry (which injects the kickoff, not a resume prompt; any ``via``
-    reads as a carry, as in ``report.resume_stamp``), and ``requested`` naming the session either way."""
+    reads as a carry, as in ``report.resume_stamp``), and ``requested`` naming the session either way. The prior report
+    is read from the stamp's ``state_dir``, the directory the stores came from (#932)."""
     from maxim.simulation.run_evidence import for_start
     from maxim.simulation.sim_logger import display_status
     from maxim.utils.input_source import InputSource
@@ -711,7 +712,8 @@ def _inject_opening(
     carried = resume_record is not None and resume_record.get("via") is not None  # as report.resume_stamp reads it
     resume_session = None if resume_record is None or carried else resume_record["requested"]
     tools_block = _narrator_tools_block(orch_registry)
-    prior = _read_resume_report_at(resume_session) if resume_session else None
+    # The report comes from the directory the store restore resolved: one answer for both (#932).
+    prior = _read_resume_report_at(resume_record["state_dir"]) if resume_session and resume_record else None
     if resume_session and resume_record is not None:
         # An empty report resolved its directory but loads nothing, as before (#1003's stamp keeps the directory).
         resume_record.update(
@@ -722,7 +724,7 @@ def _inject_opening(
         prior = None
     if resume_session:
         if prior is None:
-            logger.warning("Resume session '%s' not found, starting fresh", resume_session)
+            logger.warning("Resume session '%s' has no readable report: the narrator starts fresh", resume_session)
     record = for_start(start_provenance)
     if record is not None:
         record.record_origin(adopted=adopted, carried=carried, resume=resume_record, prior=prior)
@@ -977,6 +979,32 @@ def _refuse_a_stop_then_reset_llm_cancellation() -> None:
         reset_shutdown()
     except Exception as e:
         logger.debug("Failed to reset LLM cancellation at sim start: %s", e)
+
+
+def _refuse_unknown_resume(resume_session: str | None) -> None:
+    """A ``--resume-sim`` session must resolve (``utils/paths.py::resolve_sim_session``), here at the run's entry, for
+    every caller (the CLI, the Python API, curriculum stages, Roy's ``from_priming`` arm), before any model is built:
+    an unknown one raises ``RunDirNotFound`` and a prefix of several sessions ``RunDirAmbiguous`` (#932, owner
+    2026-12-23; it used to warn and start fresh). The store restore then resolves it to the directory both the stores
+    and the resume prompt read."""
+    if resume_session:
+        from maxim.utils.paths import resolve_sim_session
+
+        resolve_sim_session(resume_session)
+
+
+def _adopt_early(*, persistent_agent: Any, entity_ref: str | None, setup_abort: Any) -> _AdoptedAgent | None:
+    """HANDLE seam (a): adopt an injected persistent agent EARLY, so a mis-built instance fails loud and first, before
+    any heavy construction (LLM router, sandbox). The adopted bindings replace the sim_aut factory path. ``None`` when
+    no agent was injected. Moved verbatim out of ``start_simulation_mode`` (rule T, #932)."""
+    if persistent_agent is None:
+        return None
+    if entity_ref is not None:
+        raise ValueError(
+            "entity_ref is incompatible with persistent_agent — a persistent agent owns its "
+            "embodiment (declare it at AgentConfig.embodiment_ref when building the handle)"
+        )
+    return _adopt_persistent_agent(persistent_agent, setup_abort.writers)
 
 
 def _begin_session(
@@ -1349,18 +1377,8 @@ def start_simulation_mode(
         setup_abort=setup_abort, scenario_objects=(dm_campaign, pre_campaign_turns)
     )
 
-    # ── HANDLE seam (a): adopt an injected persistent agent EARLY ────────
-    # Validation is loud + first so a mis-built instance fails before any
-    # heavy construction (LLM router, sandbox). The adopted bindings replace
-    # the sim_aut factory path below.
-    _adopted: _AdoptedAgent | None = None
-    if persistent_agent is not None:
-        if entity_ref is not None:
-            raise ValueError(
-                "entity_ref is incompatible with persistent_agent — a persistent agent owns its "
-                "embodiment (declare it at AgentConfig.embodiment_ref when building the handle)"
-            )
-        _adopted = _adopt_persistent_agent(persistent_agent, setup_abort.writers)
+    _refuse_unknown_resume(resume_session)
+    _adopted = _adopt_early(persistent_agent=persistent_agent, entity_ref=entity_ref, setup_abort=setup_abort)
     _aut_agent_id = _adopted.agent_id if _adopted is not None else "sim_aut"
     if _adopted is not None:
         setup_abort.arm(RESTORE_ADOPTED_LEASE, _adopted, _adopted.registry, _aut_agent_id)

@@ -15,7 +15,7 @@ This page lists what is **stable** in pymaxim 1.0 and what is **experimental**. 
 |---|---|---|
 | `maxim.configure(...)` | ✅ | Logging + display settings. Keyword-only. |
 | `maxim.run(...)` | ✅ | Blocking agentic-cycle entry point. `goal` seeds canonical ingress but does not auto-stop the loop; `goal=None` installs no stdin reader. One call may be active per process. `robot` wakes the selected controller for direct motion and requires `headless=False`; full capture/vision/DoA remain on the CLI runtime. Its path-taking file tools (`read_file`, `write_file`, `edit_file`, `glob`, `search_code`, the git tools) refuse any path outside the run's workspace, `<home>/.maxim_workspace` (`home_dir`, default `~/.maxim`): not the process working directory, not the home's own stores and config (#1342). `bash` and `execute_file` are confined only by their working directory (a shell command, or the file's code, can reach any absolute path), and `maxim.run`'s passive mode refuses both. |
-| `maxim.imagine(...) -> Session` | ✅ | Generative simulation. Returns persistent Session. |
+| `maxim.imagine(...) -> Session` | ✅ | Generative simulation. Returns persistent Session. `resume=` takes a session ID, a path, or a prefix of exactly one session; an unknown one raises `maxim.RunDirNotFound` and a prefix of several `maxim.RunDirAmbiguous`, before any model is built (#932); a memory store the session saved that fails to load raises `maxim.ResumeStoreUnloadable` during setup, before the first turn (#2066). |
 | `maxim.connect(robot_type, ...) -> RobotController` | ✅ | Robot registry connection. **Unpinned**: robots.yaml and its `hardware_id:` pins are not read, so no identity check runs, and the log says so (#1806). |
 | `maxim.diagnose(...) -> DiagnosticReport` | ✅ | Local + peer diagnostics. |
 | `maxim.observe(subsystem, ...)` | ✅ | Cognitive subsystem inspection. |
@@ -78,7 +78,9 @@ document it as their raise type, `StoreOverwriteRefused` (#939), which a store's
 over a file it never read and `create.hippocampus` / `create.atl` raise at construction over an existing file
 (#1071) (also catchable as `MaximMemoryError` or `FileExistsError`), and
 `RunDirAmbiguous` (#932), which `load.session()` raises for an ID or prefix naming more than one session
-(also catchable as `MaximMemoryError` or `ValueError`):
+(also catchable as `MaximMemoryError` or `ValueError`), and `ResumeStoreUnloadable` (#2066), which
+`imagine(resume=)` raises when a memory store the session saved fails to load, during setup and before the first turn (also catchable
+as `MaximMemoryError` or `RuntimeError`):
 
 | Symbol | Stable | Notes |
 |---|---|---|

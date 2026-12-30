@@ -52,6 +52,7 @@ FILES=(
     src/maxim/simulation/sim_aut_build.py
     src/maxim/bridges/
     src/maxim/planning/
+    src/maxim/turn/
 )
 
 cd "$(git -C "$(dirname "${BASH_SOURCE[0]}")" rev-parse --show-toplevel)"

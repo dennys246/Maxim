@@ -224,6 +224,51 @@ def test_from_runtime_import_submodule_as_alias_joins_the_scope(tree, monkeypatc
     assert rc == 1 and "runtime/helper.py" in out
 
 
+def test_a_turn_module_the_loop_imports_joins_the_scope(tree, monkeypatch, capsys):
+    """B2 #1352: the turn policy moved out of the loop's modules into ``maxim.turn``; the scope follows it, so a raw
+    mode read there is a rule-A finding, not only rule D's."""
+    monkeypatch.setattr(L, "MIN_SCOPE", SCOPE + 1)
+    add(tree, "src/maxim/turn/helper.py", 'def read(state):\n    return state.data["mode"]')
+    rc, out = run(capsys)  # not imported yet: out of scope
+    assert "[A]" not in out
+    add(tree, "src/maxim/runtime/tool_dispatch.py", "from maxim.turn.helper import read")
+    rc, out = run(capsys)
+    assert rc == 1 and "turn/helper.py" in out and "[A]" in out
+
+
+def test_rule_c_turn_mode_holds_the_accessors_and_loop_state_may_re_export(tree, capsys):
+    """B2 #1352: ``turn/mode.py``'s ``run_mode``/``operational_mode`` may reference ``run_mode``; any other function
+    there may not, and ``loop_state`` may import it only un-aliased."""
+    add(
+        tree,
+        "src/maxim/turn/mode.py",
+        'def run_mode(state):\n    return None\n\n\ndef operational_mode(executor, state):\n    return run_mode(state) or "observe"',
+    )
+    add(tree, "src/maxim/runtime/loop_state.py", "from maxim.turn.mode import run_mode")
+    rc, out = run(capsys)
+    assert "[C]" not in out, out
+    add(tree, "src/maxim/runtime/loop_state.py", "from maxim.turn.mode import run_mode as rm")
+    rc, out = run(capsys)
+    assert rc == 1 and "[C]" in out and "loop_state.py" in out
+    add(tree, "src/maxim/turn/mode.py", "def other(state):\n    return run_mode(state)")
+    rc, out = run(capsys)
+    assert "turn/mode.py" in out and "[C] other" in out
+
+
+@pytest.mark.parametrize(
+    "code",
+    [
+        "from maxim.runtime.helpers import run_mode",  # a plain import, but not of turn.mode's accessor
+        "from .helpers import run_mode",
+        "from ..turn.mode import run_mode",  # relative: only the absolute re-export is the allowed spelling
+    ],
+)
+def test_rule_c_loop_state_may_re_export_run_mode_only_from_turn_mode(tree, capsys, code):
+    add(tree, "src/maxim/runtime/loop_state.py", code)
+    rc, out = run(capsys)
+    assert rc == 1 and "[C]" in out and "loop_state.py" in out, out
+
+
 def test_import_module_with_a_constant_joins_the_scope(tree, monkeypatch, capsys):
     monkeypatch.setattr(L, "MIN_SCOPE", SCOPE + 1)
     add(tree, "src/maxim/runtime/helper.py", 'def read(state):\n    return state.data["mode"]')

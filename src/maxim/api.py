@@ -1052,7 +1052,8 @@ def imagine(
         sandbox: Sandbox backend (``"tmpdir"`` or ``"docker"``).
         max_turns: Maximum simulation turns before auto-finish.
         verbosity: Logging verbosity (0-3).
-        resume: Session ID to resume (loads prior memories).
+        resume: Session to resume (loads prior memories): an ID, a path, or a prefix of exactly one session ID,
+            resolved by ``utils/paths.py::resolve_sim_session`` (#932).
         auto_curate: If True, run auto-curation before the sim to fill
             genre/category coverage gaps via the Asset Foundry.
         curate_genre: Genre for auto-curation (default ``"fantasy"``).
@@ -1060,6 +1061,11 @@ def imagine(
     Returns:
         Session wrapping the SimulationResult with session identity,
         ``observe()``, and ``research()`` methods.
+
+    Raises:
+        RunDirNotFound: ``resume`` names no session (before any model is built; it used to start fresh, #932).
+        RunDirAmbiguous: ``resume`` names more than one directory, or is a prefix of more than one session.
+        ResumeStoreUnloadable: a memory store the ``resume`` session saved fails to load; nothing runs (#2066).
     """
     _engage_offline()  # first, before any subprocess or socket (#1315 item 10)
     from maxim.session import Session
@@ -1276,6 +1282,12 @@ def diagnose(
     Before 1.3.1 this ran without the role the CLI exports at startup, so it skipped the remote-leader
     probe and reported all-passed where ``maxim doctor`` exited 1.
 
+    One difference from ``maxim doctor``, by design: the "Security advisories" row (#1295) never contacts
+    api.github.com from here. It judges the cache ``maxim doctor`` keeps (``<data home>/util/advisory_cache.json``,
+    refreshed at most once per 24 h), so with no cache, or none newer than 7 days, it reports FAIL "could not check"
+    until ``maxim doctor`` runs once with network access. ``maxim config set doctor.advisory_check false`` turns the
+    row off (INFO).
+
     Args:
         peer: Remote peer URL to test (e.g.
             ``"https://maxim.example.com/v1"``).
@@ -1289,7 +1301,8 @@ def diagnose(
     from maxim.doctor.checks import run_all_checks
 
     info = detect_platform()
-    sections = run_all_checks(info, role="peer" if peer else None, peer_url=peer, peer_key=api_key)
+    # Never an outside call from the library (#1295 D10): the advisory row reads the cache `maxim doctor` keeps.
+    sections = run_all_checks(info, role="peer" if peer else None, peer_url=peer, peer_key=api_key, allow_fetch=False)
     return DiagnosticReport(platform=info, sections=sections)
 
 

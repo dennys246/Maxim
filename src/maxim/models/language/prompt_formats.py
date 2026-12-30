@@ -1,5 +1,15 @@
 from __future__ import annotations
 
+# Separator between the byte-stable cacheable prefix and the dynamic remainder
+# inside a ``TOOL_PROMPT|`` payload. ASCII Record Separator (0x1e) — never
+# appears in human-readable prompt text, so it is an unambiguous split point.
+# The router (``LLMRouter._generate_tool_response``) splits on this to route the
+# stable segment into the ``system`` message (where ``cache_control`` lives) and
+# the dynamic segment into the ``user`` message. See
+# docs/plans/archive/prompt_caching_for_cloud_backends.md Phase 1. Moved here from ``agents/prompt_builder.py``
+# (B2, #1352), so the router reads it without loading ``agents``; ``prompt_builder`` re-exports it.
+PROMPT_SEGMENT_DELIMITER = "\x1e"
+
 
 def _mistral_instruct_prompt(system: str, user: str) -> str:
     # Note: llama_cpp adds BOS (<s>) automatically during tokenization.

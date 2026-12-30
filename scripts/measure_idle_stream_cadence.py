@@ -32,20 +32,24 @@ import argparse
 import collections
 import json
 import time
-import urllib.request
+
+from maxim.utils import http
+
+
+def _direct(connect) -> dict:
+    """``proxy=None`` for a websockets that reads proxies (15.0+): the console socket is on this machine, and its
+    stream (turn inputs and replies) must not reach a configured proxy. Older versions never proxy."""
+    import inspect
+
+    return {"proxy": None} if "proxy" in inspect.signature(connect).parameters else {}
 
 
 def warmup(base: str, text: str) -> None:
     """Send one talk turn so a live loop exists to observe."""
-    req = urllib.request.Request(
-        f"{base}/api/run",
-        data=json.dumps({"mode": "talk", "input": text}).encode(),
-        headers={"Content-Type": "application/json"},
-        method="POST",
-    )
     print(f"warmup turn (this costs one real LLM call) → {text!r}")
-    with urllib.request.urlopen(req, timeout=600) as r:
-        print("  ", json.loads(r.read()).get("detail", ""))
+    # through maxim.utils.http, which never sends a loopback request (the prompt) through a proxy
+    reply = http.fetch_url(f"{base}/api/run", method="POST", json={"mode": "talk", "input": text}, timeout=600)
+    print("  ", reply.json().get("detail", ""))
 
 
 def measure(ws_url: str, seconds: float) -> None:
@@ -59,7 +63,7 @@ def measure(ws_url: str, seconds: float) -> None:
     seqs: list[int] = []
     t0 = time.time()
     print(f"listening {seconds:.0f}s (idle — do not interact) …")
-    with connect(ws_url, max_size=None) as ws:
+    with connect(ws_url, max_size=None, **_direct(connect)) as ws:
         while time.time() - t0 < seconds:
             remaining = seconds - (time.time() - t0)
             try:

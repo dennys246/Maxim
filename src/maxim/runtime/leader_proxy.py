@@ -349,6 +349,8 @@ def _resolve_keepalive_interval_s() -> float:
         value = float(raw)
     except (ValueError, TypeError):
         return _PROXY_KEEPALIVE_DEFAULT_INTERVAL_S
+    if value != value:  # "nan" parses but passes both bound checks: invalid input (D9, B2 #1352)
+        return _PROXY_KEEPALIVE_DEFAULT_INTERVAL_S
     if value < _PROXY_KEEPALIVE_MIN_INTERVAL_S:
         return _PROXY_KEEPALIVE_MIN_INTERVAL_S
     if value > _PROXY_KEEPALIVE_MAX_INTERVAL_S:
@@ -3193,7 +3195,9 @@ class _ProxyHandler(BaseHTTPRequestHandler):
             # Re-exec with the original command line
             # execve with child_env: an execv would hand the re-exec'd leader a .pth-rewritten PYTHONPATH with
             # site-packages first, so it could come back importing a stray site-packages maxim (#1593).
-            os.execve(sys.executable, [sys.executable] + sys.argv, child_env())
+            from maxim.runtime.lane_backends import restart_environ
+
+            os.execve(sys.executable, [sys.executable] + sys.argv, child_env(restart_environ()))
 
         t = threading.Thread(target=_do_restart, name="admin.restart", daemon=True)
         t.start()
@@ -3448,6 +3452,16 @@ _server_llm_status: dict[str, Any] | None = None
 def leader_proxy_running() -> bool:
     """True when this process runs the default-port LeaderProxy (the leader's remote recovery surface)."""
     return _leader_proxy_server is not None
+
+
+def peers_have_no_model_server() -> bool:
+    """True when no model server answers this process's LeaderProxy: the leader's own model may be ready in process
+    while every peer request fails (#2071: a model no chat format fits starts no server)."""
+    if _leader_proxy_server is None:
+        return False
+    # start_leader_proxy puts the address on the running server's own handler class, and the probe reads nothing else.
+    handler: Any = _leader_proxy_server.RequestHandlerClass
+    return not handler._probe_upstream_ready(handler)
 
 
 def set_server_llm_status(*, ready: bool, reason: str) -> None:

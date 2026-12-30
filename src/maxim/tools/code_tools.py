@@ -7,7 +7,8 @@ import re
 import subprocess
 from pathlib import Path
 
-from maxim.tools.base import Effect, Tool, ToolErrorKind, ToolOutput
+from maxim.tools.base import NOT_RUN, Effect, Tool, ToolErrorKind, ToolOutput, contained_path
+from maxim.utils.filesystem_policy import link_leads_to_hidden
 from maxim.utils.net import redact_urls
 from maxim.utils.gpu_compat import env_flag as _env_flag
 
@@ -17,6 +18,7 @@ class CodeSearchTool(Tool):
 
     name = "search_code"
     effect = Effect.READ
+    untrusted_output = True  # a repository's text: framed external (#2057)
     description = "Search file contents with regex support"
     input_schema = {
         "pattern": str,
@@ -67,13 +69,24 @@ class CodeSearchTool(Tool):
             files_to_search = sorted(search_root.rglob(glob_pattern))
 
         for file_path in files_to_search:
-            if not file_path.is_file():
-                continue
             # Skip binary files and hidden directories
             if any(part.startswith(".") for part in file_path.relative_to(search_root).parts):
                 continue
+            # A hit is judged by the file it resolves to, and that is the file read. A search root that is a file was
+            # resolved above.
             try:
-                content = file_path.read_text(encoding="utf-8", errors="ignore")
+                if not file_path.is_file():  # raises when the target's directory may not be entered
+                    continue
+                real = file_path.resolve()
+            except (OSError, RuntimeError):  # a link loop raises RuntimeError before Python 3.13
+                continue
+            homes = [str(search_root), *(self._allowed_dirs or [])]
+            if contained_path(str(real), self._allowed_dirs) is None or link_leads_to_hidden(
+                str(file_path), str(real), homes
+            ):
+                continue
+            try:
+                content = real.read_text(encoding="utf-8", errors="ignore")
             except (PermissionError, OSError):
                 continue
 
@@ -108,14 +121,21 @@ class CodeSearchTool(Tool):
             success=True,
             output=f"Found {len(results)} matches in {files_searched} files",
             metadata={"results": results, "files_searched": files_searched},
+            prompt_evidence={
+                "stopped_at_max": len(results) >= max_results,
+                # ``file`` is relative to the search root, which a file searched alone turns into ".".
+                "root": str(search_root.parent if search_root.is_file() else search_root),
+                "only_file": search_root.name if search_root.is_file() else None,
+            },
         )
 
 
 class RunTestsTool(Tool):
-    """Run a test command; the model sees the end of its stdout (counts are not parsed).
+    """Run a test command; the model sees its exit code, stdout and stderr (counts are not parsed).
 
     ``output`` is the last 2,000 characters of stdout; the return code goes to ``metadata`` and the stderr tail to
-    ``error`` (on failure only), neither of which the follow-up prompt renders while ``output`` is a string.
+    ``error`` (on failure only). Learning and memory read those; the follow-up prompt reads the whole streams from
+    ``prompt_evidence`` (#2057, ``turn/tool_evidence.py``).
 
     Contained (#949): it runs in ``tool_workdir(allowed_dirs)`` -- the project when it lies inside the
     mode's ``allowed_dirs``, else ``allowed_dirs[0]`` -- ``test_path`` must resolve inside ``allowed_dirs``,
@@ -126,9 +146,11 @@ class RunTestsTool(Tool):
 
     name = "run_tests"
     effect = Effect.ALL  # spawns a model-chosen argv
+    untrusted_output = True  # a command's text: framed external (#2057)
     description = (
-        "Run a test command; returns the last part of its stdout, where pytest prints its pass/fail summary. "
-        "Counts are not parsed, and stderr and the exit code are not shown"
+        # Its words seed ``LearnedToolIndex``: a dropped one stops a request from finding this tool.
+        "Run a test command; returns its exit code, stderr and stdout, where pytest prints its pass/fail summary in "
+        "the last part. Counts are not parsed, and the middle of a long stream is not shown"
     )
     timeout = 300.0  # 5 minutes for test suites
     input_schema = {
@@ -149,6 +171,7 @@ class RunTestsTool(Tool):
             return ToolOutput(
                 success=False,
                 error="RunTestsTool disabled. Set MAXIM_ALLOW_RUN_TESTS=1 to enable.",
+                prompt_evidence=NOT_RUN,
                 error_kind=ToolErrorKind.PERMISSION_DENIED,
             )
 
@@ -156,7 +179,7 @@ class RunTestsTool(Tool):
         test_path = kwargs.get("test_path")
         timeout = kwargs.get("timeout", 120)
 
-        from maxim.tools.base import contained_path, host_tool_env, tool_workdir
+        from maxim.tools.base import host_tool_env, tool_workdir
 
         workdir = tool_workdir(self._allowed_dirs)
         cmd_parts = command.split()
@@ -201,4 +224,5 @@ class RunTestsTool(Tool):
             error=error_text if not success else None,
             error_kind=ToolErrorKind.EXTERNAL_FAILURE if not success else None,
             metadata={"returncode": result.returncode, "command": " ".join(cmd_parts)},
+            prompt_evidence={"returncode": result.returncode, "stdout": stdout_text, "stderr": stderr_text},
         )

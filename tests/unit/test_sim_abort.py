@@ -481,9 +481,12 @@ def _refusals() -> list[BaseException]:
     from maxim._offline import OfflineRefusal
     from maxim.exceptions import (
         AdventureStillEnding,
+        CloudBudgetInvalid,
         CloudLaneUnserved,
+        ContainmentRootRefused,
         LeaderRefusal,
         LLMRoutingConfigInvalid,
+        ResumeStoreUnloadable,
         SandboxUnavailable,
         StopStillPending,
         UserProfilesInvalid,
@@ -494,10 +497,13 @@ def _refusals() -> list[BaseException]:
         AdventureStillEnding("console_agent"),  # #1866 PR 3
         LeaderRefusal("refused"),
         OfflineRefusal("refused"),
+        ContainmentRootRefused("refused"),  # #1811
         SandboxUnavailable("no sandbox"),  # #1596
         UserProfilesInvalid("invalid"),
         LLMRoutingConfigInvalid("invalid"),
         CloudLaneUnserved("medium", source="--cloud-lane"),  # #1781
+        CloudBudgetInvalid("invalid"),  # #2043
+        ResumeStoreUnloadable("not loaded", session="s", failures={"nac": "ValueError: corrupt"}),  # #2066
         StopStillPending("test", refused="simulation"),
         LocalModelUnavailable("some-model"),
         AutRouterUnavailable("some-aut-model", reason="refused"),
@@ -955,6 +961,7 @@ def test_the_census_finds_every_builder_the_run_hands_its_ledger_to() -> None:
         "_build_aut_agent",
         "_build_aut_llm",
         "_begin_session",
+        "_adopt_early",  # #932: the early persistent-agent adoption, moved out of the run, takes the ledger's writers
     }
 
 

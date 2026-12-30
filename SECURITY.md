@@ -4,8 +4,9 @@
 
 | Version | Supported |
 |---------|-----------|
-| 1.3.2+  | Yes (current) |
-| 1.3.0 – 1.3.1 | No: affected by [GHSA-7qh4-mp34-88v9](https://github.com/dennys246/Maxim/security/advisories/GHSA-7qh4-mp34-88v9) (a leader ran unauthenticated by default). Upgrade each leader on its own machine (see [upgrading](docs/user/upgrading.md#131--132-a-leader-fails-closed)). |
+| 1.3.7+  | Yes (current) |
+| 1.3.2 – 1.3.6 | No: affected by [published advisories](https://github.com/dennys246/Maxim/security/advisories) fixed in 1.3.7 or an earlier release. Upgrade, then follow [Upgrading in the 1.3.7 notes](docs/announcements/release_1_3_7.md#upgrading), which says who must rotate keys or set up their leader again. From 1.3.4 or earlier, also follow the key and Console-token rotation in the [1.3.5 notes](docs/announcements/release_1_3_5.md). |
+| 1.3.0 – 1.3.1 | No: affected by [GHSA-7qh4-mp34-88v9](https://github.com/dennys246/Maxim/security/advisories/GHSA-7qh4-mp34-88v9) (a leader ran unauthenticated by default). Upgrade each leader on its own machine (see [upgrading](docs/user/upgrading.md#131--132-a-leader-fails-closed)), then follow the 1.3.2 – 1.3.6 row. |
 | < 1.3   | No — upgrade  |
 
 ## Reporting a Vulnerability

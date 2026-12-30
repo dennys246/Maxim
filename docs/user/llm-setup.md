@@ -121,7 +121,7 @@ maxim model add my-local --local ~/models/custom.gguf --chat-format llama3_instr
 maxim --llm my-local
 ```
 
-**Chat-format auto-inference.** When `--chat-format` is omitted, Maxim substring-matches the profile name (and HF repo basename) against `qwen`, `llama-3`, `llama-2`, `mixtral`, `mistral`, `phi-3`, `phi-2`, `gemma` to pick a default. If no rule matches, you must supply `--chat-format` explicitly (one of `chatml`, `mistral_instruct`, `llama3_instruct`, `llama2_chat`, `phi3`, `phi`, `gemma`) — Maxim refuses to guess in the no-match case so a wrong template doesn't silently mis-render every prompt.
+**Chat-format auto-inference.** When `--chat-format` is omitted, Maxim substring-matches the profile name (and HF repo basename) against `qwen`, `llama-3`, `llama-2`, `mixtral`, `mistral`, `phi-3`, `phi-2`, `gemma` to pick a default. If no rule matches, you must supply `--chat-format` explicitly (one of `chatml`, `mistral_instruct`, `llama3_instruct`, `llama2_chat`, `phi3`, `phi`, `gemma`) — Maxim refuses to guess in the no-match case so a wrong template doesn't silently mis-render every prompt. A local model server uses the chat template in the model file instead (#2071); this setting decides the prompt when the model runs inside Maxim's own process.
 
 **Manage profiles:**
 
@@ -406,6 +406,19 @@ always use a configured proxy. To keep one backend off every proxy regardless of
 applies. Only `maxim_peer` and `openai` provider entries read the key, and lanes configured with `maxim peer connect`
 or `maxim config set lanes.*` cannot set it.
 
+A proxy can read everything sent to an `http://` server, the prompts and the server's key included. That covers a Maxim
+leader on your network, unless its host is in `NO_PROXY`. The safety review of code is never sent that way: while a
+proxy carries an `http://` leader, the review uses its built-in patterns only. All other calls to the leader still go
+through the proxy. List the leader's host in `NO_PROXY` to send everything to it directly and get the model's review
+back.
+
+### Redirects
+
+Maxim sends a model server marked `allow_local_endpoints` your prompts unredacted, so it never lets that server pass
+them on. A redirect to another scheme, host or port is refused, and the log says where it pointed. If your server
+redirects `http://` to `https://`, or to another address, set `base_url` to the final URL. A redirect to another path on
+the same server works.
+
 ### Auto-spawn (Phase 6) — zero-terminal setup
 
 If you have a GPU and the `[llm-server]` extra installed, Maxim will **automatically launch a llama-cpp-server subprocess** at startup, wire the large lane to it, and shut it down when Maxim exits. No second terminal needed.
@@ -432,6 +445,8 @@ On startup you'll see a banner like:
 - `MAXIM_LANE_LARGE_REMOTE_URL` already set (user pointed at a different server)
 - The profile's GGUF file isn't present locally
 - `llama_cpp.server` isn't installed (missing `[llm-server]` extra)
+- The model file has no usable chat template (#2071). Common phi-2 and Llama 2 files have none. Maxim says so and runs
+  the model in its own process; a leader's peers then get no model until it restarts with another one.
 
 **Config knobs:**
 
@@ -504,13 +519,19 @@ pip install 'llama-cpp-python[server]'
 
 # Serve a model — adjust --model path and --n_gpu_layers to your hardware
 python -m llama_cpp.server \
-    --model ~/models/mistral-7b-instruct-v0.2.Q4_K_M.gguf \
+    --model ~/models/qwen2.5-14b-instruct-q4_k_m.gguf \
     --n_gpu_layers -1 \
     --host 0.0.0.0 \
     --port 8000 \
-    --chat_format chatml \
+    --chat_format chat_template.default \
     --interrupt_requests false
 ```
+
+`--chat_format chat_template.default` uses the chat template stored in the model file. Always name a format: without
+the flag the server guesses, and for some models (Mistral among them) its guess drops the system prompt. Older versions
+of this page gave `chatml` for a Mistral model, which sends it markers it was not trained on (#2071). Some templates
+(Mistral 7B v0.2, Gemma) refuse a system message; let Maxim start the server for those, since it moves the system
+prompt into the first user message. A server left running by Maxim 1.3.7 or older keeps `chatml` until you restart it, and Maxim warns when it reuses one.
 
 `--interrupt_requests false` stops any second request, a `/v1/models` health check included, from cutting a
 running stream short (#1609): the second request waits for the first instead. The server Maxim spawns itself always
@@ -526,8 +547,8 @@ On the client machine, point a lane at the server via environment overrides
 ```bash
 # Quick test — one-shot remote lane
 MAXIM_LANE_LARGE_REMOTE_URL=http://192.168.1.10:8000/v1 \
-MAXIM_LANE_LARGE_REMOTE_MODEL=mistral-7b-instruct-v0.2 \
-maxim --language-model mistral-7b
+MAXIM_LANE_LARGE_REMOTE_MODEL=qwen2.5-14b-instruct \
+maxim --language-model qwen2.5-14b
 ```
 
 Or pin it persistently via `maxim config set`:
@@ -656,10 +677,10 @@ maxim peer test https://maxim.yourdomain.com/v1 --key sk-ant-xxx
 Runs four checks:
 1. DNS resolution
 2. HTTP(S) handshake
-3. `GET /v1/models` (401 → tells you the key is wrong)
+3. `GET /v1/models` (401 → says whether a key was sent: none sent → pass `--key` or use the leader's URL exactly as configured; key sent → it was rejected, re-pair with the current key)
 4. Chat completion round-trip with latency timing
 
-Uses `MAXIM_LANE_LARGE_REMOTE_API_KEY` from env if `--key` isn't passed. Exit code 0 = fully working, 1 = any failure.
+Without `--key`, it sends the key configured for that exact URL (`MAXIM_LANE_LARGE_REMOTE_URL` / `MAXIM_LANE_LARGE_REMOTE_API_KEY`, else config.json's `lanes.large`, written by `maxim peer connect`, else peer.yml), and no key to other URLs. The URL and the key are each read from the environment first, then from config.json, so if you override only the URL, the saved key goes with it. Exit code 0 = fully working, 1 = any failure.
 
 #### Interpreting peer-test failures
 
@@ -907,7 +928,7 @@ If you export a cloud API key without setting any other LLM config, Maxim **auto
 | `MAXIM_LLM_CLOUD_ENABLED` | `1` | |
 | `MAXIM_MAX_CLOUD_LANES` | number of API keys found (max 3) | |
 | `MAXIM_LLM_REDACTION_POLICY` | `standard` | |
-| `MAXIM_CLOUD_SESSION_BUDGET` | `5.0` | USD |
+| `MAXIM_CLOUD_SESSION_BUDGET` | `cloud.session_budget_usd`, if set | USD; otherwise the $5.00 default cap applies |
 | `MAXIM_LLM_PROFILE` | best available profile | e.g. `claude-sonnet` if `ANTHROPIC_API_KEY` set |
 
 Priority order: Anthropic → OpenAI → Google → Groq → Together → Fireworks → Mistral → DeepSeek. The first available key wins the profile choice.

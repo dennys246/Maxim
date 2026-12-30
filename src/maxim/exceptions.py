@@ -155,6 +155,18 @@ class LeaderRefusal(MaximError, RuntimeError):
     """
 
 
+class ContainmentRootRefused(MaximError, RuntimeError):
+    """A file-tool containment root (the ``.maxim_workspace`` folder, or an override root) is a symbolic link.
+
+    Maxim would otherwise take the link's target as an allowed root, so the agent's file tools could read and write
+    outside the working directory (#1811). Raised before any directory is created through the link. A broad
+    ``except Exception`` around STARTING a run must re-raise it: a refused root is not a startup failure to degrade
+    around. A tool that meets it mid-run (``request_directory_change``) reports it as that tool's failure instead.
+    """
+
+    fix_hint = "Replace the link with a real directory, or remove it."
+
+
 class SandboxUnavailable(MaximError, RuntimeError):
     """A simulation's sandbox could not be built, so the run refuses to start (#1596).
 
@@ -174,14 +186,15 @@ class SandboxUnavailable(MaximError, RuntimeError):
 def _security_refusals() -> tuple[type[BaseException], ...]:
     from maxim._offline import OfflineRefusal  # a stdlib-only leaf: no cycle
 
-    return (LeaderRefusal, OfflineRefusal, SandboxUnavailable)
+    return (LeaderRefusal, OfflineRefusal, ContainmentRootRefused, SandboxUnavailable)
 
 
 SECURITY_REFUSALS: tuple[type[BaseException], ...] = _security_refusals()
 """What a broad ``except Exception`` around starting a run or building the LLM must re-raise before it degrades:
-:class:`LeaderRefusal`, ``maxim._offline.OfflineRefusal`` (the offline latch refused a lane, #1315 item 10a) and
-:class:`SandboxUnavailable` (a sim whose sandbox could not be built, #1596). None is an outage, so none may fall back
-to "run without the LLM", to another router, or to a run without its sandbox."""
+:class:`LeaderRefusal`, ``maxim._offline.OfflineRefusal`` (the offline latch refused a lane, #1315 item 10a),
+:class:`ContainmentRootRefused` (a file-tool root is a symbolic link, #1811) and :class:`SandboxUnavailable` (a sim
+whose sandbox could not be built, #1596). None is an outage, so none may fall back to "run without the LLM", to
+another router, or to a run without its containment or its sandbox."""
 
 
 class AdvisorError(MaximError):
@@ -602,6 +615,16 @@ class ModelLoadError(ModelError):
     pass
 
 
+class GGUFHeaderError(ModelLoadError, ValueError):
+    """A model file's GGUF header can't be read: not a GGUF, damaged, or past the reader's bounds
+    (``maxim.models.gguf_header``)."""
+
+
+class ServerChatFormatError(ModelLoadError, ValueError):
+    """No chat format is known to carry both the system and the user text to this model, so no server is started for
+    it (#2071). Raised by ``maxim.runtime.server_chat_format``. A ``ValueError``: a hot-swap answers 400."""
+
+
 class ClosedLocalError(ModelLoadError, ValueError):
     """The atonia observer's closed backend will not load this model file (#1315 item 1): not a regular file, not a
     readable GGUF, or a non-positive ``n_ctx``. Raised by ``maxim.models.language.closed_local``."""
@@ -684,6 +707,38 @@ class RunDirAmbiguous(MaximMemoryError, ValueError):
     Raised by ``resolve_run_dir`` and ``maxim.load.session``: a guess could read, or write to, the wrong
     run. Pass a path, or the full ID. Also a ``ValueError``.
     """
+
+
+class ResumeStoreUnloadable(MaximMemoryError, RuntimeError):
+    """A resumed sim (``--resume-sim``, or ``/new``'s carry) could not load a memory store the prior session wrote
+    (#2066, owner decision 2026-12-28: stop, not warn).
+
+    Raised by ``simulation/sim_aut_build.py::_restore_aut_from_session`` after it has tried all four stores, before
+    the run starts, so no run proceeds with part of its memory missing, and a store a failed load left partly filled
+    is never used. ``failures`` maps each failed store to ``"<ExceptionName>: <message>"``; ``stores`` is the full
+    per-store record the run would have stamped; ``session`` is the session asked for. The first failure's exception
+    is chained as ``__cause__``. Not a :class:`MemoryCorruptionError`: a loader fault (a code path this version cannot
+    run) fails the same way as a damaged file. An expected stop, in :data:`EXPECTED_RUN_STOPS`.
+    """
+
+    fix_hint = (
+        "Read the cause above: a file in the session directory that cannot be read, or a loader this version cannot "
+        "run. Start a fresh run (without --resume-sim, or a new sim instead of /new) to begin with empty memory."
+    )
+
+    def __init__(
+        self,
+        message: str = "",
+        *,
+        session: str = "",
+        failures: dict[str, str] | None = None,
+        stores: dict[str, str] | None = None,
+    ) -> None:
+        # Defaults keep it picklable/copyable, like the other keyword-only Maxim errors.
+        super().__init__(message, context={"session": session, "failures": dict(failures or {})})
+        self.session = session
+        self.failures = dict(failures or {})
+        self.stores = dict(stores or {})
 
 
 class SessionRefusal(MaximMemoryError, RuntimeError):
@@ -939,6 +994,20 @@ class LLMRoutingConfigInvalid(InvalidConfigError):
     event = "llm_routing_invalid"  # the CLI's warning event for this refusal (CONFIG_REFUSALS)
 
 
+class CloudBudgetInvalid(InvalidConfigError):
+    """The cloud session budget cannot be read as an amount, so no run can know its spend cap (#2043).
+
+    Raised by ``models/language/config.py::with_cloud_settings`` when a router that may dispatch to a cloud is built.
+    In :data:`CONFIG_REFUSALS`, so no broad handler turns it into a run without the LLM.
+    """
+
+    fix_hint = (
+        "Set MAXIM_CLOUD_SESSION_BUDGET (or cloud.session_budget_usd) to an amount in USD, such as 5.0; if config.json "
+        "does not load, run `maxim doctor`."
+    )
+    event = "cloud_budget_invalid"  # the CLI's warning event for this refusal (CONFIG_REFUSALS)
+
+
 class CloudLaneUnserved(InvalidConfigError):
     """``--cloud-lane <tier> <model>`` (or ``MAXIM_CLOUD_LANE_<TIER>_MODEL``) names a tier no model call uses (#1781).
 
@@ -1131,8 +1200,13 @@ class AdventureStillEnding(MaximRuntimeError):
         super().__init__(message)
 
 
-CONFIG_REFUSALS: tuple[type[BaseException], ...] = (UserProfilesInvalid, LLMRoutingConfigInvalid, CloudLaneUnserved)
-"""A model config that cannot be applied as written (#1601; a cloud lane no call uses, #1781). Each class carries a
+CONFIG_REFUSALS: tuple[type[BaseException], ...] = (
+    UserProfilesInvalid,
+    LLMRoutingConfigInvalid,
+    CloudLaneUnserved,
+    CloudBudgetInvalid,
+)
+"""A model config that cannot be applied as written (#1601; a cloud lane no call uses, #1781; a spend cap, #2043). Each class carries a
 static ``fix_hint`` and an ``event`` (the CLI's warning event name, read by ``cli._main_guarded``). It is not an outage, so it never degrades to "run
 without the LLM": a broad handler around starting or building the LLM re-raises it through :data:`RUN_REFUSALS`."""
 
@@ -1142,13 +1216,20 @@ RUN_REFUSALS: tuple[type[BaseException], ...] = (*SECURITY_REFUSALS, *CONFIG_REF
 build-wrapping handler names this, not either half, so a refusal added to one half reaches every such site (#1601
 review). Handlers around a running model's calls, where no config refusal can fire, keep :data:`SECURITY_REFUSALS`."""
 
-EXPECTED_RUN_STOPS: tuple[type[BaseException], ...] = (*RUN_REFUSALS, StopStillPending, AdventureStillEnding)
+EXPECTED_RUN_STOPS: tuple[type[BaseException], ...] = (
+    *RUN_REFUSALS,
+    StopStillPending,
+    AdventureStillEnding,
+    ResumeStoreUnloadable,
+)
 """Every way a run refuses or stops that is expected, not a failure (#1866 Y3): :data:`RUN_REFUSALS` (the operator must
 act), :class:`StopStillPending` (a process stop is in progress) and :class:`AdventureStillEnding`. Two consumers: ``cli._run_menu_sim``'s campaign
 branch, which re-raises it instead of printing "Failed to load campaign", and ``simulation/sim_abort.py``'s setup-refusal
 set (``setup_refusals()``: this plus the two model-build refusals), which the setup-abort ledger summarises at WARNING
 and ``orchestrator._build_run_llms`` releases on (#1839 PR B). ``RUN_REFUSALS`` itself is unchanged. :class:`AdventureStillEnding` (an adopted agent's
-deferred AUT-live walk still pending, #1866 PR 3) is the third member."""
+deferred AUT-live walk still pending, #1866 PR 3) is the third member, and :class:`ResumeStoreUnloadable` (a resumed
+run whose saved memory did not load, #2066) the fourth: a ``/new`` carry inside a menu campaign must not read as "Failed
+to load campaign"."""
 
 
 __all__ = [
@@ -1161,6 +1242,8 @@ __all__ = [
     "LLMSwapInProgress",
     "LeaderRefusal",
     "SandboxUnavailable",
+    "ContainmentRootRefused",
+    "CampaignUnloadable",
     "AdvisorError",
     "AdvisorCompositionError",
     "AdvisorInputError",
@@ -1217,6 +1300,7 @@ __all__ = [
     "RunDirNotFound",
     "RunDirAmbiguous",
     "MemoryCapacityError",
+    "ResumeStoreUnloadable",
     "SessionRefusal",
     "SessionHeld",
     "SessionStillEnding",
@@ -1236,6 +1320,7 @@ __all__ = [
     "InvalidConfigError",
     "LLMRoutingConfigInvalid",
     "CloudLaneUnserved",
+    "CloudBudgetInvalid",
     "CONFIG_REFUSALS",
     "RUN_REFUSALS",
     "EXPECTED_RUN_STOPS",

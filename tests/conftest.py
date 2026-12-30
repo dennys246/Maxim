@@ -616,6 +616,58 @@ def _fresh_device_state_per_test() -> Iterator[None]:
 
 
 @pytest.fixture(autouse=True)
+def _no_saved_model_per_test() -> Iterator[None]:
+    """Give every test an empty saved-model choice (``util/active_llm_model[.<role>].txt``).
+
+    ``maxim.run(model=...)``, ``research(model=...)`` and ``--llm`` save the model for the next session, and a router
+    build restores it. HOME is redirected once per PROCESS, so a model one test named was restored in every later
+    test's build: ``test_api_verbs``'s ``test-model`` outranked the cloud setup in ``test_mesh_setup_over_cloud``, in
+    the shard that runs both (the cost-ledger fixture's order-dependent class above).
+    """
+    util = Path(os.environ.get("MAXIM_DATA_HOME") or (Path.home() / ".maxim")) / "util"
+
+    def clear() -> None:
+        for state in util.glob("active_llm_model*.txt"):
+            state.unlink(missing_ok=True)
+
+    clear()
+    try:
+        yield
+    finally:
+        clear()
+
+
+@pytest.fixture(autouse=True)
+def _advisory_check_stubbed() -> Iterator[None]:
+    """The advisory check (#1295) in tests: no run-start read, no fetch, and a fresh cache in the test HOME.
+
+    ``cli.main`` reads ``util/advisory_cache.json`` at a run's start and logs a WARNING (D3); every test that calls
+    ``cli.main`` would otherwise log it, and the once-per-process flag would make the second such test silent. Doctor
+    tests would otherwise try api.github.com (the network guard blocks it, but counts it). So the read is a no-op, its
+    flag is reset, and ``fetch_feed`` refuses; tests/unit/test_doctor_advisories.py takes the real ones (captured at
+    its import). Saved and restored by hand, as the env scrubs here are (no ``monkeypatch``: see
+    ``_isolate_maxim_supervisor_kill_env``)."""
+    from maxim.doctor import advisories
+
+    cache = Path(os.environ.get("MAXIM_DATA_HOME") or (Path.home() / ".maxim")) / "util" / advisories.CACHE_FILE
+    cache.unlink(missing_ok=True)
+    saved = (advisories.warn_at_run_start, advisories.fetch_feed)
+
+    def _no_fetch(now: float) -> list:
+        raise advisories.FeedUnavailable("tests never fetch")
+
+    advisories.warn_at_run_start = lambda log=None: None
+    advisories.fetch_feed = _no_fetch
+    advisories._reset_run_start_for_tests()
+    try:
+        yield
+    finally:
+        advisories.warn_at_run_start, advisories.fetch_feed = saved
+        advisories._reset_run_start_for_tests()
+        cache.unlink(missing_ok=True)
+
+
+@pytest.fixture(autouse=True)
 def _isolate_maxim_llm_profile_env():
     """Save and restore ``MAXIM_LLM_PROFILE`` across every test.
 
@@ -799,6 +851,23 @@ def _scrub_sdk_base_url_env(monkeypatch):
     once when one is set, and doctor's cloud-endpoint rows report it. Tests that want one set it themselves."""
     for name in ("OPENAI_BASE_URL", "ANTHROPIC_BASE_URL"):
         monkeypatch.delenv(name, raising=False)
+
+
+@pytest.fixture(autouse=True)
+def _forget_built_client_proxies():
+    """``utils/http.py::env_proxy_carries`` remembers the proxy settings every SDK client of the process was built with:
+    a test that builds one behind a proxy must not change what a later test reads.
+
+    Restores by hand, never through ``monkeypatch``: asking for it here sets it up before the leak guards, so a test's
+    own patches would be undone only after the guards had already read them as leaks."""
+    http = sys.modules.get("maxim.utils.http")
+    if http is None:
+        yield
+        return
+    before = http._sdk_client_proxy_maps
+    http._sdk_client_proxy_maps = set()
+    yield
+    http._sdk_client_proxy_maps = before
 
 
 @pytest.fixture(autouse=True)

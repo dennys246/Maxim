@@ -19,6 +19,8 @@ from typing import Any
 
 from maxim.memory.types import record_success
 from maxim.planning.base import Planner
+from maxim.utils.command_text import frame_marks
+from maxim.utils.prompt_text import frame_external
 
 
 def _strategy_tool(memory: Any) -> str:
@@ -99,7 +101,8 @@ class PlanningContext:
                 elif outcome is not None and hasattr(outcome, "result") and isinstance(outcome.result, dict):
                     ref_text = outcome.result.get("reflection")
                 if ref_text:
-                    parts.append(f"  - {ref_text}")
+                    marks = frame_marks(_strategy_tool(r))
+                    parts.append(f"  - {frame_external('reflection', str(ref_text), **marks)}")
 
         if self.successful_strategies:
             parts.append("Successful strategies in similar situations:")
@@ -604,9 +607,10 @@ def _build_decomposition_prompt(
     # All predicted outcomes
     if pctx.all_outcomes:
         parts.append("\nKnown possible outcomes for this tool:")
+        marks = frame_marks(goal_dict.get("tool_name"))
         for out in pctx.all_outcomes[:5]:
             parts.append(
-                f"  - {out.predicted_outcome}: {out.predicted_valence.value} "
+                f"  - {frame_external('recalled_cause', str(out.predicted_outcome), **marks)}: {out.predicted_valence.value} "
                 f"(confidence={out.confidence:.2f}, delay={out.predicted_delay:.1f}s)"
             )
 

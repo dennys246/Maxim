@@ -309,24 +309,21 @@ class SimulationAdapter:
         """In sim mode, skip fallback proposals — wait for real LLM.
 
         Also skips proposals for deregistered tools (e.g., 'respond' in
-        embodied arcs where conversational tools are removed).
+        embodied arcs where conversational tools are removed). The rule is
+        ``turn.planning.proposal_is_dropped`` (shared with the bare-LLM arm,
+        B2 #1352); this adapter supplies its registry's roster, read only when
+        the proposal names a tool (an unreadable registry is no roster).
         """
-        if getattr(proposal, "reasoning", "") == "llm_fallback":
-            return True
-        # If the proposed tool doesn't exist in the registry, skip it
-        action = getattr(proposal, "action", None)
-        if isinstance(action, dict):
-            tool_name = action.get("tool_name", "")
-            if tool_name and self._tool_registry is not None:
-                from maxim.simulation.sinks import LLM_UNAVAILABLE
+        from maxim.turn.planning import proposal_is_dropped
 
-                try:
-                    available = self._tool_registry.list_all()
-                    if tool_name not in available and tool_name != LLM_UNAVAILABLE:
-                        return True
-                except Exception:
-                    pass
-        return False
+        available = None
+        action = getattr(proposal, "action", None)
+        if isinstance(action, dict) and action.get("tool_name", "") and self._tool_registry is not None:
+            try:
+                available = self._tool_registry.list_all()
+            except Exception:
+                pass
+        return proposal_is_dropped(proposal, available)
 
     def resolve_confirmation(self, confirmation: dict[str, Any]) -> str | None:
         """The sim policy's answer to a confirmation prompt, or ``None`` (no policy). A failing policy raises

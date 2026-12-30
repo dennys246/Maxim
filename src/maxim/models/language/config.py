@@ -10,10 +10,11 @@ from __future__ import annotations
 
 import json
 import logging
+import math
 import os
 import threading
-from dataclasses import dataclass, field
-from typing import Any
+from dataclasses import dataclass, field, replace
+from typing import Any, NamedTuple
 
 logger = logging.getLogger(__name__)
 
@@ -1035,14 +1036,167 @@ def llm_json_routing_sections() -> tuple[dict[str, Any], dict[str, Any]]:
     return sections[0], sections[1]
 
 
-def load_llm_config(profile_override: str | None = None) -> LLMConfig:
+def _explicit_llm_enabled(raw: dict[str, Any]) -> bool | None:
+    """Whether the operator switched the LLM on or off: ``MAXIM_LLM_ENABLED`` (which carries a config.json
+    ``llm.enabled``), else llm.json's ``enabled``; ``None`` when neither says."""
+    enabled = _as_bool(os.getenv("MAXIM_LLM_ENABLED"))
+    return _as_bool(raw.get("enabled")) if enabled is None else enabled
+
+
+def llm_switched_off() -> bool:
+    """True when the env, config.json or llm.json says ``enabled: false`` (read by :func:`open_for_cloud`). An untouched
+    copy of the llm.json template says so too: it cannot be told from an operator's own off."""
+    return _explicit_llm_enabled(_read_discovered_llm_config()) is False
+
+
+def cloud_switch() -> bool | None:
+    """The operator's cloud switch, ``cloud.enabled`` from env, then config.json; ``None`` when neither sets it. A value
+    that cannot be read as a boolean is off, with a warning: it must not open a billed path (#2043)."""
+    from maxim.exceptions import ConfigDirUnreadable, ConfigurationError
+    from maxim.runtime.config_loader import get_config, resolve_setting
+
+    try:
+        value, source = resolve_setting("cloud.enabled")
+        if source == "default":
+            get_config()  # resolve_setting reads a config.json that does not load as "nothing set"
+    except ConfigDirUnreadable:
+        raise
+    except (ConfigurationError, OSError) as e:
+        spelled = _as_bool(os.getenv("MAXIM_LLM_CLOUD_ENABLED"))  # y / n, which the config layer does not take
+        if spelled is not None:
+            return spelled
+        logger.warning("cloud.enabled cannot be read, so cloud models stay off: %s", e)
+        return False
+    return None if source == "default" else bool(value)
+
+
+class LLMJsonChoices(NamedTuple):
+    """What llm.json itself says, before env and config.json: see :func:`llm_json_choices`."""
+
+    enabled: bool | None
+    cloud_enabled: bool
+    model: str | None
+
+
+def llm_json_choices() -> LLMJsonChoices:
+    """llm.json's own switches and model, by the rules :func:`load_llm_config` reads them (``leader_report``)."""
+    raw = _read_discovered_llm_config()
+    model = raw.get("profile") or raw.get("model")
+    return LLMJsonChoices(
+        enabled=_as_bool(raw.get("enabled")),
+        cloud_enabled=_as_bool(raw.get("cloud_enabled")) is True,
+        model=str(model) if model else None,
+    )
+
+
+def open_for_cloud(llm_config: LLMConfig) -> LLMConfig:
+    """``llm_config`` for a router whose placement (or ``--cloud-fallback``) names a cloud model: cloud dispatch on, and
+    the LLM with it, unless the operator switched either off (#2043).
+
+    The cloud off-switch is an explicit ``cloud.enabled=false`` (env, then config.json): it stops a saved placement
+    from spending. llm.json's ``cloud_enabled: false`` is its template's default, not a switch, as before."""
+    if cloud_switch() is False:
+        return replace(llm_config, cloud_enabled=False)
+    return replace(llm_config, cloud_enabled=True, enabled=llm_config.enabled or not llm_switched_off())
+
+
+def _resolve_backend(
+    profile_cfg: dict[str, Any], raw: dict[str, Any], builtin: dict[str, Any], default: str, override: str | None = None
+) -> str:
+    """The backend a profile runs on: ``MAXIM_LLM_BACKEND``, else its ``provider``, else its ``backend``, each read
+    from the profile before llm.json's top level, then the builtin profile's.
+
+    ``llm.backend`` chooses between the engines that run a LOCAL model, so a process-wide choice of one (the env var
+    or llm.json's top level) never applies to a cloud profile. It did, and the lane projection exports the default
+    ``llama_cpp``: a Claude profile was built as a missing GGUF (#2043). An entry on the profile itself stands."""
+    from maxim.models.language.router import LLAMA_CPP_PROVIDER_TYPES, normalize_provider_type
+
+    cloud = bool(profile_cfg.get("cloud", builtin.get("cloud", False)))
+
+    def process_wide(value: Any) -> Any:
+        local_engine = normalize_provider_type(value) in (*LLAMA_CPP_PROVIDER_TYPES, "pytorch")
+        return None if cloud and local_engine else value
+
+    chosen = (
+        process_wide(os.getenv("MAXIM_LLM_BACKEND") if override is None else override)
+        or profile_cfg.get("provider")
+        or process_wide(raw.get("provider"))
+        or profile_cfg.get("backend")
+        or process_wide(raw.get("backend"))
+        or builtin.get("backend")
+        or default
+    )
+    return str(chosen).strip()
+
+
+def with_cloud_settings(llm_config: LLMConfig) -> LLMConfig:
+    """``llm_config`` with the operator's cloud redaction policy and session spend cap, when it may dispatch to a cloud.
+
+    Every production ``LLMRouter`` build ends here (#2043): the lane manager's two builders and
+    ``models/download.py::consented_router``. The router refuses cloud dispatch without a redaction policy and
+    otherwise caps a session at its own $5; both settings used to arrive on some build paths only.
+
+    - ``cloud.redaction_policy`` fills a missing policy; one named in llm.json, globally or on a provider, stands.
+    - ``cloud.session_budget_usd`` sets the cap when env or config.json names one, else llm.json's
+      ``routing.max_session_cost`` or the router's default applies. 0 means no cap. An unreadable value raises
+      ``CloudBudgetInvalid``: a spend cap is never guessed."""
+    from maxim.exceptions import CloudBudgetInvalid, ConfigDirUnreadable, ConfigurationError
+    from maxim.runtime.config_loader import get_config, resolve_setting
+
+    if not llm_config.cloud_enabled:
+        return llm_config
+    redaction = dict(llm_config.redaction or {})
+    providers = (llm_config.providers or {}).values()
+    if not redaction.get("policy") and not any(isinstance(p, dict) and p.get("redaction_policy") for p in providers):
+        redaction["policy"] = resolve_setting("cloud.redaction_policy")[0]
+    routing = dict(llm_config.routing or {})
+    try:
+        budget, source = resolve_setting("cloud.session_budget_usd")
+        if source == "default":
+            get_config()  # a cap in a config.json that does not load must not turn into the default
+    except ConfigDirUnreadable:
+        raise
+    except (ConfigurationError, OSError) as e:
+        raise CloudBudgetInvalid(str(e)) from e
+    if source != "default":
+        if not math.isfinite(budget):  # the router would read NaN as no cap
+            raise CloudBudgetInvalid(f"cloud.session_budget_usd is {budget!r}, not an amount")
+        routing["max_session_cost"] = float(budget)
+    return replace(llm_config, redaction=redaction, routing=routing)
+
+
+def _saved_profile(raw: dict[str, Any]) -> Any:
+    return raw.get("profile") or raw.get("model") or LLMConfig().profile
+
+
+def _requested_profile(profile_override: str | None, raw: dict[str, Any]) -> Any:
+    """The caller's profile, else ``MAXIM_LLM_PROFILE`` (an empty one counts as set), else llm.json's or the default."""
+    requested = profile_override or os.getenv("MAXIM_LLM_PROFILE")
+    return _saved_profile(raw) if requested is None else requested
+
+
+def saved_llm_profile() -> str:
+    """The profile :func:`load_llm_config` serves when neither its caller nor ``MAXIM_LLM_PROFILE`` names one."""
+    return str(_saved_profile(_read_discovered_llm_config()))
+
+
+def _stop_tokens(value: Any, default: tuple[str, ...]) -> tuple[str, ...]:
+    """A ``stop`` setting as a list or a comma-separated string, else ``default``."""
+    if isinstance(value, (list, tuple)) and value:
+        return tuple(str(s) for s in value if isinstance(s, (str, int, float)) and str(s).strip())
+    if isinstance(value, str) and value.strip():
+        return tuple(s.strip() for s in value.split(",") if s.strip())
+    return tuple(default)
+
+
+def load_llm_config(profile_override: str | None = None, *, backend_override: str | None = None) -> LLMConfig:
+    """``backend_override`` is read instead of ``MAXIM_LLM_BACKEND`` ("" for none), for a reader that runs before a
+    router build exports config.json's ``llm.backend``, or after an earlier one did (``leader_report``)."""
     default = LLMConfig()
 
     raw = _read_discovered_llm_config()
 
-    profile_raw = profile_override or os.getenv("MAXIM_LLM_PROFILE")
-    if profile_raw is None:
-        profile_raw = raw.get("profile") or raw.get("model") or default.profile
+    profile_raw = _requested_profile(profile_override, raw)
     profile = _normalize_profile(profile_raw) or default.profile
 
     profiles_raw = raw.get("profiles")
@@ -1055,28 +1209,17 @@ def load_llm_config(profile_override: str | None = None) -> LLMConfig:
 
     builtin = _BUILTIN_PROFILES.get(profile) or {}
 
-    enabled = _as_bool(os.getenv("MAXIM_LLM_ENABLED"))
-    if enabled is None:
-        enabled = _as_bool(raw.get("enabled"))
+    enabled = _explicit_llm_enabled(raw)
     if enabled is None:
         enabled = bool(default.enabled)
 
-    cloud_enabled = _as_bool(os.getenv("MAXIM_LLM_CLOUD_ENABLED"))
+    cloud_enabled = cloud_switch()
     if cloud_enabled is None:
         cloud_enabled = _as_bool(raw.get("cloud_enabled"))
     if cloud_enabled is None:
         cloud_enabled = False
 
-    backend = str(
-        os.getenv(
-            "MAXIM_LLM_BACKEND",
-            profile_cfg.get("backend", raw.get("backend", builtin.get("backend", default.backend))),
-        )
-        or default.backend
-    ).strip()
-    provider_override = profile_cfg.get("provider", raw.get("provider"))
-    if provider_override and not os.getenv("MAXIM_LLM_BACKEND"):
-        backend = str(provider_override).strip()
+    backend = _resolve_backend(profile_cfg, raw, builtin, default.backend, backend_override)
 
     model = str(
         os.getenv(
@@ -1230,14 +1373,7 @@ def load_llm_config(profile_override: str | None = None) -> LLMConfig:
         or default.prompt_style
     ).strip()
 
-    stop_val = profile_cfg.get("stop", raw.get("stop", builtin.get("stop")))
-    stop: tuple[str, ...]
-    if isinstance(stop_val, (list, tuple)) and stop_val:
-        stop = tuple(str(s) for s in stop_val if isinstance(s, (str, int, float)) and str(s).strip())
-    elif isinstance(stop_val, str) and stop_val.strip():
-        stop = tuple(s.strip() for s in stop_val.split(",") if s.strip())
-    else:
-        stop = tuple(default.stop)
+    stop = _stop_tokens(profile_cfg.get("stop", raw.get("stop", builtin.get("stop"))), default.stop)
 
     providers = raw.get("providers") if isinstance(raw.get("providers"), dict) else {}
     routing = raw.get("routing") if isinstance(raw.get("routing"), dict) else {}

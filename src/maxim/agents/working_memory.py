@@ -25,6 +25,7 @@ from dataclasses import dataclass
 from enum import Enum
 from typing import Any
 
+from maxim.utils.command_text import may_hold_command_text
 from maxim.utils.prompt_text import Provenance, shown_text
 
 
@@ -80,7 +81,11 @@ class WMEntry:
                 status = "succeeded"
                 if not content.get("success", True):
                     error = shown_text(
-                        str(content.get("error") or ""), Provenance.EXTERNAL, label="tool_error", limit=limit
+                        str(content.get("error") or ""),
+                        Provenance.EXTERNAL,
+                        label="tool_error",
+                        limit=limit,
+                        secret=may_hold_command_text(tool),
                     )
                     status = f"failed: {error}" if error else "failed"
                 goal = shown_text(str(content.get("goal") or ""), Provenance.EXTERNAL, label="goal", limit=limit)

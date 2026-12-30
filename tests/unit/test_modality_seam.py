@@ -205,12 +205,15 @@ class TestModalityClustersGuard:
         assert folded["interoception"] == "explicit"
 
     def test_interoception_tag_pinned_across_modules(self):
-        # decisions/ must not import embodiment/, so the tag is duplicated;
-        # this pin is the drift guard.
+        # The tags were duplicated (decisions/ must not import embodiment/) until #1150 gave them one leaf
+        # home, utils/modality.py; both old homes re-export it. The pin is now the re-export: ONE object.
         from maxim.decisions.nac import INTEROCEPTION_MODALITY
-        from maxim.embodiment.sensory_streams import INTEROCEPTION_TAG
+        from maxim.embodiment.sensory_streams import AUDIO_TAG, INTEROCEPTION_TAG
+        from maxim.utils import modality
 
-        assert INTEROCEPTION_MODALITY == INTEROCEPTION_TAG == "interoception"
+        assert INTEROCEPTION_MODALITY is INTEROCEPTION_TAG is modality.INTEROCEPTION_TAG
+        assert INTEROCEPTION_TAG == "interoception"
+        assert AUDIO_TAG is modality.AUDIO_TAG == "audio"
 
     def test_modality_channel_rejects_empty_tag(self):
         from maxim.embodiment.sensory_streams import ModalityChannel

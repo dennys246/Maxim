@@ -41,7 +41,7 @@ If you are unsure which level to use, leave it at `planning`. You can always pro
 Every tool call the agent wants to make passes through FearAgent before execution. This is a two-stage review:
 
 1. **Pattern matching** -- A set of regex patterns detects known dangerous operations (recursive deletion, privilege escalation, credential access, and so on). This check is instant and does not require an LLM.
-2. **LLM review** -- If a language model is available, it evaluates the action for safety. This catches nuanced risks that static patterns miss.
+2. **LLM review** -- If a self-hosted language model is available, it reviews code for safety and catches risks that static patterns miss. The code is not sent to a cloud model, so a run that uses only cloud models gets pattern matching alone. A server you set as a lane's remote URL counts as your own peer: do not put a cloud vendor's address there. If that address is `http://` and a proxy carries it, it does not count unless `NO_PROXY` lists its host. A self-hosted server flagged `allow_local_endpoints` is used if no proxy carries its address and that address is `http://`, or `https://` with a private IP address or `localhost`.
 
 FearAgent classifies threats into eight categories:
 
@@ -64,8 +64,8 @@ In addition to FearAgent's per-call review, `FearGatedExecutor` is an optional e
 
 FearGatedExecutor performs a two-tier review on every tool call:
 
-1. **Action review** -- classifies the tool call (shell execution, file write, network request, generic tool) and runs it through FearAgent's pattern matcher and LLM reviewer.
-2. **Code review** -- for bash commands, file writes, and edit operations, extracts the code content and scans it for dangerous patterns via `FearAgent.review_code()`.
+1. **Action review** -- classifies the tool call (shell execution, file write, network request, generic tool) and runs it through FearAgent's pattern matcher.
+2. **Code review** -- for bash commands, file writes, and edit operations, extracts the code content and reviews it with `FearAgent.review_code()`: the patterns, plus a self-hosted language model if there is one.
 
 DefaultNetwork retains its own FearAgent instance for motor and movement safety. FearGatedExecutor handles tool safety; DefaultNetwork handles motor safety. The two are independent layers in the safety stack.
 
@@ -189,6 +189,14 @@ What this does **not** cover:
 - **HFS+ ignorable characters.** On an HFS+ volume, a name containing Unicode characters that HFS+ ignores can reach
   a file not created yet under another spelling. The `.git` check (#957) shares this gap. APFS is not affected.
 - **New hardlinks into the config directory.** Making one needs code execution (the first bullet).
+
+**A linked workspace is refused (#1811).** In every operational mode, for the folder it works in, Maxim refuses to start
+its file tools when `.maxim_workspace`, one of its `drafts/`, `notes/`, `plans/` or `scratch/` folders, or an explicit
+containment root is a symbolic link, and it never reads its own notes, or writes or clears its plan files, through a
+link. The automatic reading of project files a request mentions skips a link that leads outside the project or to a
+hidden file or folder. A linked `.maxim_workspace` in the folder Maxim was started from is refused too. Replace the link
+with a real directory, or remove it. A link your own tools create while a run is going (with `bash`, say) is outside
+this check: making one needs code execution (the first bullet).
 
 ---
 

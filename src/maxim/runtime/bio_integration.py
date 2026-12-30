@@ -11,14 +11,15 @@ import logging
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
-from typing import Any, Literal
+from typing import TYPE_CHECKING, Any, Literal
 
-from maxim.integration.session_ownership import SessionTicket
-from maxim.memory.experience_clock import ExperienceClockStalled
 from maxim.utils.cancellation import current_stop
 from maxim.utils.deadline import Deadline, EndBound
 from maxim.utils.logging import log_swallowed_exception
 from maxim.utils.structured_logging import log_agentic
+
+if TYPE_CHECKING:  # annotation only: importing this module loads no bio package (#1150)
+    from maxim.integration.session_ownership import SessionTicket
 
 logger = logging.getLogger(__name__)
 
@@ -455,6 +456,9 @@ def _end_hub_session(
     # End the MemoryHub session as its owner. Sim mode skips hippocampus.sleep() (expensive replay) but still
     # persists NAc decay, semantic embeddings, and subsystem state so learning is not lost.
     if memory_hub is not None and ticket is not None:
+        # Imported where it is caught: only a run with a hub reaches here, so the import costs a bio-free run nothing (#1150).
+        from maxim.memory.experience_clock import ExperienceClockStalled
+
         try:
             if use_lightweight:
                 session_stats = memory_hub.on_session_end_lightweight(ticket, deadline=deadline)

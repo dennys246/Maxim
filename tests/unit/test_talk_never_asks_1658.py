@@ -120,9 +120,10 @@ def test_build_primary_router_hands_its_interactive_to_the_preflight() -> None:
         for n in ast.walk(fn)
         if isinstance(n, ast.Call) and getattr(n.func, "id", None) == "_ensure_lane_profiles_available"
     ]
-    assert len(calls) == 1
-    kw = {k.arg: k.value for k in calls[0].keywords}
-    assert isinstance(kw.get("interactive"), ast.Name) and kw["interactive"].id == "interactive"
+    assert calls
+    for call in calls:  # the preflight, and its rerun for a lane whose leader was dropped
+        kw = {k.arg: k.value for k in call.keywords}
+        assert isinstance(kw.get("interactive"), ast.Name) and kw["interactive"].id == "interactive"
 
 
 # ── the seam (D1: the resolved value reaches both checks) ─────────────────────
@@ -150,7 +151,12 @@ def seam(monkeypatch, tmp_path):
 
     def load(profile_override=None):
         return SimpleNamespace(
-            enabled=True, backend="llama_cpp", model_path=str(tmp_path / "x.gguf"), profile="x-1658", model_base=""
+            enabled=True,
+            cloud_enabled=False,
+            backend="llama_cpp",
+            model_path=str(tmp_path / "x.gguf"),
+            profile="x-1658",
+            model_base="",
         )
 
     def ensure_available(profile, *, auto=None, interactive=None, logger=None):
@@ -205,7 +211,12 @@ def test_the_seam_records_a_primary_router_whose_model_it_refused(monkeypatch, t
     from maxim.runtime.lane_backends import build_run_router
 
     cfg = SimpleNamespace(
-        enabled=True, backend="llama_cpp", model_path=str(tmp_path / "gone.gguf"), profile="p-1658", model_base=""
+        enabled=True,
+        cloud_enabled=False,
+        backend="llama_cpp",
+        model_path=str(tmp_path / "gone.gguf"),
+        profile="p-1658",
+        model_base="",
     )
     monkeypatch.setattr(
         "maxim.runtime.lane_backends.build_primary_router", lambda **kw: (SimpleNamespace(cfg=cfg), _Manager())

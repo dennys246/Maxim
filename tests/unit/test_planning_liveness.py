@@ -509,7 +509,9 @@ class TestLoopWiringPins:
         return loop_source()
 
     def test_fallback_drop_calls_handler(self, loop_text):
-        assert "fallback_proposal_dropped" in loop_text
+        # The reason is ``turn.planning.classify_dropped``'s since B2 #1352; the call site passes the verdict's.
+        assert "reason=_verdict.reason" in loop_text
+        assert '"fallback_proposal_dropped"' in loop_text
 
     def test_error_drop_calls_handler_and_excludes_shutdown(self, loop_text):
         from maxim.runtime.loop_intake import _error_reason
@@ -809,12 +811,26 @@ class TestParseFailureVsBadToolChoice:
     byte-identical requeue just reproduces the same name."""
 
     def test_reasons_are_distinguished_at_the_call_site(self):
+        from types import SimpleNamespace
+
+        from maxim.turn.planning import classify_dropped
+
         from tests.unit._loop_source import loop_source
 
-        src = loop_source()  # the loop's modules (1.3.2 decomposition)
-        assert '_is_parse_failure = getattr(new_proposal, "reasoning", "") == "llm_fallback"' in src
-        assert "unregistered_tool_proposed" in src
-        assert "fallback_proposal_dropped" in src
+        src = loop_source()  # the loop's modules (1.3.2 decomposition; the classification is in turn/ since B2 #1352)
+        assert "_verdict = classify_dropped(new_proposal)" in src
+        lost = classify_dropped(SimpleNamespace(reasoning="llm_fallback", action={"tool_name": "respond"}))
+        bad = classify_dropped(SimpleNamespace(reasoning="", action={"tool_name": "fly"}))
+        assert (lost.reason, lost.exhausted_status, lost.failed_tool) == (
+            "fallback_proposal_dropped",
+            "llm_wedged",
+            None,
+        )
+        assert (bad.reason, bad.exhausted_status, bad.failed_tool) == (
+            "unregistered_tool_proposed",
+            "planning_failed",
+            "fly",
+        )
 
     def test_bad_tool_name_is_recorded_for_correction(self):
         from maxim.runtime import loop_intake
@@ -822,14 +838,14 @@ class TestParseFailureVsBadToolChoice:
         # FUNCTION-SPECIFIC (a region/ordering inside §2): the sim fallback drop is ``loop_intake._drop_skipped_fallback``
         # since slice 6 (1.3.6).
         src = inspect.getsource(loop_intake._drop_skipped_fallback)
-        block = src.split("_is_parse_failure = ", 1)[1].split("new_proposal = None", 1)[0]
-        assert "_tools_hallucinated" in block, (
+        block = src.split("_verdict = classify_dropped(new_proposal)", 1)[1].split("new_proposal = None", 1)[0]
+        assert "if not _verdict.is_parse_failure:" in block and "_tools_hallucinated" in block, (
             "the unregistered-tool case must feed the existing corrective channel, "
             "not just be requeued byte-identically"
         )
-        retry_call = src.split("reason=(", 1)[1].split("state.data.pop", 1)[0]
-        assert "failed_tool=None if _is_parse_failure else _bad_tool" in retry_call
-        assert '"planning_failed"' in retry_call
+        retry_call = src.split("reason=_verdict.reason", 1)[1].split("clear_pending_user_input", 1)[0]
+        assert "failed_tool=_verdict.failed_tool" in retry_call
+        assert "exhausted_status=_verdict.exhausted_status" in retry_call
 
 
 class TestTransportFailureIsSeparateAndBounded:

@@ -961,7 +961,8 @@ declared arm or not at all (1.3's D1 posture, applied to research lines).
   gates 1.4.0; never active in an E1–E3 arm; rig per Track C item 4. Claims are candidate 1.5 headlines.
 
 - **Coding agent and learned language model** ([coding_agent_learning.md](coding_agent_learning.md),
-  PROPOSED 2026-12-19, owner decisions CA1–CA8, CA9 pending): Maxim as a local coding agent on open-weight models, as the
+  PROPOSED 2026-12-19, owner decisions CA1–CA9, CA9 confirmed 2026-12-21; architecture and evolution log:
+  [../architecture/language_learning.md](../architecture/language_learning.md)): Maxim as a local coding agent on open-weight models, as the
   environment for three questions: Q1, RL fine-tuning with the NAc as critic against a group-mean baseline and a
   matched critic twin; Q2, memory across sessions on the same repo; Q3, coding_world's Exp K (owned there). **The
   thesis is kept (CA1):** a tuned model is an optional profile, never the system under test in a ledger experiment
@@ -1028,6 +1029,14 @@ declared arm or not at all (1.3's D1 posture, applied to research lines).
   where an opted-in host can read it. It replaces the cloud exception in `llm_path_fast_failover.md` through a
   DECISIONS.md entry, and it covers OD-I9's retry budgets and complete usage counts too. **A design pass after #2016,
   `src/` in 1.3.8, or 1.3.9 if the wire map is large.** It adds no gate item.
+
+- **An `httpx2` client for the SDK backends** (#2040; approach note v5 [httpx2_port_2040.md](httpx2_port_2040.md),
+  design pass, three-lens review and two delta rounds folded, owner decisions D1–D6 on 2026-12-24). `anthropic` 1.0 moved to `httpx2` and refuses
+  Maxim's `httpx` client, so #2042 capped the extra at `anthropic<1` (merged 2026-12-24; it ships in the early 1.3.7
+  cut from `main`, `release_1_3_7.md`).
+  The port builds the address-checked, cancel-aware SDK transport a second time over `httpx2`, with the SDK choosing
+  the flavour from its own `DefaultHttpxClient`. It lifts the cap and raises the `openai` floor to 1.17 (in `llm-server` and `llm-openai`). **One PR after
+  #2016; `src/` targeted for 1.3.8 (cut 2027-01-15).** It adds no gate item.
 
 ## What is NOT in 1.4
 

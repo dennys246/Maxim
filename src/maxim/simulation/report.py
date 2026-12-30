@@ -20,9 +20,11 @@ from typing import Any
 
 from maxim.exceptions import StoreOverwriteRefused
 from maxim.utils import code_tree
+from maxim.utils.command_text import frame_marks
 from maxim.utils.deadline import Deadline
 from maxim.utils.net import redact_urls, url_origin
 from maxim.utils.net import url_scrubbed as _url_scrubbed
+from maxim.utils.prompt_text import frame_external
 
 logger = logging.getLogger(__name__)
 
@@ -369,11 +371,13 @@ _STORE_OK = ("loaded", "absent")
 
 
 def resume_stamp(resume: dict[str, Any]) -> dict[str, Any]:
-    """What a resume actually restored (#1003). The restore and the resume prompt resolve ``--resume-sim``
-    separately (the prompt also accepts a prefix, #1009), so ``resume_loaded`` holds only when the prompt's
+    """What a resume actually restored (#1003). Since #932 the resume prompt reads its report from the restore's
+    ``state_dir`` (they used to resolve ``--resume-sim`` separately, and the prompt also accepted a prefix, #1009); the
+    equality below stays as a guard against a split. ``resume_loaded`` holds only when the prompt's
     context loaded from the SAME directory the stores were read from, that directory exists, and every store
     either loaded or was never written by the prior session (``absent``). A store written but not loaded
-    (``failed:<Exc>``, ``skipped_persistent_agent``), not attempted (``not_restored``) or owed to an AUT exit that
+    (``failed:<Exc>``, found only in reports written before #2066, which made a failed load refuse the run;
+    ``skipped_persistent_agent``), not attempted (``not_restored``) or owed to an AUT exit that
     never came (``owed``, #1867) makes it false.
     ``resumed_from_session`` names the resolved directory, and only when the resume loaded. A ``/new`` carry
     (``via``, #1454) has no resume prompt, so it loads on its stores alone, and at least one must have loaded."""
@@ -1073,9 +1077,11 @@ def _build_roundup_prompt(report: SimulationReport) -> str:
     if report.aut_nac_summary.get("top_links"):
         lines.append("  Top causal links:")
         for link in report.aut_nac_summary["top_links"][:3]:
-            lines.append(
-                f"    {link['event']} → {link['outcome']} (conf={link['confidence']}, obs={link['observations']})"
-            )
+            outcome = link["outcome"]
+            marks = frame_marks(event=link["event"])  # this prompt has no private section to hold it
+            if any(marks.values()):
+                outcome = frame_external("recalled_cause", outcome, **marks)
+            lines.append(f"    {link['event']} → {outcome} (conf={link['confidence']}, obs={link['observations']})")
 
     if report.cost_usd > 0:
         lines.append("")

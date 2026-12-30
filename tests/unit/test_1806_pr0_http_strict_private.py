@@ -15,6 +15,7 @@ import socket
 import threading
 import time
 
+import httpx
 import pytest
 
 from maxim.utils import http as _http
@@ -69,6 +70,9 @@ def server():
 
 
 def test_a_configured_proxy_is_bypassed_and_the_daemon_is_dialled_directly(monkeypatch, server) -> None:
+    """The strict private endpoint reaches the daemon with a proxy set. The daemon here is on loopback, which no
+    client sends through a proxy in either mode, so the strict-vs-default difference is shown by the LAN control
+    below and by the no-mounts test."""
     from maxim import _offline
 
     if _offline.is_offline():
@@ -82,18 +86,22 @@ def test_a_configured_proxy_is_bypassed_and_the_daemon_is_dialled_directly(monke
     assert resp.endpoint == "_external_policy_private_strict"
 
 
-def test_control_the_default_mode_lets_the_same_proxy_carry_it(monkeypatch, server) -> None:
-    """Without ``strict=True`` the dead proxy carries the URL (#921) and the daemon is never reached: this is what
-    makes the test above non-vacuous."""
+def test_control_the_default_mode_lets_the_same_proxy_carry_a_lan_host(monkeypatch) -> None:
+    """Without ``strict=True`` the proxy carries a non-loopback private host (#921), and with it the host is dialled
+    direct: this is what makes the test above non-vacuous. The test above uses a loopback daemon, which no client
+    sends through a proxy in either mode (``utils/http.py::_Client``), so the difference shows on a LAN address."""
     from maxim import _offline
 
     if _offline.is_offline():
         pytest.skip("offline: every client is strict, with no proxy mounts")
-    port, hits = server
     _set_dead_proxy(monkeypatch)
-    with pytest.raises(_http.HTTPError):
-        _http.fetch_url(f"http://127.0.0.1:{port}/api/daemon/status", address_policy="private", deadline_s=3.0)
-    assert hits == []
+    lan = httpx.URL("http://192.168.1.20:8000/api/daemon/status")
+    default = _http._registry.get_client(_http._EXTERNAL_POLICY_ENDPOINTS["private"])
+    strict = _http._registry.get_client(_http._EXTERNAL_STRICT_ENDPOINTS["private"])
+    assert default._transport_for_url(lan) is not default._transport, (
+        "the default mode must route the LAN host via the proxy"
+    )
+    assert strict._transport_for_url(lan) is strict._transport
 
 
 def test_the_strict_client_has_no_proxy_mounts_and_does_not_trust_env(monkeypatch) -> None:

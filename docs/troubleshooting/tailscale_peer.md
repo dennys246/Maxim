@@ -19,12 +19,14 @@ Its key is the mesh key: `maxim tunnel key show` on the leader prints it.
 **On the peer:**
 
 ```bash
-maxim peer connect http://<leader-tailnet-name-or-100.x-address>:8099/v1
+maxim peer connect http://<leader>:8099/v1
 maxim peer test http://<leader>:8099/v1
 maxim doctor --as peer http://<leader>:8099/v1
 ```
 
-`connect` asks for the key (or takes `--key`), tests the connection, and saves it.
+`<leader>` is the leader's tailnet name or `100.x` address; type it the same way in all
+three, because a test sends the saved key only to the URL it was saved for (or pass
+`--key` to `peer test`). `connect` asks for the key (or takes `--key`), tests the connection, and saves it.
 
 ## What the leader serves
 

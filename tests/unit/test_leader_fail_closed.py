@@ -30,6 +30,7 @@ from maxim.runtime.leader_proxy import ProxyAuth, ProxyAuthError, start_leader_p
 from maxim.tunnel import keys
 from maxim.tunnel.keys import LeaderKeyError, require_leader_key
 from maxim.utils import http
+from maxim.runtime.server_chat_format import CHATML
 
 REPO = Path(__file__).resolve().parents[2]
 GOOD_KEY = "k" * 43
@@ -289,7 +290,8 @@ def test_auto_spawn_for_a_leader_without_a_key_raises(monkeypatch, tmp_path) -> 
     monkeypatch.setitem(sys.modules, "llama_cpp.server", SimpleNamespace())
     monkeypatch.setattr(lane_backends, "_read_persisted_model", lambda: None)
     monkeypatch.setattr(
-        "maxim.models.language.config.load_llm_config", lambda **_: SimpleNamespace(model_path=str(gguf))
+        "maxim.models.language.config.load_llm_config",
+        lambda **_: SimpleNamespace(model_path=str(gguf), prompt_style="chatml"),
     )
     lanes = {"large": SimpleNamespace(remote_url=None, model_profile="mistral-7b", placement=())}
     with pytest.raises(LeaderKeyError):
@@ -313,7 +315,9 @@ def test_the_swap_server_binds_loopback_only(monkeypatch) -> None:
     monkeypatch.setenv("MAXIM_LLM_N_CTX", "4096")
     monkeypatch.setenv("MAXIM_ROLE", "leader")
     cfg = SimpleNamespace(n_gpu_layers=-1, kv_quant_mode="f16")
-    lane_backends._start_swap_server(cfg=cfg, model_path="/m.gguf", api_key=GOOD_KEY, port=8100, logger_obj=None)
+    lane_backends._start_swap_server(
+        cfg=cfg, chat_format=CHATML, model_path="/m.gguf", api_key=GOOD_KEY, port=8100, logger_obj=None
+    )
     assert built[0]["bind_host"] == "127.0.0.1"
     assert built[0]["api_key"] == GOOD_KEY
 
@@ -376,7 +380,7 @@ def test_a_fresh_spawn_that_fails_the_exposure_check_is_stopped_and_raises(monke
 
     gguf = tmp_path / "m.gguf"
     gguf.write_bytes(b"GGUF")
-    spawner = lss.LocalServerSpawner(model_path=str(gguf), api_key=GOOD_KEY)
+    spawner = lss.LocalServerSpawner(chat_format=CHATML, model_path=str(gguf), api_key=GOOD_KEY)
     stopped: list[bool] = []
     # A real Popen always has a pid (the spawn record reads it); 0 names no process, so no record is written.
     monkeypatch.setattr(lss.subprocess, "Popen", lambda *a, **k: SimpleNamespace(pid=0, poll=lambda: None))
@@ -507,10 +511,15 @@ def test_an_offline_refusal_is_a_security_refusal_too() -> None:
     """#1315 item 10a: the offline latch's refusal is not an outage either, so every "re-raise before degrading"
     handler re-raises it (``maxim.exceptions.SECURITY_REFUSALS``)."""
     from maxim import _offline
-    from maxim.exceptions import SECURITY_REFUSALS, LeaderRefusal, SandboxUnavailable
+    from maxim.exceptions import SECURITY_REFUSALS, ContainmentRootRefused, LeaderRefusal, SandboxUnavailable
     from maxim.utils.logging import warn_unless_refusal
 
-    assert set(SECURITY_REFUSALS) == {LeaderRefusal, _offline.OfflineRefusal, SandboxUnavailable}  # #1596
+    assert set(SECURITY_REFUSALS) == {
+        LeaderRefusal,
+        _offline.OfflineRefusal,
+        ContainmentRootRefused,  # #1811
+        SandboxUnavailable,  # #1596
+    }
     with pytest.raises(_offline.OfflineRefusal):
         warn_unless_refusal("x %s", _offline.OfflineRefusal("lane refused"))
 

@@ -39,6 +39,7 @@ DENIED: dict[str, str] = {
     "util/key_responses.json": "#1825: which Maxim call each keypress makes",
     "util/phrase_responses.json": "#1825: which Maxim call each heard phrase makes",
     "util/whisper.json": "#1825: what the microphone transcribes, and how",
+    "util/advisory_cache.json": "#1295: the advisory list doctor and a run's start judge this install against",
 }
 
 # Deny-list entries no scanned site builds today, and why that is not drift.
@@ -46,6 +47,12 @@ DENIED_NOT_YET_BUILT: dict[str, str] = {}  # robots.yaml.bak's writer landed in 
 
 # Not control plane. Keyed by pattern, or by "<file>::<function>::<pattern>" when the pattern is computed.
 NOT_CONTROL_PLANE: dict[str, str] = {
+    "maxim/simulation/sim_aut_build.py::_restore_aut_from_session::<computed>/<computed>": (
+        "a /new carry's prior session directory under sim_reports/ (read; #932)"
+    ),
+    "maxim/simulation/sim_aut_build.py::_restore_aut_from_session::<computed>/<computed>/aut_{}.json": (
+        "a /new carry's AUT store files in its prior session (read; #932)"
+    ),
     # directories: their control-plane files (if any) are denied by name above
     "config": "directory; config/llm.json inside it is denied by name",
     "util": "directory; its control-plane files are denied by name",
@@ -61,6 +68,11 @@ NOT_CONTROL_PLANE: dict[str, str] = {
     "prompts": (
         "the last fallback for prompt templates (after the bundled data, the repo and the working directory): "
         "steers wording, not a capability, budget, network rule, routing or robot identity"
+    ),
+    "util/chat_templates/{}.json": (
+        "#2071: a model file's own chat template with the system text moved into the user message. Like prompts, it "
+        "steers wording. Rewritten from the model file just before each server start, so an edit does not last; "
+        "residual, stated: an edit in the moment between that write and the server reading it"
     ),
     "campaigns": "console campaign definitions (operator content, served by the console)",
     "oasis": "Oasis working files; bundles are verified by signature, never trusted by location",

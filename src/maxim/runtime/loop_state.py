@@ -14,8 +14,8 @@ from collections.abc import Callable, Mapping
 from typing import Any, ParamSpec, TypeVar
 
 from maxim.agents.llm_types import LLMAttemptState
-from maxim.modes.definitions import DEFAULT_RUN_MODE
 from maxim.runtime import heartbeat as _heartbeat  # module-level: imported before any run, looked up per call
+from maxim.turn.mode import advertisable_tools as _advertisable_tools, operational_mode, run_mode  # noqa: F401
 from maxim.utils.atomic_io import atomic_write_json
 from maxim.utils.paths import loop_state_dir
 
@@ -331,16 +331,8 @@ def _build_replan_context(
 
 # ── the loop's mode (#963): ONE operational-mode reader, and the run mode for lifecycle only ──
 # ``scripts/lint_loop_mode_reads.py`` (CI) holds every other read of the mode in the loop's modules to these.
-
-
-def run_mode(state: Any) -> str | None:
-    """The loop state's RUN mode, raw: ``state.data["mode"]`` when it is a non-empty string, else None.
-
-    NOT the operational mode: a capability decision, or anything the model is shown, reads ``operational_mode``.
-    The run mode serves the lifecycle reads only (``shutdown_requested``, ``seed_runtime_run_mode``) and the loop's
-    mode source (``loop_setup._prepare_executor``), which the executor normalises."""
-    mode = state.data.get("mode")
-    return mode if isinstance(mode, str) and mode else None
+# ``run_mode``, ``operational_mode`` and the roster filter live in ``maxim.turn.mode`` (B2 #1352), imported at the
+# top of this module under their old names.
 
 
 def shutdown_requested(state: Any) -> bool:
@@ -355,43 +347,6 @@ def seed_runtime_run_mode(state: Any) -> None:
     mode = run_mode(state)
     if isinstance(runtime, dict) and mode is not None and "mode" not in runtime:
         runtime["mode"] = mode
-
-
-def operational_mode(executor: Any, state: Any) -> str:
-    """THE operational mode of the loop (#963): what the prompt roster, the context prompt, the Default Network,
-    a tool's follow-up (its type and mode), the audit and the minimal context read -- the same value dispatch
-    enforces, because both come from ``Executor.effective_operational_mode()`` (the operator's grant, else the
-    loop's run mode through its mode source, never empty). With no executor, or one with neither a grant nor a mode
-    source, it is the run mode, else ``DEFAULT_RUN_MODE`` (``observe``).
-
-    The grant is a FLOOR as well as a ceiling (#922): it replaces the run mode whether it lowers the capability
-    (``--operational-mode passive`` over a ``live`` run) or raises it (``active`` over ``observe``).
-
-    Call it per use; never cache it (on ``ctrl`` or anywhere): the grant and the run mode can change between ticks.
-    Raises ``TypeError`` when the executor gives anything but a string or None (a stand-in executor must be
-    ``spec=Executor`` and say what it returns)."""
-    mode = executor.effective_operational_mode() if executor is not None else None
-    if mode is None:
-        return run_mode(state) or DEFAULT_RUN_MODE
-    if not isinstance(mode, str):
-        raise TypeError(f"effective_operational_mode() returned {type(mode).__name__}, not str or None")
-    return mode
-
-
-def _advertisable_tools(tools: Any, executor: Any | None, autonomy_controller: Any | None) -> list[str]:
-    """The tools the model may be shown: only what will be let through.
-
-    A hard allow/deny list (``tools.allow``/``tools.deny``) used to gate at dispatch only, so the model kept
-    seeing, and choosing, tools that could only ever answer with a denial (bugs ledger D82): ``executor.permits``.
-    An autonomy hard forbid is the same class (#1412, Console Talk offered ``bash`` and then refused it):
-    ``AutonomyController.forbids_tool``, the static ``SafetyConstraints.forbidden_tools``, never the moment's pause.
-    """
-    return [
-        t
-        for t in tools
-        if (executor is None or executor.permits(t))
-        and (autonomy_controller is None or not autonomy_controller.forbids_tool(t))
-    ]
 
 
 def tool_description_overlay(executor: Any) -> Mapping[str, Mapping[str, Any]]:

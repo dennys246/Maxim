@@ -24,6 +24,7 @@ import maxim
 from maxim.simulation import report as report_mod
 from maxim.simulation.sim_aut_build import _restore_aut_from_session
 from maxim.simulation.report import SimulationReport, resume_stamp, run_provenance
+from maxim.exceptions import RunDirNotFound
 from maxim.simulation.sim_types import read_resume_report_at
 from maxim.utils import code_tree
 
@@ -193,19 +194,84 @@ def _prior(home: Path, name: str, *stores: str) -> Path:
 
 
 def test_the_restore_reports_each_store(tmp_path: Path, monkeypatch, caplog) -> None:
-    caplog.set_level("DEBUG", logger="maxim.simulation.orchestrator")
+    caplog.set_level("INFO", logger="maxim.simulation.orchestrator")
     monkeypatch.setenv("MAXIM_DATA_HOME", str(tmp_path))
-    prior = _prior(tmp_path, "20260929_120000", "hippocampus", "nac", "ec")
-    hippo, nac, ec = _Store(), _Store(fails=True), _Store()
+    prior = _prior(tmp_path, "20260929_120000", "hippocampus", "ec")
+    hippo, nac, ec = _Store(), _Store(), _Store()
     hub = SimpleNamespace(ec=ec, atl=None)
     record = _restore_aut_from_session(
         "20260929_120000", persistent_agent=None, aut_hippocampus=hippo, aut_nac=nac, aut_memory_hub=hub
     )
     assert record["state_dir"] == str(prior.resolve())
-    assert record["stores"] == {"hippocampus": "loaded", "nac": "failed:ValueError", "ec": "loaded", "atl": "absent"}
-    assert hippo.loaded == [str(prior / "aut_hippocampus.json")]
+    assert record["stores"] == {"hippocampus": "loaded", "nac": "absent", "ec": "loaded", "atl": "absent"}
+    assert hippo.loaded == [str(prior / "aut_hippocampus.json")] and nac.loaded == []
     # The log lines keep their spelling: operators grep "Restored AUT EC" (Roy 5a protocol).
-    assert "Restored AUT EC from" in caplog.text and "Failed to restore AUT NAc" in caplog.text
+    assert "Restored AUT EC from" in caplog.text
+
+
+@pytest.mark.parametrize("carry", [False, True], ids=["resume", "new_carry"])
+@pytest.mark.parametrize("broken", ["hippocampus", "nac", "ec", "atl"])
+def test_a_store_that_fails_to_load_stops_the_run(tmp_path: Path, monkeypatch, broken: str, carry: bool) -> None:
+    """#2066 (owner 2026-12-28: stop, not warn): a store whose ``load()`` raises makes the restore raise, on a
+    ``--resume-sim`` and on ``/new``'s carry alike, after every store was tried; it used to stamp ``failed:<Exc>``, log
+    at DEBUG and let the run start with part of its memory missing (and a partly filled store live)."""
+    from maxim.exceptions import ResumeStoreUnloadable
+
+    monkeypatch.setenv("MAXIM_DATA_HOME", str(tmp_path))
+    prior = _prior(tmp_path, "20260929_120000", "hippocampus", "nac", "ec", "atl")
+    made = {name: _Store(fails=name == broken) for name in ("hippocampus", "nac", "ec", "atl")}
+    hub = SimpleNamespace(ec=made["ec"], atl=made["atl"])
+    kwargs = {"carry_from": "20260929_120000"} if carry else {}
+    with pytest.raises(ResumeStoreUnloadable) as caught:
+        _restore_aut_from_session(
+            None if carry else "20260929_120000",
+            persistent_agent=None,
+            aut_hippocampus=made["hippocampus"],
+            aut_nac=made["nac"],
+            aut_memory_hub=hub,
+            **kwargs,
+        )
+    err = caught.value
+    assert err.session == "20260929_120000" and err.failures == {broken: "ValueError: corrupt"}
+    assert err.stores == {name: ("failed:ValueError" if name == broken else "loaded") for name in made}
+    assert isinstance(err.__cause__, ValueError)
+    assert str(prior / f"aut_{broken}.json") in str(err) and err.fix_hint
+    # Every other store was still tried, so the error names every failure, not only the first.
+    assert all(store.loaded for name, store in made.items() if name != broken)
+
+
+def test_every_failed_store_is_named(tmp_path: Path, monkeypatch) -> None:
+    from maxim.exceptions import ResumeStoreUnloadable
+
+    monkeypatch.setenv("MAXIM_DATA_HOME", str(tmp_path))
+    _prior(tmp_path, "p", "hippocampus", "nac")
+    with pytest.raises(ResumeStoreUnloadable) as caught:
+        _restore_aut_from_session(
+            "p",
+            persistent_agent=None,
+            aut_hippocampus=_Store(fails=True),
+            aut_nac=_Store(fails=True),
+            aut_memory_hub=None,
+        )
+    assert set(caught.value.failures) == {"hippocampus", "nac"}
+
+
+def test_the_cli_refuses_a_resume_whose_memory_did_not_load(monkeypatch) -> None:
+    """The refusal reaches the operator as one message with its fix, and exit 2, not a traceback (#2066)."""
+    from maxim import cli
+    from maxim.exceptions import ResumeStoreUnloadable
+
+    err = ResumeStoreUnloadable("Failed to restore AUT memory from session 'p'", session="p", failures={"nac": "x"})
+
+    def _raise(_argv) -> int:
+        raise err
+
+    warned: list[str] = []
+    monkeypatch.setattr(cli, "_main_impl", _raise)
+    monkeypatch.setattr("maxim.utils.logging.user_warn", lambda msg, **kw: warned.append(msg))
+    assert cli._main_guarded([]) == 2
+    [msg] = warned
+    assert "Failed to restore AUT memory" in msg and err.fix_hint in msg
 
 
 def test_an_adopted_agent_skips_the_restore_and_says_so(tmp_path: Path, monkeypatch) -> None:
@@ -277,27 +343,34 @@ def test_a_resume_that_did_not_load_says_so(tmp_path: Path, case: str) -> None:
     assert stamp["resume_loaded"] is False and "resumed_from_session" not in stamp
 
 
-def test_the_resume_context_names_the_directory_it_resolved(tmp_path: Path, monkeypatch) -> None:
+def test_the_resume_context_names_the_directory_it_read(tmp_path: Path, monkeypatch) -> None:
+    """The reader reads the directory it is given (the restore's ``state_dir``) and names it; the lookup, a prefix
+    included, is ``resolve_sim_session``'s, and an unknown session is an error there (#932), not a fresh start."""
+    from maxim.utils.paths import resolve_sim_session
+
     monkeypatch.setenv("MAXIM_DATA_HOME", str(tmp_path))
     d = _prior(tmp_path, "20260929_120000_full")
-    report = read_resume_report_at("20260929_120000")  # a prefix
+    report = read_resume_report_at(resolve_sim_session("20260929_120000"))  # a prefix
     assert report is not None and report.data == {"goal": "g"} and report.directory == d.resolve()
-    assert read_resume_report_at("nope") is None
+    monkeypatch.chdir(tmp_path)
+    with pytest.raises(RunDirNotFound, match="nope"):
+        resolve_sim_session("nope")
 
 
-def test_a_prefix_resume_is_stamped_as_not_loaded(tmp_path: Path, monkeypatch) -> None:
-    """The #1009 composition end to end: the restore reads the exact name (no such dir), the prompt resolves
-    the prefix, and the stamp says the resume did not load."""
+def test_a_prefix_resume_loads_from_one_directory(tmp_path: Path, monkeypatch) -> None:
+    """The #1009 composition end to end, fixed by #932: the restore and the prompt both resolve the prefix to the one
+    session it names, so the stamp says the resume loaded (before, the restore read the exact name, found nothing,
+    and the stamp said not loaded)."""
     monkeypatch.setenv("MAXIM_DATA_HOME", str(tmp_path))
     _prior(tmp_path, "20260929_120000_full", "hippocampus")
     record = _restore_aut_from_session(
         "20260929_120000", persistent_agent=None, aut_hippocampus=_Store(), aut_nac=_Store(), aut_memory_hub=None
     )
-    report = read_resume_report_at("20260929_120000")
+    report = read_resume_report_at(record["state_dir"])
     assert report is not None
     record.update(context_dir=str(report.directory), context_loaded=bool(report.data))
     stamp = resume_stamp(record)
-    assert stamp["context_loaded"] is True and stamp["resume_loaded"] is False
+    assert stamp["context_loaded"] is True and stamp["resume_loaded"] is True
 
 
 def test_the_report_carries_the_resume_only_for_a_resume() -> None:

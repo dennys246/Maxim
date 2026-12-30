@@ -90,6 +90,21 @@ def _add_cloud_args(parser: argparse.ArgumentParser) -> None:
     )
 
 
+def _add_resume_sim_argument(sim: argparse._ActionsContainer) -> None:
+    """``--resume-sim`` (moved out of ``_build_parser``, rule T, carrying #932's help text: how a session is named and
+    that an unknown one is an error)."""
+    sim.add_argument(
+        "--resume-sim",
+        type=str,
+        default=None,
+        metavar="SESSION_ID",
+        help="Resume a previous simulation session by ID, path, or a prefix of exactly one session ID. "
+        "Restores AUT memory state and provides previous findings as context. "
+        'Taken by a goal string (--sim "<goal>") and --sim agent only. '
+        "An unknown session, or a prefix of several, exits 1 before the run starts.",
+    )
+
+
 def _build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="maxim",
@@ -405,14 +420,7 @@ def _build_parser() -> argparse.ArgumentParser:
         choices=["none", "bridge", "host"],
         help="Container network mode: 'none' (isolated, default), 'bridge' (outbound traffic), 'host' (shared).",
     )
-    sim.add_argument(
-        "--resume-sim",
-        type=str,
-        default=None,
-        metavar="SESSION_ID",
-        help="Resume a previous simulation session by ID. "
-        "Restores AUT memory state and provides previous findings as context.",
-    )
+    _add_resume_sim_argument(sim)
     sim.add_argument(
         "--sim-report",
         type=str,

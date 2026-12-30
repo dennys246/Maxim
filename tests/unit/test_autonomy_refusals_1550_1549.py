@@ -66,6 +66,7 @@ def test_a_batched_autonomy_rejection_is_audited_labelled_and_books_nac() -> Non
     assert [(kw["action_type"], kw["action"]) for kw in autonomy.logged] == [("rejected", action)]
     assert results[0]["error"] == "Rejected by autonomy: forbidden here"
     assert recent[-1]["error"] == "Rejected by autonomy: forbidden here" and recent[-1]["refused"] is False
+    assert recent[-1]["autonomy_rejected"] is True and results[0]["autonomy_rejected"] is True  # the chain's mark
     assert nac.method_calls, "the batched rejection books its NAc negative, as §4's hard rejection does (#1185)"
 
 
@@ -201,7 +202,13 @@ def _ctrl(outcomes: list[dict[str, Any]], followups: int) -> Any:
 def test_a_gate_refusal_after_capped_hard_rejections_ends_the_turn_with_no_second_record() -> None:
     from maxim.runtime.tool_dispatch import MAX_REJECTION_FOLLOWUPS, cap_gate_refusal
 
-    hard = {"tool": PROBE, "success": False, "error": "Rejected by autonomy: x", "refused": False}
+    hard = {
+        "tool": PROBE,
+        "success": False,
+        "error": "Rejected by autonomy: x",
+        "refused": False,
+        "autonomy_rejected": True,
+    }
     gate = {"tool": GONE, "success": False, "error": "not registered", "refused": True}
     ctrl = _ctrl([hard, gate], MAX_REJECTION_FOLLOWUPS)
     action = {"tool_name": GONE, "params": {}}
@@ -243,7 +250,13 @@ def test_a_hard_rejection_at_the_cap_still_writes_its_blocked_record_when_the_ac
     ``params``: before the extraction it always recorded the block (#1413), which settles a Talk turn."""
     from maxim.runtime.tool_dispatch import MAX_REJECTION_FOLLOWUPS, book_hard_rejection
 
-    hard = {"tool": PROBE, "success": False, "error": "Rejected by autonomy: x", "refused": False}
+    hard = {
+        "tool": PROBE,
+        "success": False,
+        "error": "Rejected by autonomy: x",
+        "refused": False,
+        "autonomy_rejected": True,
+    }
     ctrl = _ctrl([hard], MAX_REJECTION_FOLLOWUPS)
     ctrl.max_recent_outcomes, ctrl.llm_worker, ctrl.context_pool = 10, None, None
     proposal = SimpleNamespace(reasoning="", cluster_id=None, clusters=None, triggering_input="hello")
@@ -262,6 +275,74 @@ def test_a_hard_rejection_at_the_cap_still_writes_its_blocked_record_when_the_ac
     )
     assert followup is None
     ctrl.executor.record_block.assert_called_once_with(PROBE, "Rejected by autonomy: forbidden here", {})
+
+
+def test_a_hard_rejection_marks_its_outcome_and_continues_the_chain() -> None:
+    from functools import partial
+
+    from maxim.runtime.tool_dispatch import book_hard_rejection, record_outcome
+
+    ctrl = _ctrl([], 0)
+    ctrl.max_recent_outcomes, ctrl.llm_worker, ctrl.context_pool = 10, None, MagicMock()
+    proposal = SimpleNamespace(reasoning="", cluster_id=None, clusters=None, triggering_input="hello")
+    book = partial(
+        book_hard_rejection,
+        ctrl=ctrl,
+        autonomy_controller=_Refusing(),
+        rec_outcome=record_outcome,
+        agent_id="a2057",
+        nac=None,
+        aut_mode="llm-primary",
+        proposal=proposal,
+        action={"tool_name": PROBE},
+        reason="forbidden here",
+        confidence=0.9,
+        active_goal=None,
+    )
+    assert [book() is not None for _ in range(3)] == [True, True, False]  # the third in a row ends the turn
+    assert [o["autonomy_rejected"] for o in ctrl.recent_outcomes] == [True] * 3
+
+
+@pytest.mark.parametrize("stderr", ["plain", "Rejected by autonomy: x"])
+def test_a_command_that_ran_breaks_the_chain_whatever_it_printed(tmp_path: Any, monkeypatch, stderr: str) -> None:
+    """``run_tests``' error is its stderr, so a command can print a refusal's words (#2057)."""
+    import sys
+
+    from maxim.runtime import tool_dispatch
+    from maxim.tools.code_tools import RunTestsTool
+
+    monkeypatch.setenv("MAXIM_ALLOW_RUN_TESTS", "1")
+    (tmp_path / "t.py").write_text(f"import sys\nprint({stderr!r}, file=sys.stderr)\nsys.exit(1)\n")
+    tool, executor, recent = RunTestsTool(allowed_dirs=[str(tmp_path)]), MagicMock(), []
+    executor.effective_operational_mode.return_value = "active"
+    executor.execute.side_effect = lambda action: tool.execute(**action["params"])
+    autonomy = MagicMock()
+    autonomy.action_verdict.return_value = SimpleNamespace(allowed=True, reason="")
+    params = {"command": f"{sys.executable} t.py"}
+    [ran], _ = tool_dispatch.execute_parallel_actions(
+        agent_id="a2057",
+        actions=[{"tool_name": "run_tests", "params": params}],
+        executor=executor,
+        autonomy_controller=autonomy,
+        confidence=0.9,
+        reasoning="",
+        recent_outcomes=recent,
+        max_recent=10,
+        llm_worker=None,
+        context_pool=MagicMock(),
+        nac=None,
+    )
+    assert ran["ran"] is True and str(recent[-1]["error"]).startswith(stderr)
+    ctrl = _ctrl(recent, tool_dispatch.MAX_REJECTION_FOLLOWUPS)
+    followup = tool_dispatch.batch_followup(
+        ctrl,
+        aut_mode="llm-primary",
+        proposal=SimpleNamespace(triggering_input="hello"),
+        results=[{"tool": GONE, "success": False, "error": "gated", "refused": True, "ran": False}],
+        combined="R",
+        previous=recent[-1],
+    )
+    assert followup is not None and ctrl.rejection_followups == 1  # a new chain: the turn goes on
 
 
 def test_a_refused_follow_up_naming_a_hostile_tool_name_keeps_it_in_the_header_and_stays_refused() -> None:
@@ -347,7 +428,13 @@ def test_a_machine_approved_gate_refusal_is_capped_like_any_other() -> None:
 def test_a_batch_whose_every_action_was_refused_goes_through_the_cap() -> None:
     from maxim.runtime.tool_dispatch import MAX_REJECTION_FOLLOWUPS, batch_followup
 
-    rejected = {"tool": PROBE, "success": False, "error": "Rejected by autonomy: no", "refused": False}
+    rejected = {
+        "tool": PROBE,
+        "success": False,
+        "error": "Rejected by autonomy: no",
+        "refused": False,
+        "autonomy_rejected": True,
+    }
     gated = {"tool": GONE, "success": False, "error": "not in this mode", "refused": True}
     ran = {"tool": PROBE, "success": True, "error": None, "refused": False}
     proposal = SimpleNamespace(triggering_input="hello")
@@ -376,7 +463,13 @@ def test_a_refused_batch_after_an_action_that_ran_starts_a_new_chain() -> None:
 
     ctrl = _ctrl([], MAX_REJECTION_FOLLOWUPS)  # a capped chain earlier, then an action ran
     ran = {"tool": PROBE, "success": True, "error": None, "refused": False}
-    rejected = {"tool": PROBE, "success": False, "error": "Rejected by autonomy: no", "refused": False}
+    rejected = {
+        "tool": PROBE,
+        "success": False,
+        "error": "Rejected by autonomy: no",
+        "refused": False,
+        "autonomy_rejected": True,
+    }
     followup = batch_followup(
         ctrl, aut_mode="llm-primary", proposal=None, results=[rejected], combined="R", previous=ran
     )
@@ -420,8 +513,20 @@ def test_a_capped_batch_of_rejected_tools_is_named_as_not_allowed_in_the_chat() 
         SimpleNamespace(tool_name=tool, block_reason=reason, blocked=True, tool_args=params)
     )
     results = [
-        {"tool": "bash", "success": False, "error": "Rejected by autonomy: forbidden", "refused": False},
-        {"tool": "bash", "success": False, "error": "Rejected by autonomy: forbidden", "refused": False},
+        {
+            "tool": "bash",
+            "success": False,
+            "error": "Rejected by autonomy: forbidden",
+            "refused": False,
+            "autonomy_rejected": True,
+        },
+        {
+            "tool": "bash",
+            "success": False,
+            "error": "Rejected by autonomy: forbidden",
+            "refused": False,
+            "autonomy_rejected": True,
+        },
     ]
     assert (
         batch_followup(

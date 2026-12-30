@@ -205,7 +205,7 @@ def mutate_config(
     path: Path | None = None,
     *,
     assigned: frozenset[str],
-    removed: frozenset[str] = frozenset(),
+    removed: frozenset[str] | Callable[[MaximConfig], frozenset[str]] = frozenset(),
 ) -> tuple[MaximConfig, Path]:
     """Safely apply a mutation to ``config.json`` under the file lock.
 
@@ -226,6 +226,7 @@ def mutate_config(
     config set llm.n_ctx 8192`` pins 8192); ``removed`` the paths it returns to their default. The written
     set is the file's own explicit set (read by its version) plus ``assigned`` minus ``removed``. A mutator
     that changes a field it did not declare is refused: the change would be silently left out of the file.
+    ``removed`` may be a function of the config read under the lock, for a caller whose removals depend on it.
     """
     target = path if path is not None else config_path()
     target.parent.mkdir(parents=True, exist_ok=True)
@@ -245,15 +246,16 @@ def mutate_config(
         _refuse_if_newer(_read_raw_config(target))
         current = load_config(target)
         before = explicit_paths(current) or frozenset()
+        dropped = removed(current) if callable(removed) else removed
         new = mutator(current)
         changed = {p for p in config_field_paths() if _walk_dot_path(new, p) != _walk_dot_path(current, p)}
-        undeclared = changed - before - assigned - removed
+        undeclared = changed - before - assigned - dropped
         if undeclared:
             raise ConfigurationError(
                 f"config_writer: the mutation changed {sorted(undeclared)}, which it did not declare as assigned; "
                 "the change would be left out of config.json"
             )
-        explicit = frozenset(p for p in (before | assigned) - removed if _walk_dot_path(new, p) is not None)
+        explicit = frozenset(p for p in (before | assigned) - dropped if _walk_dot_path(new, p) is not None)
         payload = with_format_version(_serialize_sparse(new, explicit), CONFIG_FORMAT_VERSION)
         atomic_write_json(str(target), payload)
         # The returned config resolves exactly as the file just written (replace() inside the mutator dropped it).
@@ -733,6 +735,8 @@ def apply_mesh_setup(
     file lock). The app must NOT hand-assemble the nested lane dict or know the
     ``remote_api_key_ref`` rules — that is what this helper is for.
 
+    The write is :func:`save_leader`'s, which also clears an earlier cloud choice.
+
     Args:
         leader_url: the leader's inference URL (e.g. ``https://maxim.example.com``).
         api_key: the raw key to store as a ref (written to a 0600 file, not config).
@@ -749,11 +753,38 @@ def apply_mesh_setup(
     target = path if path is not None else config_path()
     target.parent.mkdir(parents=True, exist_ok=True)
     secret_path = _write_secret_ref(target.parent / "mesh_leader_api_key", api_key)
+    return secret_path, save_leader(leader_url, str(secret_path), remote_model, path=path)
+
+
+def _choices_a_leader_replaces(current: MaximConfig) -> frozenset[str]:
+    """The saved settings that would keep text away from a leader chosen now: the large lane's placement, a cloud
+    ``llm.profile``, and with either of those cloud models the ``cloud.enabled=true`` that opened them. An explicit
+    ``cloud.enabled=false`` is the operator's off-switch and stays."""
+    from maxim.models.language.config import profile_cloud_flag
+
+    paths = {"lanes.large.placement"}
+    profile = current.llm.profile
+    cloud_profile = profile is not None and profile != "" and profile_cloud_flag(profile) is True
+    if cloud_profile:
+        paths.add("llm.profile")
+    if current.cloud.enabled and (cloud_profile or any(p.origin == "cloud" for p in current.lanes.large.placement)):
+        paths.add("cloud.enabled")
+    return frozenset(paths)
+
+
+def save_leader(leader_url: str, key_ref: str, remote_model: str | None = None, *, path: Path | None = None) -> Path:
+    """Point the large lane at a leader, in one atomic write; returns the config path.
+
+    The one writer behind the console's mesh setup and ``maxim peer connect``. A saved placement outranks
+    ``remote_url``, so a leader chosen after a cloud setup was ignored and text kept going to the cloud provider: the
+    same write clears what outranks it (:func:`_choices_a_leader_replaces`)."""
 
     def mutator(current: MaximConfig) -> MaximConfig:
         new = _apply_field_to_config(current, "role", "peer")
+        for field_path in _choices_a_leader_replaces(current):
+            new = _apply_field_to_config(new, field_path, _walk_dot_path(MaximConfig(), field_path))
         new = _apply_field_to_config(new, "lanes.large.remote_url", leader_url)
-        new = _apply_field_to_config(new, "lanes.large.remote_api_key_ref", str(secret_path))
+        new = _apply_field_to_config(new, "lanes.large.remote_api_key_ref", key_ref)
         if remote_model:
             new = _apply_field_to_config(new, "lanes.large.remote_model", remote_model)
         return new
@@ -761,8 +792,7 @@ def apply_mesh_setup(
     assigned = {"role", "lanes.large.remote_url", "lanes.large.remote_api_key_ref"}
     if remote_model:
         assigned.add("lanes.large.remote_model")
-    _, written = mutate_config(mutator, path=path, assigned=frozenset(assigned))
-    return secret_path, written
+    return mutate_config(mutator, path=path, assigned=frozenset(assigned), removed=_choices_a_leader_replaces)[1]
 
 
 def _write_secret_ref(secret_path: Path, key: str) -> Path:
@@ -790,7 +820,7 @@ def apply_cloud_setup(
     profile: str,
     api_key: str,
     *,
-    monthly_budget_usd: float | None = None,
+    session_budget_usd: float | None = None,
     path: Path | None = None,
 ) -> tuple[Path, Path]:
     """Console SETUP seam helper — configure a cloud provider as the large lane.
@@ -798,7 +828,7 @@ def apply_cloud_setup(
     Writes a resolvable large-tier **CLOUD placement** (``lanes.large.placement``
     = one ``cloud`` entry carrying ``model=<profile>`` + ``api_key_ref``) plus
     ``cloud.enabled=true``, a non-zero ``cloud.max_lanes`` (so the cloud gate
-    admits the lane), and the session budget. The key lands as a **ref** (0600
+    admits the lane), ``llm.enabled=true``, and the session budget. The key lands as a **ref** (0600
     file), never inline — the placement's ``api_key_ref`` is resolved into the
     provider env var at lane-build time (the two-site injection fix in
     ``lane_backends`` makes a cloud-profile placement actually reach the backend).
@@ -811,7 +841,7 @@ def apply_cloud_setup(
             secret file so multiple providers don't collide.
         profile: the cloud model profile to run (e.g. ``claude-sonnet``).
         api_key: the raw provider key to store as a ref.
-        monthly_budget_usd: optional cap → ``cloud.session_budget_usd``.
+        session_budget_usd: optional cap per session (not per month), above 0 → ``cloud.session_budget_usd``.
         path: config.json path override (tests). Secrets land next to it.
 
     Returns ``(secret_path, config_path_written)``.
@@ -824,6 +854,9 @@ def apply_cloud_setup(
         raise ConfigurationError("apply_cloud_setup: profile is required")
     if not api_key:
         raise ConfigurationError("apply_cloud_setup: api_key is required")
+    if session_budget_usd is not None and not 0 < session_budget_usd < float("inf"):
+        # A cap of 0 means "no cap" to the router; a cleared or zero form field must not remove it (#2043).
+        raise ConfigurationError("The cloud budget must be above 0 USD (5 is the default); 0 would mean no cap")
 
     target = path if path is not None else config_path()
     target.parent.mkdir(parents=True, exist_ok=True)
@@ -836,13 +869,14 @@ def apply_cloud_setup(
         large = replace(current.lanes.large, placement=(placement,))
         lanes = replace(current.lanes, large=large)
         cloud_kwargs: dict[str, Any] = {"enabled": True, "max_lanes": max(1, current.cloud.max_lanes)}
-        if monthly_budget_usd is not None:
-            cloud_kwargs["session_budget_usd"] = float(monthly_budget_usd)
+        if session_budget_usd is not None:
+            cloud_kwargs["session_budget_usd"] = float(session_budget_usd)
         cloud = replace(current.cloud, **cloud_kwargs)
-        return replace(current, lanes=lanes, cloud=cloud)
+        # Setting up a model is the choice to run one: the llm.json template's ``enabled: false`` must not undo it.
+        return replace(current, lanes=lanes, cloud=cloud, llm=replace(current.llm, enabled=True))
 
-    assigned = {"lanes.large.placement", "cloud.enabled", "cloud.max_lanes"}
-    if monthly_budget_usd is not None:
+    assigned = {"lanes.large.placement", "cloud.enabled", "cloud.max_lanes", "llm.enabled"}
+    if session_budget_usd is not None:
         assigned.add("cloud.session_budget_usd")
     _, written = mutate_config(mutator, path=path, assigned=frozenset(assigned))
     return secret_path, written
@@ -890,6 +924,10 @@ def placement_resolvable(tier: str = "large") -> tuple[bool, str, str]:
         if origin == "peer":
             return (bool(url), "mesh", f"peer placement → {url}" if url else "peer placement missing a url")
         if origin == "cloud":
+            from maxim.models.language.config import cloud_switch
+
+            if cloud_switch() is False:
+                return False, "cloud", "cloud placement saved, but cloud.enabled is off"
             ok = bool(model or url)
             return ok, "cloud", f"cloud placement → {model or url}" if ok else "cloud placement missing model/url"
         if origin == "local":

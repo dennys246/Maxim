@@ -38,7 +38,17 @@ from __future__ import annotations
 import argparse
 import json
 import time
-import urllib.request
+
+from maxim.utils import http
+
+
+def _direct(connect) -> dict:
+    """``proxy=None`` for a websockets that reads proxies (15.0+): the console socket is on this machine, and its
+    stream (turn inputs and replies) must not reach a configured proxy. Older versions never proxy."""
+    import inspect
+
+    return {"proxy": None} if "proxy" in inspect.signature(connect).parameters else {}
+
 
 #: Prompts that each have an OBVIOUS non-respond action. If the agent responds
 #: to these instead of acting, that is the fixation under study. Deliberately
@@ -56,14 +66,8 @@ PROBES = [
 
 
 def post(base: str, payload: dict, timeout: float = 600.0) -> dict:
-    req = urllib.request.Request(
-        f"{base}/api/run",
-        data=json.dumps(payload).encode(),
-        headers={"Content-Type": "application/json"},
-        method="POST",
-    )
-    with urllib.request.urlopen(req, timeout=timeout) as r:
-        return json.loads(r.read())
+    # through maxim.utils.http, which never sends a loopback request (the prompt) through a proxy
+    return http.fetch_url(f"{base}/api/run", method="POST", json=payload, timeout=timeout).json()
 
 
 def nac_respond_confidence(agent_id: str = "console_agent") -> float | None:
@@ -122,7 +126,7 @@ def main() -> int:
     # DID complete recorded no tools, so a broken instrument produced
     # plausible-looking "the agent never acted" rows. Events are collected on a
     # background thread for the same reason.
-    with connect(ws_url, max_size=None, ping_interval=None) as ws, open(args.out, "w") as fh:
+    with connect(ws_url, max_size=None, ping_interval=None, **_direct(connect)) as ws, open(args.out, "w") as fh:
         import queue
         import threading
 

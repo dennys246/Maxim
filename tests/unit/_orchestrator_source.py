@@ -215,6 +215,8 @@ PARTS: tuple[tuple[str, str], ...] = (
     ("sim_aut_build.py", "_build_aut_agent"),
     ("sim_aut_build.py", "_wire_aut_tools"),
     ("sim_aut_build.py", "_build_aut_llm"),
+    ("orchestrator.py", "_refuse_unknown_resume"),  # #932: --resume-sim must resolve, at the run's entry
+    ("orchestrator.py", "_adopt_early"),  # #932 (rule T): the early persistent-agent adoption, moved verbatim
 )
 
 # Every module a slice moved ``start_simulation_mode`` code into, as a dotted name. The slice that creates one
@@ -286,6 +288,8 @@ NEW_RUN_SUPPORT: dict[tuple[str, str], str] = {
     ("sim_teardown.py", "register_run_writers"): "#1866 PR 3: the adoption records the run's RunWriters by registry",
     ("sim_teardown.py", "run_writers_for"): "#1866 PR 3: the latest run's RunWriters for an agent's registry",
     ("sim_teardown.py", "aut_live_pending"): "#1866 PR 3: whether an agent's AUT-live walk is still owed (the gate)",
+    ("sim_aut_build.py", "_refuse_unloaded_stores"): "#2066: raises ResumeStoreUnloadable for the stores whose load "
+    "failed, after the restore tried all four",
     ("sim_teardown.py", "aut_live_failed"): "#1866 PR 3: the AUT-live step that failed for an agent (the gate)",
     (
         "sim_teardown.py",

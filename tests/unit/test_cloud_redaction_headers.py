@@ -58,6 +58,8 @@ _LIVE_SENSITIVE_HEADERS = [
     "=== Recent Action Outcomes ===",
     "=== Recent Speech ===",
     "=== Context ===",
+    "=== Files Read For This Request ===",
+    "=== Proposed Action To Revise ===",
     "=== PROJECT DIRECTORY (12 entries, CWD: Maxim) ===",
     "=== EXISTING WORKSPACE (1 file) ===",
     "=== EXISTING WORKSPACE (7 files) ===",
@@ -90,6 +92,8 @@ _PINNED_SOURCE_LITERALS = [
     "=== Recent Action Outcomes ===",
     "=== Recent Speech ===",
     "=== Context ===",
+    "=== Files Read For This Request ===",
+    "=== Proposed Action To Revise ===",
     "=== PROJECT DIRECTORY ({n_entries} entries, CWD: {cwd_name}) ===",
     "=== EXISTING WORKSPACE ({n_files} file{'s' if n_files != 1 else ''}) ===",
     "=== CWD Context (read-only: {cwd_name}) ===",
@@ -98,6 +102,7 @@ _PINNED_SOURCE_LITERALS = [
     "=== Inbound Messages (held until you act on them) ===",
     "=== What you heard just now ===",
     "=== The input you just received ===",
+    "=== Current Observation ===",
     "=== Active Concepts ===",
     "=== Semantic Knowledge ===",
     "=== Causal Predictions (learned from experience) ===",
@@ -112,6 +117,8 @@ _SENSITIVE_SECTION_NAMES = frozenset(
     {
         "conversation",
         "context_pool",
+        "prefetch_context",
+        "proposed_action",
         "speech",
         "recent_outcomes",
         "workspace_manifest",
@@ -123,6 +130,7 @@ _SENSITIVE_SECTION_NAMES = frozenset(
         "inbound_messages",
         "heard_now",
         "input_now",
+        "observation",
     }
 )
 
@@ -193,13 +201,84 @@ def _string_lines(source: str) -> set[str]:
     return lines
 
 
+# Every ``source="data"`` section of prompt_builder.py that redaction cannot withhold: no header, or one no rule
+# matches. Each entry says why its text may go to a cloud model. A new section fails the test below until someone
+# decides that.
+_UNRULED_DATA_SECTIONS = {
+    "accompanying_followup_request": "the user's own request, sent as the user_request section is",
+    "accompanying_tool_result": "its header is computed from the tool's class (tool_result_header), and every class has a rule",
+    "workspace_manifest": "its header is computed (build_workspace_manifest_sections), and each one it returns has a rule",
+    "user_request": "what the user asked, typed or transcribed from speech: the request itself",
+    "held_inputs": "requests that arrived while a plan was being made, each labelled with who sent it; sent as user_request is",
+    "modification": "the user's requested change; the action itself is proposed_action, which is private",
+    "prefetch_not_found": "fixed wording and names from the line the user typed",
+    "active_protocols": "the operator's own protocol text",
+    "foundational": "the packaged constitution",
+    "tools": "the agent's own tool roster",
+    "tools_background": "the agent's own tool roster",
+    "failed_tools": "tool names the model made up",
+    "entity_context": "the body's own specification",
+    "body_state": "the body's own readings",
+    "agent_states": "agent names, states and goals (INTERNAL)",
+    "acting_coach": "builder guidance; what it learned is in private sections of its own",
+    "cluster_bias_annotations": "tool names and learned bands (INTERNAL)",
+    "grayscale_tools": "tool names and learned bands (INTERNAL)",
+    "statistical_patterns": "metric names and pattern statistics (INTERNAL)",
+}
+
+
+_COMPUTED_NAME_ADDERS = ["_add_acting_coach_section", "_add_memory_sections"]
+
+
+def _unruled_data_sections() -> set[str]:
+    found = set()
+    tree = ast.parse(Path(prompt_builder_mod.__file__).read_text())
+    for name, kwargs in _add_calls(tree):
+        source = kwargs.get("source")
+        if not (isinstance(source, ast.Constant) and source.value == "data"):
+            continue
+        header = _constant_header(kwargs.get("header")) or _fstring_value(kwargs.get("header"))
+        if header is None or not _rules_match(header):
+            found.add(name)
+    return found
+
+
+def test_every_data_section_without_a_header_is_listed_with_a_reason() -> None:
+    """The prefetched files and the action to revise both reached a cloud model this way: added as data with no
+    header, so no redaction rule could match them, and nothing failed."""
+    assert _unruled_data_sections() == set(_UNRULED_DATA_SECTIONS)
+    assert all(_UNRULED_DATA_SECTIONS.values())
+
+
+def test_a_data_section_with_a_computed_name_is_added_by_a_known_loop() -> None:
+    """The guard above reads literal names only, so the loops that compute one are pinned: a new one is a reviewed
+    diff. Both pass every section's private header apart."""
+    tree = ast.parse(Path(prompt_builder_mod.__file__).read_text())
+    found = []
+    for fn in ast.walk(tree):
+        if not isinstance(fn, ast.FunctionDef):
+            continue
+        for node in ast.walk(fn):
+            if not (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr == "add"):
+                continue
+            kwargs = {kw.arg: kw.value for kw in node.keywords}
+            if "source" in kwargs and not (node.args and isinstance(node.args[0], ast.Constant)):
+                assert "header" in kwargs, ast.unparse(node)
+                found.append(fn.name)
+    assert sorted(found) == _COMPUTED_NAME_ADDERS
+
+
 class TestSectionRulesPinnedToPromptBuilder:
     def test_every_live_sensitive_header_matches_a_rule(self) -> None:
         for header in _LIVE_SENSITIVE_HEADERS:
             assert _rules_match(header), f"no _SECTION_RULES pattern matches live header {header!r}"
 
     def test_pinned_literals_exist_in_prompt_builder_source(self) -> None:
-        source = Path(prompt_builder_mod.__file__).read_text(encoding="utf-8")
+        # The percept's-words headers live with the observation text in ``turn/observation.py`` since B2 #1352
+        # (prompt_builder imports them); the pin reads both files.
+        source = Path(prompt_builder_mod.__file__).read_text(encoding="utf-8") + (
+            _SRC / "turn" / "observation.py"
+        ).read_text(encoding="utf-8")
         for literal in _PINNED_SOURCE_LITERALS:
             assert literal in source, (
                 f"pinned header literal {literal} no longer in prompt_builder.py — "

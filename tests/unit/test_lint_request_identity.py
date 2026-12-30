@@ -1159,6 +1159,7 @@ def test_the_real_role_constructors_are_the_issues_list(real_report):
             "GenerateScenarioTool",  # B0b G7: the scenario tool's router calls carry its caller's role (dormant: no src construction)
             "_ScenarioLLM",  # B0b G7: generate_scenario's one router seam (simulation_generator.py)
             "generate_scenario",  # B0b G7: watched via ROLE_KEYWORDS (role=)
+            "TimedCaller",  # B2 #1352: the timed router call (turn/timeout.py), built by LLMWorker with its own role
         }
     )
 

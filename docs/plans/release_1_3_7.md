@@ -10,6 +10,20 @@ Re-check any number before citing it later. The owner took every recommendation 
 override the B4 preregistration; #1596 found already overdue; four hand checks from 1.3.6's cut restored to the exit
 list; #1992 merged (fb34a4b0d), so the gate reads 12 of 30.
 
+> **Released as v1.3.7 "What stays home" (2026-12-29 UTC; [release_1_3_7.md](../announcements/release_1_3_7.md)).** It ships:
+> - **The security fixes listed in the CHANGELOG**, the last of them in the release PR, one commit each.
+> - **Everything on `main` then**, with #2040, #2043, #2052, #2053, #835, #932, #1265, the advisory check (#1295) and #1806 PR 2b and 3.
+> - **The exception rows:** #1596 and #1825 repaid; #1342, #1632 and #1811 renewed to 1.3.8; #1969, #2055
+>   and #2058 added; all in the exceptions-first PR (#2065) or before it. #2057 is fixed in the release PR, which removes its row.
+>
+> **Not in it:** the rest of #1811 (the write policy per mode), #1632 and #2045. T1-2 ships STALE under
+> `release-1.3.7-T1-2`, the only STALE row; nothing is BROKEN; no new behavioural claim. `maxim.advisor` is unchanged
+> since v1.3.6, so AvServ needed no §18 notice.
+>
+> **The route changed (owner, 2026-12-28).** The rehearsal (step 0 below) showed that branch protection refuses the
+> planned merge. The release went out as one ordinary PR, with protection on and full CI. Steps 4 and 4a below were not
+> used, and step 5's nightly is the one on that PR's merge commit.
+
 **Amended 2026-12-21 (owner): 1.3.7 cuts early, as a security release.** Security fixes that are ready do not wait
 3.5 weeks for gates that are not. What ships is announced at publication, not here.
 
