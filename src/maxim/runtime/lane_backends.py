@@ -2589,17 +2589,16 @@ def _remote_url_tiers(cfg: Any) -> frozenset[str]:
     return frozenset(tiers or ({"large"} if read_peer_config() is not None else ()))
 
 
-def _config_as_saved() -> Any:
-    """config.json as it is on disk now. When another process changed it (``maxim peer connect`` beside an open
-    notebook), this process's cached copy is dropped, so the build that follows reads the same config."""
-    from maxim.runtime.config_loader import get_config, invalidate_config_cache, load_config
+def _config_the_build_reads() -> Any:
+    """The config a build started now projects, with that projection in place, so a question asked before the build gets
+    the build's answer: neither a newer file (written by another process, read here only after a restart) nor a
+    projection of an older one. Raises ``ConfigurationError`` for a malformed config.json, as the build does."""
+    from maxim.runtime.config_loader import get_config
 
-    cfg = load_config()
-    if cfg != get_config():
-        invalidate_config_cache()
-        with _lane_env_lock:
-            _undo_lane_env_projection()  # URLs projected from the old config would read as exported ones
-    return cfg
+    cfg = get_config()
+    with _lane_env_lock:
+        _apply_lane_config_to_env_locked(None)
+        return _lane_env_cfg if _lane_env_cfg is not None else cfg
 
 
 def large_lane_is_set_up() -> bool:
@@ -2607,7 +2606,7 @@ def large_lane_is_set_up() -> bool:
     called with no model hands its build none (#2087). Unlike :func:`_setup_outranks_local`, a URL on the medium or small
     lane alone does not count, since the build would then pick a large model of its own; and an exported large URL counts
     while ``MAXIM_DISABLE_PEER_CONFIG`` keeps the saved leader out, since the lane reads it from the environment."""
-    cfg = _config_as_saved()
+    cfg = _config_the_build_reads()
     if cfg.lanes.large.placement:
         return True
     if _peer_config_disabled():
@@ -2617,8 +2616,9 @@ def large_lane_is_set_up() -> bool:
 
 def saved_cloud_model_refusal() -> str | None:
     """Why the large lane's saved cloud model cannot answer, or None: the cloud switched off, no API key, or its SDK
-    missing. Asked before a run, since the router builds either way and then fails every call. Only for a lane with that
-    one placement (a second one is its fallback), and not when a local profile goes before it."""
+    missing. Asked before a run, since the router builds either way and then fails every call. Not asked of a lane with
+    another way to answer: a second placement, ``cloud.fallback_model``, or an ``llm.profile`` that can run. A placement
+    with its own URL needs no provider key (a gateway may take none)."""
     from maxim.models.language.config import (
         cloud_profile_refusal,
         cloud_switch,
@@ -2626,11 +2626,13 @@ def saved_cloud_model_refusal() -> str | None:
         normalize_llm_profile,
         profile_cloud_flag,
     )
-    from maxim.runtime.config_loader import load_config, resolve_api_key_ref, resolve_setting
+    from maxim.runtime.config_loader import resolve_api_key_ref, resolve_setting
 
-    cfg = load_config()
+    cfg = _config_the_build_reads()
     placed = cfg.lanes.large.placement
     if len(placed) != 1 or placed[0].origin != Origin.CLOUD.value or not placed[0].model:
+        return None
+    if resolve_setting("cloud.fallback_model", config=cfg)[0]:
         return None
     chosen = resolve_setting("llm.profile", config=cfg)[0]
     if chosen and profile_cloud_flag(chosen) is not True:
@@ -2638,6 +2640,8 @@ def saved_cloud_model_refusal() -> str | None:
     saved = f"The cloud model you set up, {placed[0].model!r},"
     if cloud_switch() is False:
         return f"{saved} is switched off.\n  Fix: maxim config set cloud.enabled true, or pass model= a local one"
+    if placed[0].url or (chosen and cloud_profile_refusal(get_profile(normalize_llm_profile(chosen)) or {}) is None):
+        return None
     profile = dict(get_profile(normalize_llm_profile(placed[0].model)) or {})
     if resolve_api_key_ref(placed[0].api_key_ref):
         profile["api_key_env"] = ""  # the placement brings its own key

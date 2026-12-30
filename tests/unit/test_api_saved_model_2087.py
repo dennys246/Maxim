@@ -256,6 +256,19 @@ def test_a_fallback_or_a_local_choice_lifts_the_refusal(monkeypatch) -> None:
     monkeypatch.delenv("MAXIM_LLM_PROFILE")
     place(cloud, LaneTierPlacement(origin="local", model="smollm-1.7b"))
     assert saved_cloud_model_refusal() is None
+    place(replace(cloud, url="https://gateway.example/v1"))  # its own endpoint, which may need no key
+    assert saved_cloud_model_refusal() is None
+    place(cloud)
+    monkeypatch.setattr("maxim.models.language.config.missing_backend_dependency", lambda b: None)
+    monkeypatch.setenv("MAXIM_LLM_PROFILE", "gpt-4o")  # another cloud model: refused only when it cannot run either
+    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+    assert "ANTHROPIC_API_KEY" in saved_cloud_model_refusal()
+    monkeypatch.setenv("OPENAI_API_KEY", "sk-test")
+    assert saved_cloud_model_refusal() is None
+    monkeypatch.delenv("MAXIM_LLM_PROFILE")
+    assert saved_cloud_model_refusal()
+    monkeypatch.setenv("MAXIM_CLOUD_FALLBACK_MODEL", "gpt-4o")
+    assert saved_cloud_model_refusal() is None
 
 
 @pytest.mark.parametrize("entry", ["imagine", "campaign", "research"])
@@ -310,29 +323,32 @@ def test_a_local_profile_chosen_after_the_setup_goes_before_it(built, monkeypatc
     assert built("run")[0] == ("local", REMEMBERED)
 
 
-@pytest.mark.parametrize("then", ["leader", "none"])
-def test_a_setup_changed_by_another_process_is_seen(built, then: str) -> None:
-    """``maxim peer connect`` in a terminal beside an open notebook: this process still holds the old config."""
-    from maxim.runtime.config_loader import config_path, get_config
+def test_a_setup_another_process_wrote_is_not_half_seen(built) -> None:
+    """``maxim peer connect`` beside an open notebook: this process's builds read the old config until a restart, so its
+    choice must too. Told "a leader is set up", such a build finds none and picks a model for the hardware."""
+    from maxim.runtime.config_loader import config_path, invalidate_config_cache
 
-    if then == "none":
-        apply_mesh_setup(LEADER, MESH_KEY)
-    before = config_path().read_bytes() if config_path().exists() else b"{}"
-    built("run")
-    if then == "leader":
-        apply_mesh_setup(LEADER, MESH_KEY)
-        after = config_path().read_bytes()
-        config_path().write_bytes(before)
-        from maxim.runtime.config_loader import invalidate_config_cache
+    set_field("llm.auto_download", False)
+    before = config_path().read_bytes()
+    apply_mesh_setup(LEADER, MESH_KEY)
+    after = config_path().read_bytes()
+    config_path().write_bytes(before)
+    invalidate_config_cache()
+    assert built("run")[0] == ("local", DEFAULT)
+    config_path().write_bytes(after)  # behind this process's back
+    assert built("run")[0] == ("local", DEFAULT)
 
-        invalidate_config_cache()
-        built("run")  # this process now holds the config with no leader
-        config_path().write_bytes(after)
-        assert not get_config().lanes.large.remote_url and not get_config().lanes.large.placement
-        assert built("run")[0][0] == "peer"
-    else:
-        config_path().write_bytes(b"{}")
-        assert built("run")[0] == ("local", DEFAULT)
+
+def test_an_older_configs_local_profile_does_not_hide_the_refusal(built) -> None:
+    from maxim.exceptions import ConfigurationError
+    from maxim.runtime import lane_backends
+
+    set_field("llm.profile", REMEMBERED)
+    lane_backends._apply_lane_config_to_env(None)  # a build's projection: the profile is now in the environment
+    key_file, _config = apply_cloud_setup("anthropic", "claude-sonnet", "sk-ant-test")
+    key_file.unlink()
+    with pytest.raises(ConfigurationError, match="ANTHROPIC_API_KEY"):
+        built("run")
 
 
 @pytest.mark.parametrize("model, profile", [(None, "mistral-7b"), ("claude-sonnet", "claude-sonnet")])

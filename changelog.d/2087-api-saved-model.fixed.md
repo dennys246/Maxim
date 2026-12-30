@@ -16,5 +16,7 @@
     the command line does, not from the remembered one.
   - A leader address exported in `MAXIM_LANE_LARGE_REMOTE_URL` goes before the remembered model with
     `MAXIM_DISABLE_PEER_CONFIG` set too, on the command line as well. That switch is for the saved leader.
-  - A setup changed by another process (`maxim peer connect` beside an open notebook) is used from the next call on.
-  - `Session.model`, and the orchestrator model in a research result, name the model that served the run.
+  - With no `model` passed, `Session.model` names the model that served the run. So does the orchestrator model in a
+    research result, unless `aut_model` was passed (it is then empty).
+  - As elsewhere, a setup saved from another process (`maxim peer connect` beside an open notebook) is used after a
+    restart.
