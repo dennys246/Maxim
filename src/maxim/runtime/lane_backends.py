@@ -1945,8 +1945,10 @@ def _placement_entry_to_provider(entry: ProviderPlacement, key: str) -> tuple[di
         return None, False
     prov = {
         "type": lc.backend,
+        # Its whole identity: a field left out here is filled with the session's, whose model then ran instead (#2097).
+        "profile": lc.profile,  # what the download gate is asked for when the file is missing
         "model": lc.model,
-        "model_base": lc.model_base,  # what transformers loads; without it, the session's own model ran instead
+        "model_base": lc.model_base,  # what transformers loads
         "model_path": lc.model_path,
         "n_ctx": lc.n_ctx,
         "prompt_style": lc.prompt_style,

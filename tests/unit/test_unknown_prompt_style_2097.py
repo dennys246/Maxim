@@ -227,6 +227,8 @@ def test_the_warning_is_about_the_model_the_backend_loads(llm_json, style_warnin
     assert said(p={"type": "llama_cpp", "model_path": "sess.gguf"}) == []
     assert said(p={"type": "pytorch", "model_path": "/m/unused.gguf"}) == []
     assert said(p={"type": "pytorch", "model_base": LLMConfig().model_base, "prompt_style": "mistral_instruct"}) == []
+    (default_model,) = said(p={"type": "pytorch", "model_base": LLMConfig().model_base})  # in the session's chatml
+    assert "'chatml'" in default_model
     (by_backend_key,) = said(p={"backend": "pytorch", "model_base": "Org/C"})
     assert "model Org/C," in by_backend_key
     first, second = said(a={"type": "pytorch", "model_base": "Org/A"}, b={"type": "pytorch", "model_base": "Org/B"})
@@ -268,6 +270,35 @@ def test_a_transformers_fallback_runs_its_own_model(llm_json) -> None:
     session = load_llm_config(profile_override=_profile("chatml"))
     router = LLMRouter(dataclasses.replace(session, enabled=True, providers={"fallback-1": entry}))
     assert router._get_backend_for_provider("fallback-1")._get_model_id() == "Org/A"
+
+
+@pytest.mark.parametrize("own_base", [None, "Qwen2.5-14B-Instruct"], ids=["file-only", "base-on-disk"])
+def test_a_fallback_whose_file_is_missing_loads_nothing_else(llm_json, monkeypatch, tmp_path, own_base) -> None:
+    """The gate is asked for the fallback's own model. It used to be asked for the session's, which is on disk, and then
+    another model than the pinned one was loaded."""
+    from types import SimpleNamespace
+
+    from maxim.runtime.lane_backends import _placement_entry_to_provider
+    from maxim.runtime.worker_pool import Origin, ProviderPlacement
+
+    mine = {"model_path": str(tmp_path / "gone.gguf"), "prompt_style": "chatml"}
+    llm_json({"profiles": {"mine": mine | ({"model_base": own_base} if own_base else {})}})
+    on_disk = tmp_path / "other.gguf"
+    on_disk.touch()
+    asked, loaded = [], []
+    monkeypatch.setattr("maxim.models.language.config.build_model_path", lambda *_a, **_k: str(on_disk))
+    monkeypatch.setattr(
+        "maxim.models.download.ensure_available", lambda name, **_k: asked.append(name) or name == _profile("chatml")
+    )
+    monkeypatch.setattr(
+        "maxim.models.language.llama_backend.require_optional_dependency",
+        lambda *_a, **_k: SimpleNamespace(Llama=lambda **kw: loaded.append(kw)),
+    )
+    entry, _cloud = _placement_entry_to_provider(ProviderPlacement(origin=Origin.LOCAL, model="mine"), "fallback-1")
+    session = load_llm_config(profile_override=_profile("chatml"))
+    router = LLMRouter(dataclasses.replace(session, enabled=True, providers={"fallback-1": entry}))
+    assert router._get_backend_for_provider("fallback-1").warmup() is False
+    assert asked == ["mine"] and loaded == []
 
 
 def test_a_style_chosen_later_ends_the_warning(llm_json, style_warnings) -> None:

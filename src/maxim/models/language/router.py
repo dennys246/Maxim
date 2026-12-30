@@ -714,6 +714,7 @@ class LLMRouter:
         built = replace(
             self.cfg,
             backend=str(backend or self.cfg.backend),
+            profile=str(provider_cfg.get("profile") or "").strip() or self.cfg.profile,
             model=str(model or "").strip() or self.cfg.model,
             model_base=str(model_base or "").strip() or self.cfg.model_base,
             model_path=str(model_path or "").strip() or self.cfg.model_path,
