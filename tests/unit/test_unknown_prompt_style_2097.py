@@ -5,6 +5,7 @@ from __future__ import annotations
 import dataclasses
 import json
 import logging
+import os
 from pathlib import Path
 
 import pytest
@@ -19,7 +20,8 @@ from maxim.runtime.lane_models import require_valid_llm_routing
 
 @pytest.fixture
 def llm_json(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
-    monkeypatch.delenv("MAXIM_LLM_PROMPT_STYLE", raising=False)
+    for name in [n for n in os.environ if n.startswith("MAXIM_LLM_")]:  # a runtime test may have exported some
+        monkeypatch.delenv(name)
     path = tmp_path / "llm.json"
     path.write_text("{}", encoding="utf-8")
     monkeypatch.setenv("MAXIM_LLM_CONFIG", str(path))
