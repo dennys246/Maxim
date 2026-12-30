@@ -58,7 +58,7 @@ from maxim.runtime.config_loader import (
     explicit_paths_of,
     load_config,
 )
-from maxim.runtime.config_loader import _with_explicit
+from maxim.runtime.config_loader import _maybe_migrate_from_peer_yml, _read_config, _with_explicit
 from maxim.utils.atomic_io import atomic_write_json, atomic_write_secret
 from maxim.utils.format_version import with_format_version
 
@@ -239,12 +239,15 @@ def mutate_config(
             "concurrent writes. Install via `pip install filelock`."
         ) from e
 
+    # The peer.yml migration writes config.json under its own lock, so it runs before this one is taken; the
+    # read under the lock never writes (a second lock on the same path would block on this one forever).
+    _maybe_migrate_from_peer_yml(target)
     lock = FileLock(_lock_path_for(target))
     with lock:
         # A NEWER file: this build would drop the settings it does not know and stamp the file down
         # (#974). Refuse, and name the explicit way out.
         _refuse_if_newer(_read_raw_config(target))
-        current = load_config(target)
+        current = _read_config(target)
         before = explicit_paths(current) or frozenset()
         dropped = removed(current) if callable(removed) else removed
         new = mutator(current)
@@ -445,7 +448,9 @@ def downgrade_config(path: Path | None = None) -> DowngradeResult:
         }
         _write_preserved(sidecar, record)
 
-        kept = load_config(target)  # the newer file parses with its unknown keys tolerated and dropped
+        # The newer file parses with its unknown keys tolerated and dropped. Never load_config under the lock:
+        # its peer.yml migration writes, and that write's lock would block on this one.
+        kept = _read_config(target)
         # A newer file is >= 1.2 (it is newer than this build), so its keys are the operator's choices.
         payload = with_format_version(_serialize_sparse(kept, explicit_paths_of(raw, kept)), CONFIG_FORMAT_VERSION)
         atomic_write_json(str(target), payload)

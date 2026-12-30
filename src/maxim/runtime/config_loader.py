@@ -2306,8 +2306,17 @@ def load_config(path: Path | None = None) -> MaximConfig:
     # the shim sets _migration_attempted and short-circuits on
     # subsequent calls.
     _maybe_migrate_from_peer_yml(effective_path)
+    return _read_config(effective_path)
 
-    data = _read_config_json(effective_path)
+
+def _read_config(path: Path) -> MaximConfig:
+    """:func:`load_config` without the peer.yml migration: this read never writes.
+
+    The read for a caller that holds the config file lock (``config_writer.mutate_config`` and
+    ``downgrade_config``): the migration's ``write_config`` takes a second lock on the same path, which on
+    Unix blocks on the caller's own lock forever. Such a caller runs the migration before it takes the lock.
+    """
+    data = _read_config_json(path)
     if data is None:
         return _with_explicit(MaximConfig(), frozenset())
 
