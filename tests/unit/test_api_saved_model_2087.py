@@ -165,3 +165,27 @@ def test_a_build_with_no_backend_names_the_saved_setup(monkeypatch) -> None:
     monkeypatch.setattr("maxim.runtime.lane_backends.build_primary_router", lambda *a, **k: (None, None))
     with pytest.raises(ConfigurationError, match="the saved large lane"):
         api._build_run_router(None)
+
+
+@pytest.mark.parametrize("model, recorded", [(None, ""), ("mistral-7b", "mistral-7b")])
+def test_the_session_names_only_a_model_the_caller_passed(monkeypatch, model, recorded: str) -> None:
+    from maxim import api
+    from maxim.session import Session
+
+    seen: dict[str, Any] = {}
+    monkeypatch.setattr("maxim.simulation.orchestrator.start_simulation_mode", lambda **k: seen.update(k))
+    monkeypatch.setattr(Session, "from_result", classmethod(lambda cls, result, model: model))
+    monkeypatch.setattr(api, "_validate_model", lambda model: None)
+    apply_cloud_setup("anthropic", "claude-sonnet", "sk-ant-test")
+    assert maxim.imagine("g", model=model) == recorded
+    assert seen["llm_profile"] == model
+
+
+@pytest.mark.parametrize("model, profile", [(None, "mistral-7b"), ("claude-sonnet", "claude-sonnet")])
+def test_the_run_agent_always_gets_a_profile_name(monkeypatch, tmp_path: Path, model, profile: str) -> None:
+    from maxim import api
+
+    seen: dict[str, Any] = {}
+    monkeypatch.setattr("maxim.agents.maxim_agent.MaximAgent", lambda **k: seen.update(k))
+    api._build_run_agent(model, str(tmp_path), object())
+    assert seen["llm_profile"] == profile
