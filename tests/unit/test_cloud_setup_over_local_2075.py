@@ -248,3 +248,79 @@ def test_a_remote_url_on_another_tier_stops_naming_the_remembered_model() -> Non
     assert persisted_model_in_use() == LOCAL
     set_field("lanes.medium.remote_url", LEADER)
     assert persisted_model_in_use() is None
+
+
+# ─── the GPU-less default, composed with the setups above (#2075 delta round on the merge with #2088/#2095) ───
+
+DOWN = "http://127.0.0.1:9/v1"  # nothing listens: the leader is down
+
+
+def _gpu_less_start(monkeypatch, *, key: bool = False) -> None:
+    """``cli.main``'s order on a GPU-less box: the cloud auto-detect, then the CPU fallback."""
+    import logging
+
+    from maxim import cli_utils
+    from maxim.models.language import config
+    from maxim.runtime import lane_backends
+
+    monkeypatch.setattr(config, "configured_profile_uses_llama_cpp", lambda: False)
+    monkeypatch.setattr(lane_backends, "_profile_has_local_file", lambda profile: True)
+    monkeypatch.setattr("maxim.models.download.router_model_problem", lambda *a, **k: None)
+    if key:
+        monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-ant-test")
+    log = logging.getLogger("test")
+    cli_utils.configure_cloud_solo_auto_detect(log)
+    cli_utils.configure_cpu_fallback_model(log)
+
+
+def _served_with_the_leader_down(monkeypatch) -> list[str]:
+    from maxim.runtime.lane_backends import build_run_router
+
+    monkeypatch.delenv("MAXIM_SKIP_REMOTE_PROBE")
+    router, _manager = build_run_router(interactive=False)
+    assert router is not None, "no model at all while the leader is down"
+    return [str(p.get("model")) for p in router._providers.values()]
+
+
+def test_a_saved_leader_and_a_key_at_a_gpu_less_start_leave_a_model_when_the_leader_is_down(monkeypatch) -> None:
+    """The auto-detect exported a cloud profile, which kept the CPU default out; the first build withdrew it for the
+    saved leader. Before, nothing was left to serve while the leader was down (fails on main before this fix)."""
+    from maxim.runtime.lane_backends import CPU_DEFAULT_PROFILE
+
+    apply_mesh_setup(DOWN, MESH_KEY)
+    _gpu_less_start(monkeypatch, key=True)
+    assert CPU_DEFAULT_PROFILE in _served_with_the_leader_down(monkeypatch)
+
+
+def test_a_leader_set_up_in_process_after_a_local_pin_leaves_a_model_when_it_is_down(monkeypatch) -> None:
+    """A saved local ``llm.profile`` kept the CPU default out at the start; a leader set up later clears it (#2075).
+    The default comes back, as a restart would pick it."""
+    from maxim.runtime.lane_backends import CPU_DEFAULT_PROFILE, build_run_router, cpu_default_exported
+
+    set_field("llm.profile", LOCAL)
+    _gpu_less_start(monkeypatch)
+    assert not cpu_default_exported()
+    build_run_router(interactive=False)  # a first build with the pin
+    apply_mesh_setup(DOWN, MESH_KEY)
+    assert CPU_DEFAULT_PROFILE in _served_with_the_leader_down(monkeypatch)
+    assert cpu_default_exported()
+
+
+def test_a_cloud_placement_set_up_with_a_key_serves_on_a_gpu_less_box(monkeypatch) -> None:
+    """Placement + key: the auto-detect exports no profile, so the CPU default is exported, and leaves the
+    placement in place (``_outranks_cpu_default``)."""
+    from maxim.runtime.lane_backends import cpu_default_exported
+
+    _cloud()
+    _gpu_less_start(monkeypatch, key=True)
+    assert cpu_default_exported()
+    assert _large()[0][0] == "cloud"
+
+
+def test_a_remembered_model_and_a_cloud_placement_on_a_gpu_less_box_serve_the_placement(monkeypatch) -> None:
+    from maxim.runtime.llm_server import write_persisted_model
+
+    write_persisted_model(LOCAL)
+    _cloud()
+    _gpu_less_start(monkeypatch)
+    assert _large()[0][0] == "cloud"

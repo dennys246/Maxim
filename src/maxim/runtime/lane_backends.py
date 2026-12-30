@@ -232,6 +232,9 @@ _auto_detect_env: dict[str, str] = {}
 # ``mark_env_derived`` means a copy of config.json's own setting.
 CPU_DEFAULT_PROFILE = "smollm-1.7b-instruct"
 _cpu_default_set: bool = False
+# Whether a GPU-less fallback ran in this process (:func:`choose_cpu_default`), whatever it chose: a profile that
+# kept the default out can go later, and then the default comes back (:func:`_reexport_cpu_default`).
+_gpu_less_start: bool = False
 
 
 def record_auto_detect_env(name: str, value: str) -> None:
@@ -287,8 +290,10 @@ def _reset_lane_env_applied() -> None:
         _lane_env_generation, \
         _peer_yml_key_warned, \
         _lane_env_cfg, \
-        _cpu_default_set
+        _cpu_default_set, \
+        _gpu_less_start
     _cpu_default_set = False
+    _gpu_less_start = False
     _lane_env_applied = False
     _lane_env_has_remote = False
     _lane_env_cfg = None
@@ -358,6 +363,29 @@ def export_cpu_default_profile() -> None:
     with _lane_env_lock:
         _cpu_default_set = True
         os.environ["MAXIM_LLM_PROFILE"] = CPU_DEFAULT_PROFILE
+
+
+def choose_cpu_default() -> bool:
+    """Both GPU-less fallbacks' one step (``cli_utils.configure_cpu_fallback_model``, ``AgenticRuntimeMixin.
+    _apply_llm_backend_fallback``): remember that this process started without a GPU, then export the default unless
+    the operator pinned a profile (:func:`apply_llm_profile_pin`). True when it exported."""
+    global _gpu_less_start
+    with _lane_env_lock:
+        _gpu_less_start = True
+    if apply_llm_profile_pin():
+        return False
+    export_cpu_default_profile()
+    return True
+
+
+def _reexport_cpu_default() -> None:
+    """After each projection: a GPU-less process whose ``MAXIM_LLM_PROFILE`` is now unset gets the default back, as a
+    restart would pick it. The profile that kept it out at the start can go in the same process: a setup that clears
+    ``llm.profile`` (``save_leader``, ``apply_cloud_setup``, #2075), ``unset llm.profile``, or a leader withdrawing
+    the cloud auto-detect's profile (:func:`_withdraw_cloud_auto_detect`, also at startup with a saved leader and a
+    key). Without it the box had no model at all while the leader was down."""
+    if _gpu_less_start and not os.environ.get("MAXIM_LLM_PROFILE", "").strip():
+        export_cpu_default_profile()
 
 
 def cpu_default_exported() -> bool:
@@ -534,6 +562,7 @@ def _apply_lane_config_to_env(logger_obj: Any | None, *, restore_persisted: bool
     was released, a concurrent config write could let it act on a stale "no peer config" (delta review)."""
     with _lane_env_lock:
         has_remote = _apply_lane_config_to_env_locked(logger_obj)
+        _reexport_cpu_default()  # before the restore: on a GPU-less box the default replaces a remembered --llm
         if restore_persisted:
             _restore_persisted_profile(has_remote, logger_obj)
         return has_remote
@@ -2571,6 +2600,8 @@ def _config_placements_read(logger_obj: Any | None) -> Any:
 def persisted_model_in_use(config: Any | None = None) -> str | None:
     """The remembered ``--llm`` model when a router build would serve it, else None: none is restored when
     config.json saves the large lane's placement (#2075) or a leader URL resolves (:func:`_restore_persisted_profile`).
+    Not asked here: the run's mode. In agentic mode on a GPU-less box the CPU default replaces it
+    (:func:`export_cpu_default_profile`), and doctor and ``--list-models`` cannot know the next run's mode.
     For what ``maxim doctor`` and ``--list-models`` report; a ``MAXIM_LLM_PROFILE`` outranks it and is the caller's to
     check. A config.json that does not load is reported by its own check, so the remembered model is named then."""
     from maxim.exceptions import ConfigurationError

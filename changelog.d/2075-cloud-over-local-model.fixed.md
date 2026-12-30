@@ -11,6 +11,14 @@
     local placement's own model is served. A cleared `llm.profile` no longer picks their model.
   - `maxim doctor` and `maxim --list-models` no longer name a remembered model that a saved placement or leader
     outranks.
+  - With a leader configured, a saved cloud placement beside a short cloud name in `llm.profile` (`claude-sonnet`)
+    sends text to the cloud. The build's warning, `maxim doctor` and `maxim peer show` now say so; before, they
+    stayed silent.
+  - On a machine with no GPU, a model always answers while the leader is down. Before, no model at all was left when
+    the profile that had kept out the small CPU default (`smollm-1.7b-instruct`) went away later: a leader saved in
+    `config.json` with a cloud provider key in the shell at startup, or, in a running process, a setup or
+    `maxim config unset llm.profile` that cleared a saved `llm.profile`. A restart picked the default again; now
+    the running process does too.
   - Still open: `maxim.run()` and the other Python entry points pass the remembered model, or their default, as
     the run's model, so it still goes before a saved placement there.
 - **`placement_resolvable()` names the model that will run** (#2075, #2046): a local model that goes before a saved

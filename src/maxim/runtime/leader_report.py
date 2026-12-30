@@ -45,7 +45,7 @@ def cloud_model_over_leader(
     writes the same file, so nothing can repair it without asking. The leader may come from the environment.
 
     Raises for settings that cannot be read; :func:`cloud_report` does not."""
-    from maxim.models.language.config import get_profile, llm_json_choices
+    from maxim.models.language.config import llm_json_choices
     from maxim.runtime.config_loader import resolve_setting
     from maxim.runtime.lane_backends import CPU_DEFAULT_PROFILE, cpu_default_exported
 
@@ -66,9 +66,9 @@ def cloud_model_over_leader(
     placement = config.lanes.large.placement
     if saved == CPU_DEFAULT_PROFILE and cpu_default and placement and placement[0].origin == "peer":
         return None  # the default leaves a leader's placement in place (``lane_backends._outranks_cpu_default``)
-    # A saved model that is not a cloud profile's full name replaces the placement's first entry
-    # (``_apply_local_llm_override``), so that model decides below.
-    if placement and (saved is None or (get_profile(saved) or {}).get("cloud")):
+    # A saved model that is not a cloud profile, by full name or short name (``profile_cloud_flag``, the reading
+    # ``_apply_local_llm_override`` uses since #2075), replaces the placement's first entry, so that model decides below.
+    if placement and (saved is None or _is_cloud_profile(saved)):
         if placement[0].origin != "cloud":
             return None
         return CloudOverLeader(printable_model(saved or placement[0].model), "config.json", _set_up_again())

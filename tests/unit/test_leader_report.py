@@ -161,6 +161,12 @@ CASES = {
     "a placement and a local model": ({"placement": "cloud", "llm.profile": LOCAL}, OPEN, False),
     "a placement and a cloud model": ({"placement": "cloud", "llm.profile": CLOUD}, OPEN, True),
     "a placement and its full name": ({"placement": "cloud", "llm.profile": "claude-sonnet-4-6"}, OPEN, True),
+    # the short name with no switch: the router keeps the placement (``profile_cloud_flag`` since #2075), so must this
+    "a placement and its short name, no switch": (
+        {"placement": "cloud", "llm.profile": CLOUD},
+        {"enabled": True},
+        True,
+    ),
     "config.json switches the LLM off": ({"llm.enabled": "false"}, {**OPEN, "profile": CLOUD}, False),
 }
 

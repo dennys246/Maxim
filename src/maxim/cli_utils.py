@@ -474,9 +474,9 @@ def configure_cpu_fallback_model(logger: logging.Logger, home_dir: str = "data")
         return
 
     os.environ.setdefault("MAXIM_LLM_N_GPU_LAYERS", "0")
-    from maxim.runtime.lane_backends import CPU_DEFAULT_PROFILE, apply_llm_profile_pin, export_cpu_default_profile
+    from maxim.runtime.lane_backends import CPU_DEFAULT_PROFILE, choose_cpu_default
 
-    if apply_llm_profile_pin():  # the operator's profile (environment or maxim config) stands; nothing to announce
+    if not choose_cpu_default():  # the operator's profile (environment or maxim config) stands; nothing to announce
         return
     logger.warning(
         "No GPU detected; the local model defaults to the smaller %s, with CPU inference. Performance may be reduced.",
@@ -488,7 +488,6 @@ def configure_cpu_fallback_model(logger: logging.Logger, home_dir: str = "data")
         "  or install GPU support: pip install 'pymaxim[llm-torch]'",
         file=sys.stderr,
     )
-    export_cpu_default_profile()
 
 
 def reexec_with_mode(args: argparse.Namespace, *, mode: str) -> None:
