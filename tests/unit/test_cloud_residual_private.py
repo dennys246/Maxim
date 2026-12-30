@@ -343,6 +343,25 @@ def test_what_a_look_found_is_withheld(tool: str, found: dict[str, Any]) -> None
     assert M not in _sent(prompt) and M in _sent(prompt, "relaxed")
 
 
+_TRACKED = {"tracked": True, "target_u": 320, "target_v": 240, "is_person": True, "duration_s": 0.5}
+_NO_TARGET = {"skipped": True, "reason": "no_target"}
+
+
+@pytest.mark.parametrize("policy", ["standard", "strict"])
+@pytest.mark.parametrize("output", [_TRACKED, _NO_TARGET], ids=["tracked", "no-target"])
+def test_whether_track_target_found_a_person_is_withheld(policy: str, output: dict[str, Any]) -> None:
+    """``is_person`` says whether a person is in front of the robot, and with ``target_class="person"`` so do
+    ``tracked`` and ``no_target`` (#2077): the whole result is private, like the other camera tools'."""
+    sent = _sent(_prompt("track_target", output), policy)
+    assert all(word not in sent for word in ("is_person", "tracked", "no_target"))
+
+
+@pytest.mark.parametrize("output", [_TRACKED, _NO_TARGET], ids=["tracked", "no-target"])
+def test_track_target_results_reach_a_model_under_relaxed(output: dict[str, Any]) -> None:
+    sent = _sent(_prompt("track_target", output), "relaxed")
+    assert ("is_person" if output is _TRACKED else "no_target") in sent
+
+
 # ── remembered text in an open result ──────────────────────────────────────────────────────────────────────────────
 
 
