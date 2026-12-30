@@ -1,10 +1,9 @@
 # Exp 09b: narrative reflexes, in the model's own chat format (pre-registration, DRAFT 2 2026-12-30)
 
-**Scope:** `09b_narrative_reflexes`
-
 **Status: DRAFT. Not frozen. No run is approved.** The owner approved the two rules marked OWNER DECISION on
 2026-12-30, before any data.
 
+- **Campaign key / experiment:** `09b`; campaign table scope `09b_narrative_reflexes`.
 - **Ledger row:** T3-9 (narrative percept reflexes), STALE since 2026-12-30 (#2071).
 - **Question:** on current code, with a Mistral 7B narrator and agent each prompted in the model's own chat format, does
   the composed path still deliver keyword text to the innate reflexes, and do H1–H7 read as pre-registered?
