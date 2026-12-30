@@ -109,7 +109,7 @@ def test_a_blank_setting_keeps_the_profiles_own_value(llm_json, monkeypatch, fie
     monkeypatch.setenv(env, blank)
     assert load_llm_config(profile_override=name) == own
     monkeypatch.delenv(env)
-    for value in (blank, None):
+    for value in (blank, None, False):
         llm_json({"profiles": {name: {field: value}}, field: value})
         assert load_llm_config(profile_override=name) == own
 
@@ -162,7 +162,7 @@ def test_a_blank_provider_setting_uses_the_sessions_own() -> None:
 
 @pytest.fixture
 def style_warnings(monkeypatch, caplog):
-    monkeypatch.setattr("maxim.models.language.prompt_formats._warned_files", set())
+    monkeypatch.setattr("maxim.models.language.prompt_formats._warned_models", set())
     caplog.set_level(logging.WARNING)
 
     def build(cfg: LLMConfig) -> list[str]:
@@ -212,6 +212,37 @@ def test_a_provider_with_its_own_file_and_no_style_is_warned_about(llm_json, sty
 def test_no_style_warning_when_the_format_is_right_or_unused(llm_json, style_warnings, payload, profile) -> None:
     llm_json(payload)
     assert style_warnings(load_llm_config(profile_override=profile)) == []
+
+
+def test_the_warning_is_about_the_model_the_backend_loads(llm_json, style_warnings, monkeypatch, tmp_path) -> None:
+    """llama.cpp loads model_path, transformers model_base: comparing or naming the other one is a false warning."""
+    session = load_llm_config(profile_override=_profile("chatml"))
+    session = dataclasses.replace(session, model_path=str(tmp_path / "sess.gguf"))
+    monkeypatch.chdir(tmp_path)
+
+    def said(**providers) -> list[str]:
+        return style_warnings(dataclasses.replace(session, providers=providers))
+
+    assert said(p={"type": "llama_cpp", "model_base": "other"}) == []
+    assert said(p={"type": "llama_cpp", "model_path": "sess.gguf"}) == []
+    assert said(p={"type": "pytorch", "model_path": "/m/unused.gguf"}) == []
+    first, second = said(a={"type": "pytorch", "model_base": "Org/A"}, b={"type": "pytorch", "model_base": "Org/B"})
+    assert "model Org/A," in first and "model Org/B," in second
+
+
+def test_a_style_chosen_later_ends_the_warning(llm_json, style_warnings) -> None:
+    llm_json({"profiles": {"mine": {"model_path": "/m/mine.gguf"}}})
+    cfg = load_llm_config(profile_override="mine")
+    assert style_warnings(dataclasses.replace(cfg, prompt_style="chatml")) == []
+
+
+def test_an_llm_agent_with_an_unknown_profile_is_warned_about(llm_json, style_warnings, caplog) -> None:
+    from maxim.agents.llm_agent import LLMAgent
+
+    LLMAgent(profile=_profile("chatml"))._get_llm_config()
+    assert "No prompt_style" not in caplog.text
+    assert LLMAgent(profile="mine", model_path="/m/mine.gguf")._get_llm_config().prompt_style == "mistral_instruct"
+    assert "/m/mine.gguf" in caplog.text
 
 
 def test_a_fallback_placement_keeps_the_omission(llm_json, style_warnings) -> None:

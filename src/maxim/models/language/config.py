@@ -16,6 +16,8 @@ import threading
 from dataclasses import dataclass, field, replace
 from typing import Any, NamedTuple
 
+from maxim.models.language.prompt_formats import DEFAULT_PROMPT_STYLE
+
 logger = logging.getLogger(__name__)
 
 
@@ -875,7 +877,7 @@ class LLMConfig:
     model_base: str = "mistral-7b-instruct-v0.2"
     model_path: str = ""  # resolved at runtime via build_model_path()
     quantization: str = "Q4_K_M"
-    prompt_style: str = "mistral_instruct"
+    prompt_style: str = DEFAULT_PROMPT_STYLE
     stop: tuple[str, ...] = ("</s>",)
     n_ctx: int = 16384
     max_tokens: int = 512
@@ -1206,7 +1208,7 @@ def _prompt_style(sources: tuple[dict[str, Any], ...]) -> tuple[str, bool]:
     if style := _first_set("MAXIM_LLM_PROMPT_STYLE", "prompt_style", sources):
         return style, False
     names_a_file = any(_first_set(f"MAXIM_LLM_{key.upper()}", key, sources) for key in ("model_path", "model_base"))
-    return LLMConfig().prompt_style, names_a_file
+    return DEFAULT_PROMPT_STYLE, names_a_file
 
 
 _warned_quantizations: set[str] = set()

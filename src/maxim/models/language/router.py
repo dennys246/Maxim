@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import logging
+import os
 import threading
 import time
 from dataclasses import replace
@@ -33,7 +34,12 @@ from maxim.models.language.token_counter import (
     TokenCounter,
     _LazyTokenCounter,
 )
-from maxim.models.language.prompt_formats import PROMPT_SEGMENT_DELIMITER, _build_prompt, warn_if_style_was_never_set
+from maxim.models.language.prompt_formats import (
+    PROMPT_SEGMENT_DELIMITER,
+    DEFAULT_PROMPT_STYLE,
+    _build_prompt,
+    warn_style_never_set,
+)
 from maxim.models.language.json_parser import _extract_json_object
 from maxim.models.language.llama_backend import _LlamaCppBackend
 from maxim.models.language.config import LLMConfig, load_llm_config
@@ -206,6 +212,25 @@ def _neutralize_stray_frame_markers(text: str, *, record: bool = True) -> tuple[
 # The in-process provider types: the only lanes that run under the offline latch (``_refuse_offline_lanes``).
 _TORCH_TYPES = ("pytorch", "torch", "transformers", "huggingface", "hf")
 _IN_PROCESS_TYPES = frozenset(LLAMA_CPP_PROVIDER_TYPES + _TORCH_TYPES)
+
+
+def _model_loaded(cfg: LLMConfig) -> str:
+    """What an in-process backend loads for ``cfg``: transformers reads ``model_base``, llama.cpp ``model_path``."""
+    if normalize_provider_type(cfg.backend) in _TORCH_TYPES or not cfg.model_path:
+        return cfg.model_base
+    return os.path.realpath(os.path.expanduser(cfg.model_path))
+
+
+def _style_never_set(built: LLMConfig, provider: dict[str, Any], session: LLMConfig) -> bool:
+    """Whether nothing chose the prompt style ``built`` uses for its model (#2097): the entry carries that mark (a
+    placement's fallback), or it sets no style and either names a model of its own or the session's has none."""
+    if provider.get("prompt_style_omitted"):
+        return True
+    if str(provider.get("prompt_style") or "").strip():
+        return False
+    if _model_loaded(built) != _model_loaded(replace(session, backend=built.backend)):
+        return True
+    return session.prompt_style_omitted and session.prompt_style == DEFAULT_PROMPT_STYLE
 
 
 _segment_split_refused = 0  # tool prompts sent whole to the user message (logged once, then counted)
@@ -694,7 +719,8 @@ class LLMRouter:
             prompt_style=str(prompt_style or "").strip() or self.cfg.prompt_style,
             stop=stop,
         )
-        warn_if_style_was_never_set(built, provider_cfg, self.cfg)
+        if _style_never_set(built, provider_cfg, self.cfg):
+            warn_style_never_set(_model_loaded(built), built.prompt_style)
         return built
 
     def _default_provider(self) -> str:

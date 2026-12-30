@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import logging
-from typing import Any
 
 logger = logging.getLogger(__name__)
 
@@ -134,30 +133,23 @@ def require_prompt_style(style: object, source: str) -> str:
     return key
 
 
-_warned_files: set[str] = set()
+DEFAULT_PROMPT_STYLE = "mistral_instruct"
+_warned_models: set[str] = set()
 
 
-def warn_if_style_was_never_set(built: Any, provider: dict[str, Any], session: Any) -> None:
-    """Warn once per model file when an in-process backend will prompt it in a style nothing chose for it (#2097): the
-    session's config named a file without one, or this provider entry names a file of its own without one. What such a
-    model should do instead (refuse, or follow the file's own template) is still open there."""
-    if provider.get("prompt_style_omitted"):
-        never_set = True
-    elif str(provider.get("prompt_style") or "").strip():
-        never_set = False
-    else:
-        own_file = (built.model_path, built.model_base) != (session.model_path, session.model_base)
-        never_set = own_file or session.prompt_style_omitted
-    name = built.model_path or built.model_base
-    if never_set and name not in _warned_files:
-        _warned_files.add(name)
-        logger.warning(
-            "No prompt_style is set for the model %s, so its prompts use the '%s' format. Set prompt_style next to the "
-            "model in llm.json if it expects another one (one of %s).",
-            name,
-            built.prompt_style,
-            ", ".join(list_prompt_styles()),
-        )
+def warn_style_never_set(model: str, style: str) -> None:
+    """Warn, once per model, that a model run in this process is prompted in ``style`` though nothing chose it (#2097).
+    What to do instead (refuse, or follow the file's own template) is still open there."""
+    if model in _warned_models:
+        return
+    _warned_models.add(model)
+    logger.warning(
+        "No prompt_style is set for the model %s, so its prompts use the '%s' format. Set prompt_style next to the model "
+        "if it expects another one (one of %s).",
+        model,
+        style,
+        ", ".join(list_prompt_styles()),
+    )
 
 
 def _build_prompt(cfg: object, system: str, user: str) -> str:
