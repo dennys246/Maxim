@@ -84,11 +84,6 @@
       "lines": 226
     },
     {
-      "file": "src/maxim/models/language/config.py",
-      "qualname": "load_llm_config",
-      "lines": 243
-    },
-    {
       "file": "src/maxim/peer/admin_core.py",
       "qualname": "update_on_target",
       "lines": 209
