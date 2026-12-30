@@ -392,12 +392,12 @@ def _cmd_show() -> int:
                 print(f"  api_key:  ✗ {ref_kind} reference unresolvable — `maxim doctor` for details")
         if cfg.lanes.large.remote_model:
             print(f"  model:    {cfg.lanes.large.remote_model}")
-        from maxim.runtime.config_writer import cloud_model_over_leader
+        from maxim.runtime.leader_report import cloud_report
 
-        cloud_model = cloud_model_over_leader(cfg)
+        cloud_model = cloud_report(cfg)
         if cloud_model is not None:
-            print(f"  ⚠ the large lane can send text to a cloud provider ({cloud_model}) instead.")
-            print("    To use this leader, run `maxim peer connect <url>` again.")
+            print(f"  ⚠ the large lane can send text to a cloud provider ({cloud_model.model}) instead.")
+            print(f"    To use only this leader, {cloud_model.fix}")
         if cfg.cloud.enabled:
             print("  is_cloud: true (cloud.enabled in config.json)")
         # Also show peer.yml if present — operator wants to see drift
