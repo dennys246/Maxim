@@ -16,11 +16,12 @@ from maxim.models.language.prompt_formats import _build_prompt, list_prompt_styl
 from maxim.models.language.profile_loader import _VALID_PROMPT_STYLES
 from maxim.models.language.router import LLMRouter
 from maxim.runtime.lane_models import require_valid_llm_routing
+from tests._child_env import maxim_overrides
 
 
 @pytest.fixture
 def llm_json(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
-    for name in [n for n in os.environ if n.startswith("MAXIM_LLM_")]:  # a runtime test may have exported some
+    for name in maxim_overrides(os.environ):  # a runtime test may have exported some
         monkeypatch.delenv(name)
     path = tmp_path / "llm.json"
     path.write_text("{}", encoding="utf-8")
