@@ -327,6 +327,9 @@ def configure_cloud_solo_auto_detect(logger: logging.Logger) -> None:
       a model too, #1030). A configured CLOUD profile still gets the
       cloud gates, under its own name.
 
+    With a large-lane placement saved in ``config.json`` it exports the gates but no profile: a profile would outrank
+    the placement's own model (#2075).
+
     This pairs with the larger architectural framing pinned in
     config_unification.md C7a discussion: role and LLM-source are
     independent axes; ``solo`` means "alone, not in a mesh" — it
@@ -410,6 +413,10 @@ def configure_cloud_solo_auto_detect(logger: logging.Logger) -> None:
     _setdefault_with_log("MAXIM_MAX_CLOUD_LANES", "cloud.max_lanes", str(min(n_keys_present, 3)))
     _setdefault_with_log("MAXIM_LLM_REDACTION_POLICY", "cloud.redaction_policy", "standard")
     _setdefault_with_log("MAXIM_CLOUD_SESSION_BUDGET", "cloud.session_budget_usd", None)
+    if get_config().lanes.large.placement:
+        # A saved placement names its own model; a profile exported here would outrank it (#2075 review).
+        logger.info("C7a auto-detect: no profile exported, config.json saves the large lane's placement")
+        return
     llm_profile_was_set = bool(os.environ.get("MAXIM_LLM_PROFILE", "").strip())
     _setdefault_with_log("MAXIM_LLM_PROFILE", "llm.profile", chosen_profile)
     if not llm_profile_was_set:  # who chose it, for a reader of the plan (maxim embody, #1806 PR 2b-ii delta review)
@@ -467,9 +474,9 @@ def configure_cpu_fallback_model(logger: logging.Logger, home_dir: str = "data")
         return
 
     os.environ.setdefault("MAXIM_LLM_N_GPU_LAYERS", "0")
-    from maxim.runtime.lane_backends import CPU_DEFAULT_PROFILE, apply_llm_profile_pin, export_cpu_default_profile
+    from maxim.runtime.lane_backends import CPU_DEFAULT_PROFILE, choose_cpu_default
 
-    if apply_llm_profile_pin():  # the operator's profile (environment or maxim config) stands; nothing to announce
+    if not choose_cpu_default():  # the operator's profile (environment or maxim config) stands; nothing to announce
         return
     logger.warning(
         "No GPU detected; the local model defaults to the smaller %s, with CPU inference. Performance may be reduced.",
@@ -481,7 +488,6 @@ def configure_cpu_fallback_model(logger: logging.Logger, home_dir: str = "data")
         "  or install GPU support: pip install 'pymaxim[llm-torch]'",
         file=sys.stderr,
     )
-    export_cpu_default_profile()
 
 
 def reexec_with_mode(args: argparse.Namespace, *, mode: str) -> None:

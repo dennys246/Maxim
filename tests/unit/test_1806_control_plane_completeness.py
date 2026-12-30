@@ -55,7 +55,6 @@ NOT_CONTROL_PLANE: dict[str, str] = {
     ),
     # directories: their control-plane files (if any) are denied by name above
     "config": "directory; config/llm.json inside it is denied by name",
-    "util": "directory; its control-plane files are denied by name",
     "models": (
         "downloaded model weights. Residual, stated: overwriting the configured weights file would choose the model "
         "(D22's reason), but a file tool writes text and cannot practically produce a GGUF"
@@ -113,7 +112,7 @@ NOT_CONTROL_PLANE: dict[str, str] = {
     "util/download.lock": "a download lock file",
     "util/download-tts-{}.lock": "a download lock file",
     "util/tier_pinned_at_upgrade": (
-        "a one-shot migration marker; writing it only skips a profile pin whose absence is the documented default"
+        "a spent-migration marker (the pre-upgrade pin, dormant since 2026-12-30): writing it pins nothing"
     ),
     # outside the data home: <passwd home>/.maxim/run/llm_server (utils/paths.py::llm_spawn_record_dir)
     "run/llm_server": (
