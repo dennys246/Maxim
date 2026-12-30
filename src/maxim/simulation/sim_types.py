@@ -97,8 +97,6 @@ class SimulationResult:
     # Session identity (set after report is built)
     session_id: str = ""
     session_dir: str = ""
-    # The model that served the run, as the report records it (the AUT's own when it has one)
-    language_model: str = ""
     campaign_analysis: dict[str, Any] = field(default_factory=dict)
     introspector: Any = None
     # Tool usage stats (from Executor.tool_usage_stats())
@@ -110,6 +108,8 @@ class SimulationResult:
     subsystem_snapshot: dict[str, Any] = field(default_factory=dict)
     # JSON parse compliance (from json_parser counters)
     router_stats: dict[str, Any] = field(default_factory=dict)
+    # The model that served the run, as the report records it (the AUT's own when it has one)
+    language_model: str = ""
 
 
 @dataclass(frozen=True)
