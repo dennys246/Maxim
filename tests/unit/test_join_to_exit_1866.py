@@ -733,12 +733,20 @@ def _expected_run_stop_members() -> list[type[BaseException]]:
 
 
 def test_expected_run_stops_is_run_refusals_stop_still_pending_and_adventure_still_ending() -> None:
-    """``AdventureStillEnding`` joins it in PR 3, which creates the type (§5, §11); ``RUN_REFUSALS`` is unchanged (X7)."""
-    from maxim.exceptions import EXPECTED_RUN_STOPS, RUN_REFUSALS, AdventureStillEnding, StopStillPending
+    """``AdventureStillEnding`` joins it in PR 3, which creates the type (§5, §11); ``RUN_REFUSALS`` is unchanged (X7).
+    ``ResumeStoreUnloadable`` joins it in #2066: a resumed run whose saved memory did not load is an expected stop."""
+    from maxim.exceptions import (
+        EXPECTED_RUN_STOPS,
+        RUN_REFUSALS,
+        AdventureStillEnding,
+        ResumeStoreUnloadable,
+        StopStillPending,
+    )
 
-    assert set(EXPECTED_RUN_STOPS) == {*RUN_REFUSALS, StopStillPending, AdventureStillEnding}
+    assert set(EXPECTED_RUN_STOPS) == {*RUN_REFUSALS, StopStillPending, AdventureStillEnding, ResumeStoreUnloadable}
     assert StopStillPending not in RUN_REFUSALS, "RUN_REFUSALS is unchanged: SECURITY ∪ CONFIG"
     assert AdventureStillEnding not in RUN_REFUSALS, "an adventure still ending is expected, not an operator refusal"
+    assert ResumeStoreUnloadable not in RUN_REFUSALS, "broad LLM-build handlers re-raise RUN_REFUSALS; not this"
 
 
 @pytest.mark.parametrize("stop", _expected_run_stop_members(), ids=lambda c: c.__name__)

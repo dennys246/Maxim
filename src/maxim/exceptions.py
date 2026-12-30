@@ -709,6 +709,38 @@ class RunDirAmbiguous(MaximMemoryError, ValueError):
     """
 
 
+class ResumeStoreUnloadable(MaximMemoryError, RuntimeError):
+    """A resumed sim (``--resume-sim``, or ``/new``'s carry) could not load a memory store the prior session wrote
+    (#2066, owner decision 2026-12-28: stop, not warn).
+
+    Raised by ``simulation/sim_aut_build.py::_restore_aut_from_session`` after it has tried all four stores, before
+    the run starts, so no run proceeds with part of its memory missing, and a store a failed load left partly filled
+    is never used. ``failures`` maps each failed store to ``"<ExceptionName>: <message>"``; ``stores`` is the full
+    per-store record the run would have stamped; ``session`` is the session asked for. The first failure's exception
+    is chained as ``__cause__``. Not a :class:`MemoryCorruptionError`: a loader fault (a code path this version cannot
+    run) fails the same way as a damaged file. An expected stop, in :data:`EXPECTED_RUN_STOPS`.
+    """
+
+    fix_hint = (
+        "Read the cause above: a file in the session directory that cannot be read, or a loader this version cannot "
+        "run. Start a fresh run (without --resume-sim, or a new sim instead of /new) to begin with empty memory."
+    )
+
+    def __init__(
+        self,
+        message: str = "",
+        *,
+        session: str = "",
+        failures: dict[str, str] | None = None,
+        stores: dict[str, str] | None = None,
+    ) -> None:
+        # Defaults keep it picklable/copyable, like the other keyword-only Maxim errors.
+        super().__init__(message, context={"session": session, "failures": dict(failures or {})})
+        self.session = session
+        self.failures = dict(failures or {})
+        self.stores = dict(stores or {})
+
+
 class SessionRefusal(MaximMemoryError, RuntimeError):
     """A memory-session claim was refused (#1438): the one class a loop's caller catches (PR 1/2 map it to a 409 or
     exit 2). Its subclasses say why."""
@@ -1184,13 +1216,20 @@ RUN_REFUSALS: tuple[type[BaseException], ...] = (*SECURITY_REFUSALS, *CONFIG_REF
 build-wrapping handler names this, not either half, so a refusal added to one half reaches every such site (#1601
 review). Handlers around a running model's calls, where no config refusal can fire, keep :data:`SECURITY_REFUSALS`."""
 
-EXPECTED_RUN_STOPS: tuple[type[BaseException], ...] = (*RUN_REFUSALS, StopStillPending, AdventureStillEnding)
+EXPECTED_RUN_STOPS: tuple[type[BaseException], ...] = (
+    *RUN_REFUSALS,
+    StopStillPending,
+    AdventureStillEnding,
+    ResumeStoreUnloadable,
+)
 """Every way a run refuses or stops that is expected, not a failure (#1866 Y3): :data:`RUN_REFUSALS` (the operator must
 act), :class:`StopStillPending` (a process stop is in progress) and :class:`AdventureStillEnding`. Two consumers: ``cli._run_menu_sim``'s campaign
 branch, which re-raises it instead of printing "Failed to load campaign", and ``simulation/sim_abort.py``'s setup-refusal
 set (``setup_refusals()``: this plus the two model-build refusals), which the setup-abort ledger summarises at WARNING
 and ``orchestrator._build_run_llms`` releases on (#1839 PR B). ``RUN_REFUSALS`` itself is unchanged. :class:`AdventureStillEnding` (an adopted agent's
-deferred AUT-live walk still pending, #1866 PR 3) is the third member."""
+deferred AUT-live walk still pending, #1866 PR 3) is the third member, and :class:`ResumeStoreUnloadable` (a resumed
+run whose saved memory did not load, #2066) the fourth: a ``/new`` carry inside a menu campaign must not read as "Failed
+to load campaign"."""
 
 
 __all__ = [
@@ -1203,6 +1242,8 @@ __all__ = [
     "LLMSwapInProgress",
     "LeaderRefusal",
     "SandboxUnavailable",
+    "ContainmentRootRefused",
+    "CampaignUnloadable",
     "AdvisorError",
     "AdvisorCompositionError",
     "AdvisorInputError",
@@ -1259,6 +1300,7 @@ __all__ = [
     "RunDirNotFound",
     "RunDirAmbiguous",
     "MemoryCapacityError",
+    "ResumeStoreUnloadable",
     "SessionRefusal",
     "SessionHeld",
     "SessionStillEnding",

@@ -2,7 +2,7 @@
 """One shared waiter for the development box's test slots: start a full suite or a prepr/mypy run when it fits.
 
     python3 scripts/box_quiet.py status
-    python3 scripts/box_quiet.py wait [--critical] [--kind suite|check] -- <command...>
+    python3 scripts/box_quiet.py wait [--critical] [--kind suite|check] [--weight N] -- <command...>
 
 The box rule (docs/agents/ci-testing.md §4, owner 2026-10-27): at most TWO full suites at once, and no prepr or mypy
 beside any other counted suite or check. So a SUITE fits when fewer than two suites and no check are running, and a
@@ -16,15 +16,23 @@ fits; nothing running is ever stopped. ``--critical`` marks work the next releas
 - while a critical CHECK waits, no new suite starts: the box drains for it (a new suite would add a whole ~40 min
   run to the critical check's wait, and a prepr takes minutes);
 - a check that has waited ``DRAIN_AFTER_S`` (10 min) also drains the box, so prepr is never starved by steady suite
-  traffic. A non-critical draining check holds back non-critical suites only; a critical suite still goes.
-Both rulings and "critical first" are ONE rank, so they can never block each other (two separate rules once hung
-an empty box: an older suite waited for a draining check that waited for the older suite): critical checks, then
-critical suites, then non-critical draining checks, then the rest, each in queue order. A waiter waits for every
-higher-ranked waiter that fits, and a suite also for every higher-ranked draining check; the top-ranked waiter
-therefore starts the moment it fits, and no slot is idled except to drain. Among the rest, whichever fits goes.
-The same drain covers a heavier suite (#1645): a ``--shards N`` suite ranked ahead of a lighter suite, and critical
-or waiting ``DRAIN_AFTER_S``, holds the lighter one back until the box has room for it (this is a reading of the
-owner's rulings for weights, not a ruling of its own).
+  traffic. It holds back only non-critical suites that queued after it; a critical suite still goes.
+The whole order is ONE rank: critical checks, then critical suites, then everything else in queue order. A later
+waiter may use a slot that an earlier one cannot, unless the earlier one is critical or has waited 10 minutes: then
+the box drains for it. That covers a suite too heavy for the room left (#1645) as well as a check. So the top-ranked
+waiter starts the moment it fits, and nothing non-critical that queued later passes one that has waited 10 minutes.
+Critical work can still hold non-critical work back for as long as it keeps coming.
+
+Queue order among the non-critical is the owner's ruling of 2026-12-29, which narrows the one of 2026-11-03. Before, a
+check that had waited 10 minutes passed every non-critical suite, however long the suite had waited, and a steady
+check stream held suites back for over an hour. Now such a check waits for the suites that queued before it.
+
+Every waiter must rank by the same rules, or two can wait for each other on an empty box: under the old rules an
+older suite yields to an aged check, under these the check yields to the older suite. The queue is shared by every
+worktree and each may run its own copy of this file, so a ticket records its rules (``RANK_RULES``), and while any
+live ticket has older ones, everyone uses the older order. Sessions on the box should therefore all call one updated
+copy, ``<main checkout>/.worktrees/readiness-main/scripts/box_quiet.py``. An older copy also ignores a claim's weight
+and pytest's ``-n``, so it can still start a suite beside a run that fills the box.
 
 Why a script of its own: the state is shared by every session and worktree on the box, and today's callers launch
 ``suite_at_commit.sh`` and ``prepr.sh`` directly, so neither script can see the other sessions' waiters. Backlog M85
@@ -46,6 +54,12 @@ Inputs and how each could lie:
   largest ``--shards N`` in the counted process's own argv or any descendant's (``suite_at_commit.sh --shards N``
   passes it down), else 1; a queued waiter's weight is read from the command it will run. A suite heavier than the
   cap starts only on a box with nothing else counted.
+- An xdist suite: ``pytest -n N`` runs N workers and weighs N; ``-n auto`` and ``-n logical`` weigh the core count,
+  read when the decision is made. Not seen: ``-n`` from ``PYTEST_ADDOPTS`` or an ini file, ``-n`` inside combined
+  short flags, ``--tx N*popen``, ``--maxprocesses`` and ``PYTEST_XDIST_AUTO_NUM_WORKERS``.
+- A wrapper script hides its pytest's ``-n`` until that pytest starts. ``prepush.sh`` (Maxim-Overdrive's gate, which
+  runs ``-n auto`` last) weighs the core count by name; for any other, pass ``wait --weight N``. The ticket and the
+  claim carry it, and it can only raise the weight read from argv.
 - What a full suite is: pytest whose positional arguments include a path whose last part is ``tests`` (or ``.``), or
   none at all (``testpaths``). Values of pytest's value-taking flags (``-k tests``) are not positional, and since
   ``ps`` drops quoting, a bare word (``slow`` from ``-m "not slow"``) is not a path either; a path must contain ``/``
@@ -104,6 +118,7 @@ from _child_env import child_env  # noqa: E402
 MAX_SUITES = 2
 DRAIN_AFTER_S = 600.0
 SUITE, CHECK = "suite", "check"
+RANK_RULES = 2  # which order a waiter follows (module docstring); a ticket without one was written by rules 1
 DUPLICATE_EXIT = 75  # EX_TEMPFAIL: the same run is already queued or running (#1760)
 DEFAULT_STATE = Path.home() / ".cache" / "maxim-box-quiet"
 SELF = "box_quiet.py"
@@ -112,7 +127,7 @@ _PY_FLAGS_WITH_VALUE = {"-X", "-W", "-Q"}
 _SHELL_FLAGS_WITH_VALUE = {"-o", "-O"}
 _ENV_FLAGS_WITH_VALUE = {"-u", "-C"}
 _PYTEST_FLAGS_WITH_VALUE = {
-    "-k", "-m", "-p", "-c", "-o", "-W", "-n", "--rootdir", "--confcutdir", "--basetemp", "--ignore", "--ignore-glob",
+    "-k", "-m", "-p", "-c", "-o", "-W", "-n", "--numprocesses", "--rootdir", "--confcutdir", "--basetemp", "--ignore", "--ignore-glob",
     "--deselect", "--junitxml", "--cov", "--cov-report", "--cov-config", "--maxfail", "--durations", "--timeout",
     "--log-level", "--log-file", "--tb", "-r", "--capture", "--import-mode", "--override-ini",
 }  # fmt: skip
@@ -127,6 +142,9 @@ class Proc:
     started: str
     argv: tuple[str, ...]
 
+
+# Wrapper scripts whose last step is ``pytest -n auto``, which their own argv does not show.
+_ALL_CORES_WRAPPERS = frozenset({"prepush.sh"})
 
 # The flags scripts/run_mypy_public.sh's ``exec mypy`` passes (test_box_quiet reads them from the script).
 _MYPY_PUBLIC_SIGNATURE = frozenset({"--follow-imports=silent", "--warn-unused-ignores"})
@@ -197,10 +215,46 @@ def classify(argv: tuple[str, ...]) -> str | None:
     return None
 
 
+def _whole(value: object) -> int:
+    """A process count from argv or a state file: 1 to 999999 (a larger one is 999999, so it still needs an idle box),
+    and 1 for anything else. It never raises, because one odd process or file on the box would otherwise stop every
+    waiter."""
+    digits = str(value)
+    if not re.fullmatch(r"[0-9]+", digits):
+        return 1
+    return max(1, int(digits)) if len(digits) <= 6 else 999_999
+
+
+def _kind(value: object) -> str:
+    """A ticket's or claim's kind; ValueError for any other, so the file reads as unreadable instead of raising later."""
+    if value not in (SUITE, CHECK):
+        raise ValueError(f"unknown kind {value!r}")
+    return str(value)
+
+
+def _xdist_workers(args: tuple[str, ...]) -> int:
+    """pytest-xdist's worker count from ``-n N``, ``-nN``, ``-n=N`` or ``--numprocesses[=]N``; the last one wins."""
+    value = ""
+    for i, a in enumerate(args):
+        if a in ("-n", "--numprocesses"):
+            value = args[i + 1] if i + 1 < len(args) else ""
+        elif a.startswith("--numprocesses="):
+            value = a.split("=", 1)[1]
+        elif re.fullmatch(r"-n=?(\d+|auto|logical)", a):
+            value = a[2:].lstrip("=")
+    if value in ("auto", "logical"):
+        return os.cpu_count() or 1
+    return _whole(value)
+
+
 def weight(argv: tuple[str, ...]) -> int:
     """How many pytest processes one process's own run is: ``--shards N`` for the sharded runner or the suite script
-    that passes it down, else 1. A malformed value weighs 1 (the runner and the script refuse it before any pytest)."""
+    that passes it down, xdist's ``-n`` for pytest, else 1. A malformed value weighs 1 (its program refuses it)."""
     prog, args = _program(argv)
+    if prog in ("pytest", "py.test"):
+        return _xdist_workers(args)
+    if prog in _ALL_CORES_WRAPPERS:
+        return os.cpu_count() or 1
     if prog not in ("suite_at_commit.sh", "run_fast_suite.py"):
         return 1
     for i, a in enumerate(args):
@@ -210,7 +264,7 @@ def weight(argv: tuple[str, ...]) -> int:
             value = a.split("=", 1)[1]
         else:
             continue
-        return int(value) if value.isdigit() and int(value) >= 1 else 1
+        return _whole(value)
     return 1
 
 
@@ -240,9 +294,12 @@ def scoped(procs: list[Proc], only: str | None) -> list[Proc]:
     return [p for p in procs if p.pid == me or only in " ".join(p.argv)]
 
 
-def running(procs: list[Proc], claims: dict[int, str], *, own_pid: int) -> dict[str, dict[int, int]]:
+def running(
+    procs: list[Proc], claims: dict[int, str], *, own_pid: int, claimed_weights: dict[int, int] | None = None
+) -> dict[str, dict[int, int]]:
     """The runs in progress by kind, each counted once (``{pid: weight}``): claims first, then argv-classified top-most
-    processes. A run's weight is the largest :func:`weight` in its own process or any descendant (a sharded suite).
+    processes. A run's weight is the largest :func:`weight` in its own process or any descendant (a sharded suite), or
+    its claim's own (``claimed_weights``) if that is larger.
 
     ``own_pid`` (the caller, required so no call site can forget it) and its ancestors are never counted: a waiter
     started inside a run (a test of this script inside a full suite) cannot wait for that run to end."""
@@ -277,7 +334,7 @@ def running(procs: list[Proc], claims: dict[int, str], *, own_pid: int) -> dict[
     claims = {pid: kind for pid, kind in claims.items() if pid not in mine}  # a waiter nested in a claimed run
     out: dict[str, dict[int, int]] = {SUITE: {}, CHECK: {}}
     for pid, kind in claims.items():
-        out[kind][pid] = run_weight(pid)
+        out[kind][pid] = max(run_weight(pid), (claimed_weights or {}).get(pid, 1))
     for p in procs:
         kind = kinds[p.pid]
         if kind is None or p.pid in claims:
@@ -311,9 +368,10 @@ class Ticket:
     pid: int
     kind: str
     started: str = ""
-    weight: int = 1  # the command's own weight (a ``--shards N`` suite); a ticket written before #1645 reads 1
+    weight: int = 1  # the command's own weight (``--shards N``, ``-n N``, ``--weight N``); 1 in one before #1645
     cmd: tuple[str, ...] = ()  # what it will run, and the waiter's real cwd; empty before #1760, so it never matches
     cwd: str = ""
+    rules: int = RANK_RULES
 
     @property
     def order(self) -> tuple[int, int, int]:
@@ -324,44 +382,31 @@ class Ticket:
         return f"{self.order[0]}-{self.queued_ns:020d}-{self.pid}.json"
 
 
-def _draining(t: Ticket, now_ns: int) -> bool:
-    return t.kind == CHECK and (t.critical or now_ns - t.queued_ns >= DRAIN_AFTER_S * 1e9)
+def _aged(t: Ticket, now_ns: int) -> bool:
+    """It has waited ``DRAIN_AFTER_S``: the box drains for it."""
+    return now_ns - t.queued_ns >= DRAIN_AFTER_S * 1e9
 
 
-def _drains_lighter_suites(t: Ticket, me: Ticket, now_ns: int) -> bool:
-    """#1645 review: a heavier suite waiting for room (a ``--shards N`` suite needs an emptier box) drains it of new
-    LIGHTER suites once it is critical or has waited ``DRAIN_AFTER_S``, or a stream of weight-1 suites starves it."""
-    return (
-        me.kind == SUITE
-        and t.kind == SUITE
-        and t.weight > me.weight
-        and (t.critical or now_ns - t.queued_ns >= DRAIN_AFTER_S * 1e9)
-    )
-
-
-def _rank(t: Ticket, now_ns: int) -> tuple[int, int, int]:
-    """The single precedence order (module docstring): critical checks, critical suites, draining checks, the rest."""
-    draining = _draining(t, now_ns)
-    return (0 if t.critical and draining else 1 if t.critical else 2 if draining else 3, t.queued_ns, t.pid)
+def _rank(t: Ticket, now_ns: int, rules: int = RANK_RULES) -> tuple[int, int, int]:
+    """The single precedence order (module docstring): critical checks, critical suites, then queue order. Under
+    ``rules`` 1 an aged check also passes every non-critical suite; delete that branch once no rules-1 copy is left."""
+    if t.critical:
+        tier = 0 if t.kind == CHECK else 1
+    else:
+        tier = 2 if rules < 2 and t.kind == CHECK and _aged(t, now_ns) else 3
+    return (tier, t.queued_ns, t.pid)
 
 
 def may_start(me: Ticket, queue: list[Ticket], now: dict[str, dict[int, int]], now_ns: int | None = None) -> bool:
-    """Whether ``me`` starts now: it fits, no waiter ordered ahead of it fits and has precedence, and starting would
-    not keep a draining check waiting (the owner's two rulings in the module docstring)."""
+    """Whether ``me`` starts now: it fits, and no waiter ranked ahead of it could start instead or has the box
+    draining for it (it is critical or has aged)."""
     if not fits(me.kind, now, me.weight):
         return False
     now_ns = time.time_ns() if now_ns is None else now_ns
-    mine = _rank(me, now_ns)
-    for t in queue:
-        if t.pid == me.pid or t is me or _rank(t, now_ns) >= mine:
-            continue
-        if fits(t.kind, now, t.weight):
-            return False  # it goes first; we re-check after it has claimed its slot
-        if me.kind == SUITE and _draining(t, now_ns):
-            return False  # the box drains for it
-        if _drains_lighter_suites(t, me, now_ns):
-            return False  # the box drains for a heavier suite ranked ahead
-    return True
+    rules = min([me.rules, *(t.rules for t in queue)])  # one order for everyone, or two waiters can hold each other
+    mine = _rank(me, now_ns, rules)
+    ahead = [t for t in queue if t.pid != me.pid and _rank(t, now_ns, rules) < mine]
+    return not any(t.critical or _aged(t, now_ns) or fits(t.kind, now, t.weight) for t in ahead)
 
 
 class Lock:
@@ -399,9 +444,10 @@ def _load_queue(state: Path, procs: list[Proc], prune: bool) -> list[Ticket]:
     for f in sorted((state / "queue").glob("*.json")):
         try:
             d = json.loads(f.read_text())
-            t = Ticket(bool(d["critical"]), int(d["queued_ns"]), int(d["pid"]), str(d["kind"]), str(d["started"]),
-                       max(1, int(d.get("weight", 1))), tuple(map(str, d.get("cmd", ()))), str(d.get("cwd", "")))  # fmt: skip
-        except (OSError, ValueError, KeyError, TypeError) as e:
+            t = Ticket(bool(d["critical"]), int(d["queued_ns"]), int(d["pid"]), _kind(d["kind"]), str(d["started"]),
+                       _whole(d.get("weight", 1)), tuple(map(str, d.get("cmd", ()))), str(d.get("cwd", "")),
+                       _whole(d.get("rules", 1)))  # fmt: skip
+        except (OSError, ValueError, KeyError, TypeError, OverflowError) as e:
             print(f"box_quiet: unreadable ticket {f.name}: {e}", file=sys.stderr)
             if prune:
                 f.unlink(missing_ok=True)
@@ -414,16 +460,17 @@ def _load_queue(state: Path, procs: list[Proc], prune: bool) -> list[Ticket]:
 
 
 def _claim_records(state: Path, procs: list[Proc], prune: bool) -> list[dict]:
-    """Live claims as ``{pid, kind, cmd, cwd}`` (``cmd`` empty for a claim written before #1760)."""
+    """Live claims as ``{pid, kind, cmd, cwd, weight}`` (``cmd`` empty for one written before #1760; ``weight`` 1 for
+    one that has none)."""
     started = _started(procs)
     out = []
     for f in (state / "claims").glob("*.json"):
         try:
             d = json.loads(f.read_text())
-            rec = {"pid": int(d["pid"]), "kind": str(d["kind"]), "cmd": tuple(map(str, d.get("cmd", ()))),
-                   "cwd": str(d.get("cwd", ""))}  # fmt: skip
+            rec = {"pid": int(d["pid"]), "kind": _kind(d["kind"]), "cmd": tuple(map(str, d.get("cmd", ()))),
+                   "cwd": str(d.get("cwd", "")), "weight": _whole(d.get("weight", 1))}  # fmt: skip
             when = str(d["started"])
-        except (OSError, ValueError, KeyError, TypeError) as e:
+        except (OSError, ValueError, KeyError, TypeError, OverflowError) as e:
             print(f"box_quiet: unreadable claim {f.name}: {e}", file=sys.stderr)
             if prune:
                 f.unlink(missing_ok=True)
@@ -435,8 +482,10 @@ def _claim_records(state: Path, procs: list[Proc], prune: bool) -> list[dict]:
     return out
 
 
-def _load_claims(state: Path, procs: list[Proc], prune: bool) -> dict[int, str]:
-    return {r["pid"]: r["kind"] for r in _claim_records(state, procs, prune)}
+def _count(procs: list[Proc], claims: list[dict]) -> dict[str, dict[int, int]]:
+    """:func:`running` for this process, from claim records."""
+    return running(procs, {r["pid"]: r["kind"] for r in claims}, own_pid=os.getpid(),
+                   claimed_weights={r["pid"]: r["weight"] for r in claims})  # fmt: skip
 
 
 def duplicate_of(state: Path, procs: list[Proc], cmd: tuple[str, ...], cwd: str, now_ns: int) -> str | None:
@@ -462,16 +511,18 @@ def cmd_status(state: Path, only: str | None = None) -> int:
     with Lock(state):
         procs = scoped(read_ps(), only)
         claims = _claim_records(state, procs, prune=False)
-        now = running(procs, {r["pid"]: r["kind"] for r in claims}, own_pid=os.getpid())
+        now = _count(procs, claims)
         queue = _load_queue(state, procs, prune=False)
     print(
         f"suites running: load {suite_load(now)}/{MAX_SUITES} {now[SUITE]} (pid: weight)   "
         f"checks running: {len(now[CHECK])} {list(now[CHECK])}"
     )
     now_ns = time.time_ns()
+    if any(t.rules < RANK_RULES for t in queue):
+        print("  an older copy of this script has a waiter queued: the older order applies until it starts")
     for t in sorted(queue, key=lambda t: t.order):
         waited = (now_ns - t.queued_ns) / 1e9
-        flags = ("  CRITICAL" if t.critical else "") + ("  DRAINING" if _draining(t, now_ns) else "")
+        flags = ("  CRITICAL" if t.critical else "") + ("  AGED" if _aged(t, now_ns) else "")
         print(f"  queued: {t.kind:5} pid {t.pid}  weight {t.weight}  waited {waited:.0f}s{flags}")
         print(f"          {_where(t.cwd, t.cmd)}")
     for r in sorted(claims, key=lambda r: r["pid"]):
@@ -505,7 +556,7 @@ def _run_child(child: subprocess.Popen) -> int:
 
 
 def cmd_wait(state: Path, kind: str, critical: bool, cmd: list[str], poll_s: float, only: str | None = None,
-             allow_duplicate: bool = False) -> int:  # fmt: skip
+             allow_duplicate: bool = False, min_weight: int = 1) -> int:  # fmt: skip
     for sub in ("queue", "claims"):
         (state / sub).mkdir(parents=True, exist_ok=True)
     child = None
@@ -513,7 +564,7 @@ def cmd_wait(state: Path, kind: str, critical: bool, cmd: list[str], poll_s: flo
     with Lock(state):
         procs = read_ps()
         me = Ticket(critical, time.time_ns(), os.getpid(), kind, _started(procs).get(os.getpid(), ""),
-                    weight(tuple(cmd)), tuple(cmd), cwd)  # fmt: skip
+                    max(weight(tuple(cmd)), min_weight), tuple(cmd), cwd)  # fmt: skip
         dup = None if allow_duplicate else duplicate_of(state, procs, me.cmd, cwd, me.queued_ns)
         if dup is not None:
             print(f"box_quiet: refused, the same command from {cwd} is {dup}: {' '.join(cmd)}\n"
@@ -522,13 +573,14 @@ def cmd_wait(state: Path, kind: str, critical: bool, cmd: list[str], poll_s: flo
             return DUPLICATE_EXIT
         ticket = state / "queue" / me.name
         _write_atomic(ticket, {"critical": critical, "queued_ns": me.queued_ns, "pid": me.pid, "kind": kind,
-                               "started": me.started, "weight": me.weight, "cmd": cmd, "cwd": cwd})  # fmt: skip
+                               "started": me.started, "weight": me.weight, "cmd": cmd, "cwd": cwd,
+                               "rules": me.rules})  # fmt: skip
     announced = False
     try:
         while child is None:
             with Lock(state):
                 procs = scoped(read_ps(), only)
-                now = running(procs, _load_claims(state, procs, prune=True), own_pid=os.getpid())
+                now = _count(procs, _claim_records(state, procs, prune=True))
                 if may_start(me, _load_queue(state, procs, prune=True), now):
                     child = subprocess.Popen(cmd, env=child_env())  # no .pth-rewritten PYTHONPATH (#1593)
                     when = ""
@@ -538,7 +590,8 @@ def cmd_wait(state: Path, kind: str, critical: bool, cmd: list[str], poll_s: flo
                             break
                         time.sleep(0.02)
                     claim = state / "claims" / f"{child.pid}.json"
-                    _write_atomic(claim, {"pid": child.pid, "kind": kind, "started": when, "cmd": cmd, "cwd": cwd})
+                    _write_atomic(claim, {"pid": child.pid, "kind": kind, "started": when, "cmd": cmd, "cwd": cwd,
+                                          "weight": me.weight})  # fmt: skip
                     ticket.unlink(missing_ok=True)
                     break
             if not announced:
@@ -563,6 +616,8 @@ def main(argv: list[str] | None = None) -> int:
     w = sub.add_parser("wait", help="start <command> when it fits; exit with its status")
     w.add_argument("--critical", action="store_true", help="work the next release waits on")
     w.add_argument("--kind", choices=(SUITE, CHECK), help="default: inferred from the command")
+    w.add_argument("--weight", type=int, default=1, metavar="N",
+                   help="pytest processes a wrapper script starts, when its own argv does not say (-n auto inside)")  # fmt: skip
     w.add_argument("--poll-s", type=float, default=20.0)
     w.add_argument("--allow-duplicate", action="store_true",
                    help="queue even while the same command from the same directory is queued or running")  # fmt: skip
@@ -579,7 +634,10 @@ def main(argv: list[str] | None = None) -> int:
     kind = args.kind or infer_kind(cmd)
     if kind is None:
         ap.error(f"cannot tell whether {cmd[0]!r} is a suite or a check: pass --kind")
-    return cmd_wait(args.state_dir, kind, args.critical, cmd, args.poll_s, args.only_matching, args.allow_duplicate)
+    if args.weight < 1 or (kind == CHECK and args.weight != 1):
+        ap.error("--weight is a suite's process count, 1 or more; a check always needs the box to itself")
+    return cmd_wait(args.state_dir, kind, args.critical, cmd, args.poll_s, args.only_matching, args.allow_duplicate,
+                    args.weight)  # fmt: skip
 
 
 if __name__ == "__main__":

@@ -3533,6 +3533,7 @@ def _main_guarded(argv: Sequence[str] | None = None) -> int:
             CliOptionsRefused,
             ConfigDirUnreadable,
             LLMServerPortBusy,
+            ResumeStoreUnloadable,
         )
 
         if isinstance(e, CliOptionsRefused):  # options the selected run would drop, refused before it starts (#1680)
@@ -3545,6 +3546,13 @@ def _main_guarded(argv: Sequence[str] | None = None) -> int:
 
             logging.getLogger(__name__).debug("research campaign unloadable", exc_info=True)
             user_warn(f"{e}\n    → {e.fix_hint}", source="research", event="campaign_unloadable")
+            return 2
+        # A resumed sim whose saved memory did not load refuses to start (#2066).
+        if isinstance(e, ResumeStoreUnloadable):
+            from maxim.utils.logging import user_warn
+
+            logging.getLogger(__name__).debug("resume store unloadable", exc_info=True)
+            user_warn(f"{e}\n    → {e.fix_hint}", source="sim", event="resume_store_unloadable")
             return 2
         if isinstance(e, CONFIG_REFUSALS):  # profiles.yml (#1315 step 0a) or llm.json routing (#1601), refused at start
             from maxim.utils.logging import user_warn
