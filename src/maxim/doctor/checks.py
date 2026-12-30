@@ -3250,8 +3250,10 @@ def check_peer_vs_local_conflict() -> CheckResult:
     """
     import os
 
+    from maxim.runtime.lane_backends import cpu_default_exported
+
     profile = os.environ.get("MAXIM_LLM_PROFILE", "").strip()
-    if not profile:
+    if not profile or cpu_default_exported():  # the GPU-less default is not a --llm and displaces no leader
         return CheckResult(
             name="--llm vs peer config",
             status="ok",

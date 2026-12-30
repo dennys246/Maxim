@@ -1165,6 +1165,21 @@ def with_cloud_settings(llm_config: LLMConfig) -> LLMConfig:
     return replace(llm_config, redaction=redaction, routing=routing)
 
 
+def _saved_profile(raw: dict[str, Any]) -> Any:
+    return raw.get("profile") or raw.get("model") or LLMConfig().profile
+
+
+def _requested_profile(profile_override: str | None, raw: dict[str, Any]) -> Any:
+    """The caller's profile, else ``MAXIM_LLM_PROFILE`` (an empty one counts as set), else llm.json's or the default."""
+    requested = profile_override or os.getenv("MAXIM_LLM_PROFILE")
+    return _saved_profile(raw) if requested is None else requested
+
+
+def saved_llm_profile() -> str:
+    """The profile :func:`load_llm_config` serves when neither its caller nor ``MAXIM_LLM_PROFILE`` names one."""
+    return str(_saved_profile(_read_discovered_llm_config()))
+
+
 def _stop_tokens(value: Any, default: tuple[str, ...]) -> tuple[str, ...]:
     """A ``stop`` setting as a list or a comma-separated string, else ``default``."""
     if isinstance(value, (list, tuple)) and value:
@@ -1181,9 +1196,7 @@ def load_llm_config(profile_override: str | None = None, *, backend_override: st
 
     raw = _read_discovered_llm_config()
 
-    profile_raw = profile_override or os.getenv("MAXIM_LLM_PROFILE")
-    if profile_raw is None:
-        profile_raw = raw.get("profile") or raw.get("model") or default.profile
+    profile_raw = _requested_profile(profile_override, raw)
     profile = _normalize_profile(profile_raw) or default.profile
 
     profiles_raw = raw.get("profiles")
