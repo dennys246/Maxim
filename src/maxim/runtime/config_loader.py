@@ -2081,8 +2081,11 @@ def _peer_yml_owed(target: Path) -> Any:
 
     if config_file_present(target):
         # Not applicable — config.json already exists. Set the flag so
-        # we don't repeatedly stat the file on every load_config call.
-        _migration_attempted = True
+        # we don't repeatedly stat the file on every load_config call;
+        # only for the canonical file, since another present config file
+        # says nothing about the canonical one's migration.
+        if _config_lock_key(target) == _config_lock_key(config_path()):
+            _migration_attempted = True
         return
 
     # Read peer.yml; bail if absent
@@ -2325,9 +2328,13 @@ _config_locks_held = threading.local()
 
 
 def _config_lock_key(target: Path) -> str:
-    """One key per FILE: two spellings of it (a symlinked ``~/.config`` or ``config.json``) share one lock file
-    (``config_writer._lock_path_for`` is built from this key), so they share one key."""
-    return os.path.realpath(str(target))
+    """One key per file a write REPLACES: its directory's real path plus its own name. A config write replaces the
+    name in place (``atomic_write_json`` renames over it, a symlinked ``config.json`` included, never writing through
+    the link), so two spellings through a symlinked directory share one key and one lock file
+    (``config_writer._lock_path_for`` is built from this key), and the lock file sits beside the name, never in a
+    link's target directory (which may not be writable)."""
+    path = os.path.abspath(str(target))
+    return os.path.join(os.path.realpath(os.path.dirname(path)), os.path.basename(path))
 
 
 def _config_lock_held(target: Path) -> bool:

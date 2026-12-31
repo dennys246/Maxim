@@ -77,7 +77,6 @@ from maxim.runtime.config_loader import (
 )
 from maxim.utils.atomic_io import atomic_write_json, atomic_write_secret
 from maxim.utils.format_version import with_format_version
-from maxim.utils.paths import config_file_present
 
 logger = logging.getLogger(__name__)
 
@@ -135,14 +134,19 @@ def _commit_locked(target: Path, payload: dict[str, Any], *, carries_migration: 
             f"config_writer: a config read or write was refused under the lock on {target} during this write; "
             "not writing a config that may have been built on its defaulted result"
         )
-    # Only an absent file is a create: asking _peer_yml_owed about a present one would remember "does not apply" for
-    # the process even when ``target`` is not the canonical config.json.
-    if not carries_migration and not config_file_present(target) and _peer_yml_owed(target) is not None:
+    if not carries_migration:
+        _refuse_create_while_migration_owed(target)
+    atomic_write_json(str(target), payload)
+
+
+def _refuse_create_while_migration_owed(target: Path) -> None:
+    """Raise when ``target`` does not exist yet and the peer.yml migration is owed into it: creating the file without
+    the migrated leader would end the migration for good."""
+    if _peer_yml_owed(target) is not None:
         raise ConfigurationError(
             f"config_writer: {target} does not exist yet and peer.yml is still to be migrated into it; "
             "write through mutate_config (`maxim config set`), which carries the migration"
         )
-    atomic_write_json(str(target), payload)
 
 
 def _serialize_for_json(config: MaximConfig) -> dict[str, Any]:
@@ -721,6 +725,7 @@ def restore_preserved(path: Path | None = None, *, confirm: Callable[[list[Resto
             )
             for p, e in sorted(restorable.items())
         ]
+        _refuse_create_while_migration_owed(target)  # before the question, so a yes is never refused after it
         if not confirm(rows):
             return []
         payload = with_format_version(

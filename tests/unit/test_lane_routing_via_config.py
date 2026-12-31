@@ -629,29 +629,52 @@ class TestTheMigrationFollowsTheWriterLock:
         target.parent.mkdir(parents=True, exist_ok=True)
         entry = {"value": 6144, "source_format_version": "9.9", "preserved_at": "2026-09-28T00:00:00Z"}
         cw.preserved_path(target).write_text(json.dumps({"_format_version": "1.0", "entries": {"llm.n_ctx": entry}}))
+        asked = []
         with pytest.raises(ConfigurationError, match="peer.yml is still to be migrated"):
-            cw.restore_preserved(confirm=lambda plan: True)
+            cw.restore_preserved(confirm=lambda plan: asked.append(plan) or True)
         assert not target.exists()
+        assert asked == []  # refused before the question, never after a yes
 
-    def test_a_symlinked_config_file_shares_one_lock_file(self, fake_home):
-        """The lock file and the held-lock key are both built from the real path, so a symlinked ``config.json``
-        takes the same lock as the file it names."""
+    def test_spellings_through_a_symlinked_directory_share_one_lock_file(self, fake_home):
+        """The lock follows the file a write replaces (its directory's real path plus its name), so a spelling
+        through a symlinked config directory takes the same lock as the canonical one."""
         from maxim.runtime import config_writer as cw
 
         cw.set_field("llm.n_ctx", "4096")
-        link = fake_home / "linked-config.json"
-        os.symlink(config_path(), link)
-        assert cw._lock_path_for(link) == cw._lock_path_for(config_path())
+        link = fake_home / "linked"
+        os.symlink(config_path().parent, link)
+        assert cw._lock_path_for(link / "config.json") == cw._lock_path_for(config_path())
+
+    def test_a_config_json_linked_into_a_read_only_directory_still_writes(self, fake_home, tmp_path):
+        """A write replaces the link beside it and never writes through it, so the lock file sits beside the link too;
+        one beside the link's target failed every write when that directory was read-only (a dotfiles store)."""
+        import stat
+
+        from maxim.runtime import config_writer as cw
+
+        store = tmp_path / "store"
+        store.mkdir()
+        (store / "config.json").write_text('{"_format_version": "1.0"}')
+        store.chmod(stat.S_IRUSR | stat.S_IXUSR)
+        try:
+            config_path().parent.mkdir(parents=True, exist_ok=True)
+            os.symlink(store / "config.json", config_path())
+            cw.set_field("llm.n_ctx", "6144")
+            assert load_config().llm.n_ctx == 6144
+            assert not (store / "config.json.lock").exists()
+        finally:
+            store.chmod(stat.S_IRWXU)
 
     def test_writing_another_existing_file_leaves_the_migration_owed(self, fake_home, tmp_path):
         """The create check asks about the migration only for an absent file: a write to some other config file
-        must not remember "does not apply" for the canonical one."""
+        (or a read of one) must not remember "does not apply" for the canonical one."""
         from maxim.runtime import config_writer as cw
 
         other = tmp_path / "elsewhere" / "config.json"
         other.parent.mkdir()
         other.write_text('{"_format_version": "1.0"}')
         cw.write_config(MaximConfig(), explicit=frozenset(), path=other)
+        load_config(other)
         _write_peer_yml(fake_home)
         cfg = load_config()
         assert cfg.role == "peer" and cfg.lanes.large.remote_url == "http://leader.example.com/v1"
@@ -677,6 +700,21 @@ class TestTheMigrationFollowsTheWriterLock:
             assert "✗ " in err and f"→ {PeerYmlMigrationUnavailable.fix_hint}" in err, err
             assert str(fake_home) not in err, err
             assert not config_path().exists()
+
+    def test_config_edit_reports_a_write_error_instead_of_a_traceback(self, fake_home, monkeypatch, capsys):
+        """A config dir the skeleton cannot be written to prints the error and exits 1, like ``set``/``unset``."""
+        from maxim.runtime import config_writer as cw
+        from maxim.runtime.config_cli import run_config_subcommand
+
+        def read_only(*a, **kw):
+            raise PermissionError(13, "Permission denied")
+
+        monkeypatch.setattr(cw, "atomic_write_json", read_only)
+        monkeypatch.setenv("EDITOR", "true")
+        monkeypatch.delenv("VISUAL", raising=False)
+        assert run_config_subcommand(["edit"]) == 1
+        assert "✗ failed to write config" in capsys.readouterr().err
+        assert not config_path().exists()
 
     def test_a_write_refuses_when_the_owed_migration_cannot_be_prepared(self, fake_home, monkeypatch, caplog):
         """Owner decision 2026-12-30: the peer.yml key cannot be written, so the migration cannot be prepared; a

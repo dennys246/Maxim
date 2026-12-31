@@ -9,7 +9,7 @@
   - A config write now starts from the migration under its own lock: the migrated leader and the write land in one
     file. A config read writes the migration only if `config.json` is still absent once it holds the lock.
   - A nested take of the config lock (a config write, `load_config`, `get_config` or `resolve_setting` reached during
-    a config write, through a symlinked spelling of the file too) now raises `ConfigLockHeld` instead of hanging. It
+    a config write, through a symlinked config directory too) now raises `ConfigLockHeld` instead of hanging. It
     is not a `ConfigurationError`, so no handler that falls past a malformed config turns it into a default, and a
     write whose code swallowed it refuses to commit.
   - `maxim config edit` on a machine with an unmigrated `peer.yml` creates `config.json` with the migration instead of
