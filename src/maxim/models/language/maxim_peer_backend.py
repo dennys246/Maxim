@@ -1415,6 +1415,17 @@ class _MaximPeerBackend:
             self._log_failure("client_error", e, context, start)
             return BackendError(key, status=e.status, fix_hint=e.fix_hint)
         if isinstance(e, HTTPServerError):
+            from maxim.runtime.llm_server import CONFIG_JSON_UNLOADABLE_TYPE
+
+            body = _json_body(e.response)
+            if e.status == 503 and isinstance(body, dict) and body.get("type") == CONFIG_JSON_UNLOADABLE_TYPE:
+                # The leader answers but refuses: its config.json does not load (D1). Not "not responding".
+                self._log_failure("leader_config_unloadable", e, context, start)
+                return BackendError(
+                    key,
+                    status=e.status,
+                    fix_hint="The leader's config.json does not load: run `maxim doctor` on the leader and fix it.",
+                )
             self._log_failure("down", e, context, start)
             return BackendDown(key, status=e.status)
         if isinstance(e, HTTPTimeout):

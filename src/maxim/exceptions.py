@@ -1018,7 +1018,7 @@ class ConfigJsonInvalid(InvalidConfigError):
     lane projection) silently ran on the built-in defaults, settings the operator never chose. A file that cannot be
     read or parsed, or whose root is not an object, raises :class:`ConfigJsonUnreadable`, and a newer major format
     :class:`ConfigJsonTooNew`. In :data:`CONFIG_REFUSALS`, so every run mode refuses it with exit 2.
-    ``maxim config edit`` and ``maxim doctor`` still run against such a file.
+    ``maxim config edit`` and ``maxim doctor`` still run against a file that fails validation.
     """
 
     fix_hint = "Run `maxim config edit` to fix the setting named above, then `maxim doctor` to check it."

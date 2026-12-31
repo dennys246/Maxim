@@ -517,6 +517,28 @@ def test_the_merged_mapping_keeps_each_old_type_log_kind_and_cause(case: int, st
         assert excinfo.value.elapsed_s >= 0.0
 
 
+@pytest.mark.parametrize("stream", [False, True], ids=["buffered", "streamed"])
+def test_the_leaders_config_refusal_is_its_fix_not_a_down_peer(stream: bool) -> None:
+    """D1: a leader whose config.json does not load answers 503 with a typed body. The peer reports the leader-side
+    fix instead of "not responding"; an untyped 503 stays a down peer."""
+    from maxim.runtime.llm_server import CONFIG_JSON_UNLOADABLE_TYPE
+    from maxim.utils.http import HTTPServerError
+
+    body = json.dumps({"error": "config.json on this leader does not load", "type": CONFIG_JSON_UNLOADABLE_TYPE})
+    err = HTTPServerError("e", status=503)
+    err.response = Response(
+        status=503, headers={}, content=body.encode(), elapsed_ms=1.0, endpoint="peer-test-peer", request_id="r"
+    )
+    backend = _make_backend()
+    with patch.object(backend, "_log_failure") as log:
+        with patch.object(_http, "stream_post" if stream else "post", side_effect=err):
+            with pytest.raises(BackendError) as excinfo:
+                _call(backend, stream=stream)
+    assert type(excinfo.value) is BackendError
+    assert "maxim doctor` on the leader" in excinfo.value.fix_hint
+    assert log.call_args_list[0].args[0] == "leader_config_unloadable"
+
+
 def test_a_bool_or_negative_count_reads_as_unknown_not_as_a_number() -> None:
     body = {"error": {"code": "context_overflow", "estimated_prompt_tokens": True, "context_window": -1}}
     err = _client_error(413, json.dumps(body).encode())

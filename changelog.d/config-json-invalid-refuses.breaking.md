@@ -8,9 +8,11 @@
   - `maxim doctor`, `maxim.diagnose()` and `maxim config` still run against such a file: doctor reports it as a
     failed row, `config get`/`list` print the error with the fix instead of a traceback, and `config set`/`unset`
     refuse and name the fix. A top-level `maxim --help` still prints.
-  - A file that is not JSON, holds a bare `null`, has an integer too long to read or nests too deeply is reported
-    as unreadable (`maxim` already refused to start on those), not read as no config.
+  - A file that is not JSON, whose top level is not an object (a bare `null`, a list, a number), has an integer too
+    long to read or nests too deeply is reported as unreadable (`maxim` already refused to start on those), not read
+    as no config.
   - A running leader proxy whose `config.json` is edited so it no longer loads refuses the next inference request
-    (HTTP 503), and every one after, until the file loads again.
+    (HTTP 503), and every one after, until the file loads again; a peer using it reports that with the fix, not as a
+    leader that is not responding.
   - **Migration:** run `maxim doctor`. If it reports config.json, run `maxim config edit` and fix (or remove) the
     setting it names; runs start again once the file validates.

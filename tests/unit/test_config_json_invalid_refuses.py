@@ -540,6 +540,56 @@ def test_the_proxy_check_sees_a_same_size_edit_whose_mtime_was_put_back() -> Non
             lp._require_config_json_loads()
         raised.append(info.value)
     assert raised[0] is not raised[1]  # no object shared between requests
+    recorded = lp._config_json_check[1]
+    assert recorded is not None and recorded.__cause__ is None and recorded.__context__ is None  # no frames kept
+
+
+def test_the_proxy_check_validates_every_time_while_the_file_cannot_be_statted() -> None:
+    """An absent file is recorded as loading (the defaults); if its directory then cannot be read, that verdict is
+    never reused: every request validates again and refuses."""
+    from maxim.exceptions import CONFIG_JSON_UNLOADABLE
+    from maxim.runtime import leader_proxy as lp
+
+    path = config_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    if path.exists():
+        path.unlink()
+    lp._require_config_json_loads()  # absent: loads
+    mode = path.parent.stat().st_mode
+    os.chmod(path.parent, 0)
+    try:
+        if os.access(path.parent, os.R_OK):  # pragma: no cover - a superuser reads through the mode bits
+            pytest.skip("permission bits are not enforced for this user")
+        with pytest.raises(CONFIG_JSON_UNLOADABLE):
+            lp._require_config_json_loads()
+    finally:
+        os.chmod(path.parent, mode)
+
+
+def test_an_admin_request_gets_the_config_refusal_not_the_opt_in_advice(monkeypatch: pytest.MonkeyPatch) -> None:
+    from maxim.runtime import leader_proxy as lp
+    from maxim.runtime.llm_server import CONFIG_JSON_UNLOADABLE_TYPE
+
+    monkeypatch.setenv("MAXIM_PROXY_ALLOW_REMOTE_UPDATE", "1")
+    _write(_INVALID)
+    sent: list[tuple[int, dict]] = []
+
+    class _Auth:
+        is_bearer = True
+
+    class _Handler:
+        auth = _Auth()
+        client_address = ("127.0.0.1", 0)
+
+        def _send_json(self, status: int, payload: dict) -> None:
+            sent.append((status, payload))
+
+        _send_config_refusal = lp._ProxyHandler._send_config_refusal
+
+    assert lp._ProxyHandler._admin_refused(_Handler(), "update") is True
+    assert [status for status, _ in sent] == [503]
+    assert sent[0][1]["type"] == CONFIG_JSON_UNLOADABLE_TYPE
+    assert "allow_remote_update" not in sent[0][1]["error"]
 
 
 def test_remote_admin_is_refused_once_config_json_stops_loading(monkeypatch: pytest.MonkeyPatch) -> None:

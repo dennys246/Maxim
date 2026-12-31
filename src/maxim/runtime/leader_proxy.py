@@ -709,6 +709,7 @@ def _require_config_json_loads() -> None:
                 load_config(path)
             except CONFIG_JSON_UNLOADABLE as e:
                 error = e.with_traceback(None)  # recorded, and raised below until the file changes
+                error.__cause__ = error.__context__ = None  # the parse error's frames are not kept either
             _config_json_check = (key, error)
         error = _config_json_check[1]
     if error is not None:
@@ -1681,10 +1682,19 @@ class _ProxyHandler(BaseHTTPRequestHandler):
         Called by every admin handler after ``_check_auth`` passed. Two conditions,
         both required: the proxy authenticates with a bearer key (an insecure
         proxy never exposes admin), and the operator opted in
-        (:func:`_remote_update_allowed`).
+        (:func:`_remote_update_allowed`). While config.json does not load, the
+        answer is the 503 every inference request gets (D1): the opt-in cannot be
+        read, and advice to opt in would be wrong.
         """
         if self.auth is None or not self.auth.is_bearer:
             self._send_json(403, {"error": f"Remote {action} needs a bearer-authenticated proxy."})
+            return True
+        from maxim.exceptions import CONFIG_JSON_UNLOADABLE
+
+        try:
+            _require_config_json_loads()
+        except CONFIG_JSON_UNLOADABLE as exc:
+            self._send_config_refusal(f"admin-{action}", self.client_address[0], exc)
             return True
         if not _remote_update_allowed():
             self._send_json(403, {"error": _REMOTE_UPDATE_DISABLED})
@@ -2154,7 +2164,15 @@ class _ProxyHandler(BaseHTTPRequestHandler):
             peer_ip,
             exc,
         )
-        self._send_json(503, {"error": "config.json on this leader does not load; run `maxim doctor` on it"})
+        from maxim.runtime.llm_server import CONFIG_JSON_UNLOADABLE_TYPE
+
+        self._send_json(
+            503,
+            {
+                "error": "config.json on this leader does not load; run `maxim doctor` on it",
+                "type": CONFIG_JSON_UNLOADABLE_TYPE,  # a peer reports the leader-side fix, not "not responding"
+            },
+        )
 
     def _refused_oversize(
         self, body: bytes | None, target: _RequestTarget, request_id: str, peer_ip: str, t0: float
