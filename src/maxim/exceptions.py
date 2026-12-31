@@ -1009,6 +1009,33 @@ class PromptStyleUnknown(LLMRoutingConfigInvalid):
     event = "prompt_style_unknown"  # the CLI's warning event for this refusal (CONFIG_REFUSALS)
 
 
+class ConfigJsonInvalid(InvalidConfigError):
+    """config.json parses but fails validation (a value of the wrong type or out of range, an unknown key, a bad
+    ``_format_version`` string), so no run can know the operator's settings.
+
+    Raised by ``runtime/config_loader.py::load_config`` for every failure of the validation step, so every reader
+    sees it: before this class a run that read config through a fallback (``resolve_setting`` without a config, the
+    lane projection) silently ran on the built-in defaults, settings the operator never chose. A file that
+    cannot be read or parsed keeps its own error (``cli.main`` refuses it first, V20), and so does a newer major
+    format (:class:`ConfigJsonTooNew`). In :data:`CONFIG_REFUSALS`, so every run mode refuses it with exit 2.
+    ``maxim config edit`` and ``maxim doctor`` still run against such a file.
+    """
+
+    fix_hint = "Run `maxim config edit` to fix the setting named above, then `maxim doctor` to check it."
+    event = "config_json_invalid"  # the CLI's warning event for this refusal (CONFIG_REFUSALS)
+
+
+class ConfigJsonTooNew(ConfigurationError):
+    """config.json declares a newer major ``_format_version`` than this build reads (a breaking format, CC1).
+
+    Raised by ``runtime/config_loader.py::_check_format_version``. In :data:`CONFIG_REFUSALS`, so every run mode
+    refuses it with exit 2 instead of running on the built-in defaults.
+    """
+
+    fix_hint = "Upgrade Maxim, or run `maxim config downgrade` to keep only the settings this build knows."
+    event = "config_json_too_new"  # the CLI's warning event for this refusal (CONFIG_REFUSALS)
+
+
 class CloudBudgetInvalid(InvalidConfigError):
     """The cloud session budget cannot be read as an amount, so no run can know its spend cap (#2043).
 
@@ -1216,12 +1243,15 @@ class AdventureStillEnding(MaximRuntimeError):
 
 
 CONFIG_REFUSALS: tuple[type[BaseException], ...] = (
+    ConfigJsonInvalid,
+    ConfigJsonTooNew,
     UserProfilesInvalid,
     LLMRoutingConfigInvalid,
     CloudLaneUnserved,
     CloudBudgetInvalid,
 )
-"""A model config that cannot be applied as written (#1601; a cloud lane no call uses, #1781; a spend cap, #2043). Each class carries a
+"""A model config that cannot be applied as written (#1601; a cloud lane no call uses, #1781; a spend cap, #2043; a config.json that
+fails validation or is a newer major format, D1). Each class carries a
 static ``fix_hint`` and an ``event`` (the CLI's warning event name, read by ``cli._main_guarded``). It is not an outage, so it never degrades to "run
 without the LLM": a broad handler around starting or building the LLM re-raises it through :data:`RUN_REFUSALS`."""
 
@@ -1337,6 +1367,8 @@ __all__ = [
     "PromptStyleUnknown",
     "CloudLaneUnserved",
     "CloudBudgetInvalid",
+    "ConfigJsonInvalid",
+    "ConfigJsonTooNew",
     "CONFIG_REFUSALS",
     "RUN_REFUSALS",
     "EXPECTED_RUN_STOPS",

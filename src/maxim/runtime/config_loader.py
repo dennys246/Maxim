@@ -49,7 +49,7 @@ from dataclasses import dataclass, field, fields
 from pathlib import Path
 from typing import Any, Literal
 
-from maxim.exceptions import ConfigDirUnreadable, ConfigurationError
+from maxim.exceptions import ConfigurationError
 from maxim.utils.paths import maxim_config_dir
 
 logger = logging.getLogger(__name__)
@@ -1327,19 +1327,10 @@ def resolve_setting(
     # because some doctor helpers passed ``config=cfg`` and others didn't.
     # Now both paths converge on the same cached config.
     if config is None:
-        try:
-            config = get_config()
-        except ConfigDirUnreadable:
-            # Not a malformed file to fall past: defaults here would silently drop the operator's settings,
-            # `tools.deny` among them (fail open), when nothing in the config dir can be read (#1403).
-            raise
-        except Exception:
-            # If load_config raised (parse error, permission denied), preserve
-            # the legacy fall-through-to-default behaviour rather than
-            # propagating the error to every caller. The dedicated
-            # ``check_resolved_config`` path surfaces config.json load failures
-            # via its own ``fail`` row.
-            config = None
+        # A config.json that cannot be read, parsed or validated raises here, typed (ConfigDirUnreadable,
+        # ConfigJsonInvalid, ConfigJsonTooNew, ConfigurationError): falling through to the defaults ran on settings
+        # the operator never chose (#1403, D1).
+        config = get_config()
     env_name = _FIELD_TO_ENV.get(field_path)  # None: a config-only field has no env layer
     config_value = _read_from_config(config, field_path)
 
@@ -1547,7 +1538,9 @@ def _check_format_version(data: dict[str, Any]) -> tuple[str, bool]:
     known_major, known_minor = (int(p) for p in CONFIG_FORMAT_VERSION.split(".")[:2])
 
     if major > known_major:
-        raise ConfigurationError(
+        from maxim.exceptions import ConfigJsonTooNew
+
+        raise ConfigJsonTooNew(
             f"config.json: _format_version {raw!r} is a future major version "
             f"(loader knows {CONFIG_FORMAT_VERSION}). Major version bumps are "
             f"breaking per CC1 — upgrade Maxim or downgrade the config file."
@@ -2277,19 +2270,26 @@ def _read_config_json(path: Path) -> Any | None:
         return None
 
     try:
-        return json.loads(stripped)
+        data = json.loads(stripped)
     except json.JSONDecodeError as e:
         raise ConfigurationError(
             f"config.json: invalid JSON at {path} (line {e.lineno}, col {e.colno}): {e.msg}"
         ) from e
+    except ValueError as e:  # an integer literal past Python's digit limit: not JSON this build can read
+        raise ConfigurationError(f"config.json: invalid JSON at {path}: {e}") from e
+    if data is None:  # a literal `null` is a file, not an absent one: never the defaults
+        raise ConfigurationError(f"config.json: root must be a JSON object, got null at {path}")
+    return data
 
 
 def load_config(path: Path | None = None) -> MaximConfig:
     """Read ``config.json`` from disk, validate, return :class:`MaximConfig`.
 
     Returns a defaults-only :class:`MaximConfig` when the file is
-    missing or empty. Raises :class:`ConfigurationError` on JSON parse
-    errors, schema violations, or future-major versions.
+    missing or empty. Raises :class:`ConfigurationError` when the file
+    cannot be read or parsed (a ``null`` root included),
+    :class:`~maxim.exceptions.ConfigJsonInvalid` when it fails validation,
+    and :class:`~maxim.exceptions.ConfigJsonTooNew` on a future-major version.
 
     Triggers the IM5 fold auto-migration shim (peer.yml → config.json)
     on first call when conditions match — see
@@ -2311,7 +2311,16 @@ def load_config(path: Path | None = None) -> MaximConfig:
     if data is None:
         return _with_explicit(MaximConfig(), frozenset())
 
-    config = _parse_config_dict(data)
+    from maxim.exceptions import ConfigJsonInvalid, ConfigJsonTooNew
+
+    try:
+        config = _parse_config_dict(data)
+    except ConfigJsonTooNew:
+        raise
+    except ConfigurationError as e:
+        # Every failure of the validation step, typed once here so no reader can mistake it for "no config" (D1):
+        # the read and parse step above keeps its own error, and a newer major format keeps ConfigJsonTooNew.
+        raise ConfigJsonInvalid(str(e)) from e
     return _with_explicit(config, explicit_paths_of(data, config))
 
 
@@ -2333,6 +2342,17 @@ def get_config(path: Path | None = None) -> MaximConfig:
             _loaded_config = load_config(target)
             _loaded_config_path = target
         return _loaded_config
+
+
+def require_loadable_config() -> MaximConfig:
+    """The run-start gate for config.json (D1): the config every reader will see, or the typed refusal.
+
+    A file that fails validation raises :class:`~maxim.exceptions.ConfigJsonInvalid`, a newer major format
+    :class:`~maxim.exceptions.ConfigJsonTooNew` (both in ``CONFIG_REFUSALS``: every run mode exits 2 naming the fix),
+    an unreadable config dir :class:`~maxim.exceptions.ConfigDirUnreadable`, and a file that cannot be read or parsed
+    :class:`ConfigurationError`. Called first by ``cli._main_impl`` (every command but ``doctor`` and ``config``),
+    ``api._engage_offline`` and ``lane_backends._router_build_preflight``."""
+    return get_config()
 
 
 def invalidate_config_cache() -> None:

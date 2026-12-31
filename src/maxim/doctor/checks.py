@@ -2142,6 +2142,7 @@ def check_remote_admin() -> CheckResult:
     """Whether this leader accepts remote update/install/restart/llm-swap, and why."""
     import os
 
+    from maxim.exceptions import ConfigJsonInvalid, ConfigJsonTooNew
     from maxim.runtime.config_loader import ConfigurationError, resolve_setting
     from maxim.runtime.role import resolved_role
 
@@ -2151,11 +2152,13 @@ def check_remote_admin() -> CheckResult:
     try:
         value, source = resolve_setting("proxy.allow_remote_update")
     except ConfigurationError as e:
-        return CheckResult(
-            name="Remote admin",
-            status="warn",
-            message=f"proxy.allow_remote_update is malformed, so remote admin is refused ({e})",
+        # A whole config.json that does not load (D1) is not this setting's fault: name the file, not the field.
+        what = (
+            "config.json does not load"
+            if isinstance(e, (ConfigJsonInvalid, ConfigJsonTooNew))
+            else ("proxy.allow_remote_update is malformed")
         )
+        return CheckResult(name="Remote admin", status="warn", message=f"{what}, so remote admin is refused ({e})")
     note = "; MAXIM_ALLOW_REMOTE_UPDATE is set and IGNORED (older leaders set it themselves)" if legacy else ""
     if value is True:
         return CheckResult(

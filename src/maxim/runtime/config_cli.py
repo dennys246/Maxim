@@ -107,6 +107,14 @@ def _print_usage() -> None:
 # ─────────────────────────────────────────────────────────────────────────────
 
 
+def _refused(e: ConfigurationError) -> int:
+    """Print a config refusal and its fix (a config.json that does not validate names `maxim config edit`, D1);
+    exit 2, never a traceback."""
+    fix = getattr(e, "fix_hint", None)
+    print(f"✗ {e}" + (f"\n  → {fix}" if fix else ""), file=sys.stderr)
+    return 2
+
+
 def _cmd_get(argv: list[str]) -> int:
     """``maxim config get [field-path]``."""
     if argv and argv[0] in ("-h", "--help"):
@@ -115,7 +123,10 @@ def _cmd_get(argv: list[str]) -> int:
         print("  field-path (e.g. llm.profile) → print just that field with source")
         return 0
 
-    config = load_config()
+    try:
+        config = load_config()
+    except ConfigurationError as e:
+        return _refused(e)
 
     if not argv:
         return _print_all_fields(config, as_json=False)
@@ -131,8 +142,7 @@ def _cmd_get(argv: list[str]) -> int:
     try:
         value, source = resolve_setting(field_path, config=config)
     except ConfigurationError as e:
-        print(f"✗ {e}", file=sys.stderr)
-        return 2
+        return _refused(e)
 
     print(f"{field_path}: {_format_value(printable_setting(field_path, value))}  [source={source}]")
     return 0
@@ -145,7 +155,10 @@ def _cmd_list(argv: list[str]) -> int:
         return 0
 
     as_json = "--json" in argv
-    config = load_config()
+    try:
+        config = load_config()
+    except ConfigurationError as e:
+        return _refused(e)
     return _print_all_fields(config, as_json=as_json)
 
 
@@ -243,8 +256,7 @@ def _cmd_set(argv: list[str]) -> int:
         try:
             unset_field(field_path)
         except ConfigurationError as e:
-            print(f"✗ {e}", file=sys.stderr)
-            return 2
+            return _refused(e)
         except OSError as e:
             print(f"✗ failed to write config: {e}", file=sys.stderr)
             return 1
@@ -254,8 +266,7 @@ def _cmd_set(argv: list[str]) -> int:
     try:
         set_field(field_path, raw_value)
     except ConfigurationError as e:
-        print(f"✗ {e}", file=sys.stderr)
-        return 2
+        return _refused(e)
     except OSError as e:
         print(f"✗ failed to write config: {e}", file=sys.stderr)
         return 1
@@ -280,8 +291,7 @@ def _cmd_unset(argv: list[str]) -> int:
     try:
         unset_field(field_path)
     except ConfigurationError as e:
-        print(f"✗ {e}", file=sys.stderr)
-        return 2
+        return _refused(e)
     except OSError as e:
         print(f"✗ failed to write config: {e}", file=sys.stderr)
         return 1
@@ -338,7 +348,7 @@ def _cmd_edit(argv: list[str]) -> int:
     except ConfigurationError as e:
         print(
             f"⚠ saved, but the file has a validation error:\n  {e}\n"
-            f"Fix it via `maxim config edit` again or `maxim config set`.",
+            f"Fix it with `maxim config edit` again: until it loads, every run refuses it.",
             file=sys.stderr,
         )
         return 2

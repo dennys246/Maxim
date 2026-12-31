@@ -155,9 +155,10 @@ _LEGACY_API_AGENT_DIR = "sessions"
 def _engage_offline() -> None:
     """Engage the offline latch when config.json sets ``llm.offline`` (#1315 item 10, §6 "Startup order"): the first
     statement of every verb that builds a run, so no subprocess or socket comes before it."""
-    from maxim.runtime.config_loader import engage_offline_if_configured
+    from maxim.runtime.config_loader import engage_offline_if_configured, require_loadable_config
 
     engage_offline_if_configured()
+    require_loadable_config()  # a config.json that does not load refuses here, before the verb reads any of it (D1)
 
 
 def _api_home(home_dir: str | None) -> str:

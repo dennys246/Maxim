@@ -1057,15 +1057,13 @@ def llm_switched_off() -> bool:
 def cloud_switch() -> bool | None:
     """The operator's cloud switch, ``cloud.enabled`` from env, then config.json; ``None`` when neither sets it. A value
     that cannot be read as a boolean is off, with a warning: it must not open a billed path (#2043)."""
-    from maxim.exceptions import ConfigDirUnreadable, ConfigurationError
-    from maxim.runtime.config_loader import get_config, resolve_setting
+    from maxim.exceptions import ConfigDirUnreadable, ConfigJsonInvalid, ConfigJsonTooNew, ConfigurationError
+    from maxim.runtime.config_loader import resolve_setting
 
     try:
         value, source = resolve_setting("cloud.enabled")
-        if source == "default":
-            get_config()  # resolve_setting reads a config.json that does not load as "nothing set"
-    except ConfigDirUnreadable:
-        raise
+    except (ConfigDirUnreadable, ConfigJsonInvalid, ConfigJsonTooNew):
+        raise  # the whole file does not load: its own refusal, not a switch read as off (D1)
     except (ConfigurationError, OSError) as e:
         spelled = _as_bool(os.getenv("MAXIM_LLM_CLOUD_ENABLED"))  # y / n, which the config layer does not take
         if spelled is not None:
@@ -1145,8 +1143,14 @@ def with_cloud_settings(llm_config: LLMConfig) -> LLMConfig:
     - ``cloud.session_budget_usd`` sets the cap when env or config.json names one, else llm.json's
       ``routing.max_session_cost`` or the router's default applies. 0 means no cap. An unreadable value raises
       ``CloudBudgetInvalid``: a spend cap is never guessed."""
-    from maxim.exceptions import CloudBudgetInvalid, ConfigDirUnreadable, ConfigurationError
-    from maxim.runtime.config_loader import get_config, resolve_setting
+    from maxim.exceptions import (
+        CloudBudgetInvalid,
+        ConfigDirUnreadable,
+        ConfigJsonInvalid,
+        ConfigJsonTooNew,
+        ConfigurationError,
+    )
+    from maxim.runtime.config_loader import resolve_setting
 
     if not llm_config.cloud_enabled:
         return llm_config
@@ -1157,10 +1161,8 @@ def with_cloud_settings(llm_config: LLMConfig) -> LLMConfig:
     routing = dict(llm_config.routing or {})
     try:
         budget, source = resolve_setting("cloud.session_budget_usd")
-        if source == "default":
-            get_config()  # a cap in a config.json that does not load must not turn into the default
-    except ConfigDirUnreadable:
-        raise
+    except (ConfigDirUnreadable, ConfigJsonInvalid, ConfigJsonTooNew):
+        raise  # the whole file does not load: its own refusal, not a bad cap (D1)
     except (ConfigurationError, OSError) as e:
         raise CloudBudgetInvalid(str(e)) from e
     if source != "default":

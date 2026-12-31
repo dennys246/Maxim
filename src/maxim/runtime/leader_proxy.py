@@ -113,10 +113,14 @@ def _remote_update_allowed() -> bool:
     ``setdefault``-ed the legacy ``MAXIM_ALLOW_REMOTE_UPDATE``, which is now
     ignored (:func:`_warn_legacy_remote_update_env`). A malformed value fails closed.
     """
+    from maxim.exceptions import ConfigJsonInvalid, ConfigJsonTooNew
     from maxim.runtime.config_loader import ConfigurationError, resolve_setting
 
     try:
         value, _source = resolve_setting("proxy.allow_remote_update")
+    except (ConfigJsonInvalid, ConfigJsonTooNew) as e:  # the whole file, not this setting (D1)
+        logger.warning("remote update refused: config.json does not load (%s)", e)
+        return False
     except ConfigurationError as e:
         logger.warning("remote update refused: proxy.allow_remote_update is malformed (%s)", e)
         return False

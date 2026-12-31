@@ -1223,6 +1223,35 @@ def _runtime_mode_switch_allowed(requested: str, *, current_operational: str, gr
     return True
 
 
+def _dispatch_subcommands(raw_argv: list[str]) -> int | None:
+    """Refuse a config.json that does not load (:func:`_require_loadable_config_json`), then route the tool and
+    hivemind subcommands; None if ``raw_argv`` names neither (moved out of ``_main_impl`` for rule T, D1)."""
+    _require_loadable_config_json(raw_argv)
+    _tool_rc = _dispatch_tool_cli(raw_argv)
+    if _tool_rc is not None:
+        return _tool_rc
+    return _dispatch_hivemind_cli(raw_argv)
+
+
+# The commands that repair or report a config.json that does not load: they run against it (D1).
+_CONFIG_REPAIR_COMMANDS = ("doctor", "config")
+
+
+def _require_loadable_config_json(raw_argv: Sequence[str]) -> None:
+    """Refuse a config.json that does not load before any command but the repair ones acts on it (D1, owner
+    decisions 2026-12-30): every run mode, ``serve``, ``roy run`` and every other subcommand. A file that fails
+    validation raises ``ConfigJsonInvalid`` and a newer major format ``ConfigJsonTooNew`` (``CONFIG_REFUSALS``:
+    ``_main_guarded`` exits 2 naming the fix). ``maxim doctor``, ``maxim config ...`` and ``--help``/``--version``
+    still run."""
+    if raw_argv and raw_argv[0] in _CONFIG_REPAIR_COMMANDS:
+        return
+    if any(a in ("-h", "--help", "--version") for a in raw_argv):
+        return
+    from maxim.runtime.config_loader import require_loadable_config
+
+    require_loadable_config()
+
+
 def _require_valid_model_config() -> None:
     """Refuse a broken model config before any run mode starts (``CONFIG_REFUSALS``; ``_main_guarded`` exits 2).
 
@@ -1776,7 +1805,7 @@ def _early_leader_boot() -> int | None:
     that answers without auth) returns 2 with the reason, the role's source and
     the fix (2026-10-14: it used to warn and serve without auth).
     """
-    from maxim.exceptions import SECURITY_REFUSALS, LeaderRefusal
+    from maxim.exceptions import CONFIG_REFUSALS, SECURITY_REFUSALS, LeaderRefusal
 
     detected_role = None
     try:
@@ -1803,6 +1832,8 @@ def _early_leader_boot() -> int | None:
         return 2
     except SECURITY_REFUSALS:
         raise  # an offline refusal (a refused bind or probe): cli.main says why and exits 2, not "port conflict" (#1315)
+    except CONFIG_REFUSALS:
+        raise  # a config that cannot be applied (a config.json that does not load, D1): cli.main exits 2 naming the fix
     except Exception as _e:
         # Only surface to operators when role resolved to leader. Solo users
         # should never see leader-boot noise.
@@ -2589,12 +2620,9 @@ def _main_impl(argv: Sequence[str] | None = None) -> int:
 
     # Subcommand dispatch — intercepts positional subcommands before argparse.
     _declare_subcommand_mode(raw_argv)
-    _tool_rc = _dispatch_tool_cli(raw_argv)
-    if _tool_rc is not None:
-        return _tool_rc
-    _hivemind_rc = _dispatch_hivemind_cli(raw_argv)
-    if _hivemind_rc is not None:
-        return _hivemind_rc
+    _subcommand_rc = _dispatch_subcommands(raw_argv)
+    if _subcommand_rc is not None:
+        return _subcommand_rc
     if raw_argv and raw_argv[0] == "config":
         # `maxim config get/set/list/path/edit` — instance-level operator
         # config per config_unification.md C2. The verbs write to

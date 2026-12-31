@@ -591,16 +591,14 @@ def _load_config_at_a_generation(load_config: Any, logger_obj: Any | None) -> tu
     re-projection (#1411). Bounded: after three moves the stamp stays the older generation, which re-projects."""
     from maxim.runtime.config_loader import config_generation
 
+    del logger_obj  # a load that fails raises (D1): nothing here to warn about
     cfg: Any = None
     generation = config_generation()
     for _ in range(3):
         generation = config_generation()
-        try:
-            cfg = load_config()
-        except Exception as e:
-            if logger_obj is not None:
-                logger_obj.warning("Failed to load config.json: %s", e)
-            cfg = None
+        # A config.json that cannot be read, parsed or validated raises, typed: projecting the defaults in its place
+        # ran on a leader URL and settings the operator never chose (D1).
+        cfg = load_config()
         if config_generation() == generation:
             break
     return cfg, generation
@@ -645,8 +643,9 @@ def _apply_lane_config_to_env_locked(logger_obj: Any | None) -> bool:
     # apply_llm_profile_pin): undo our own writes, then project it afresh (#1806 PR 2b-ii delta review)
     if _lane_env_applied or _lane_env_written:
         _undo_lane_env_projection()
-    _lane_env_applied = True
-    _lane_env_generation = config_generation()
+    # Applied only once this projection has its config: a load that raises (D1) leaves it unapplied, so the next
+    # build loads again and refuses again.
+    _lane_env_applied = False
     _lane_env_cfg = None
 
     # Cloud-dispatch escape hatch (Exp 37 fix 2026-06-07): when the harness
@@ -669,8 +668,10 @@ def _apply_lane_config_to_env_locked(logger_obj: Any | None) -> bool:
                 "lane routing. Router will use profile-default backend for each tier.",
                 _os.environ.get("MAXIM_DISABLE_PEER_CONFIG", "").strip().lower(),
             )
+        _lane_env_generation = config_generation()  # read before the read below, so a write during it re-projects
         _lane_env_has_remote = False
         _lane_env_cfg = _config_placements_read(logger_obj)
+        _lane_env_applied = True
         return False
 
     try:
@@ -688,6 +689,7 @@ def _apply_lane_config_to_env_locked(logger_obj: Any | None) -> bool:
     # config.json migration conditions match (config.json absent +
     # peer.yml present + cloudflared absent).
     cfg, _lane_env_generation = _load_config_at_a_generation(load_config, logger_obj)
+    _lane_env_applied = True
     _lane_env_cfg = cfg
     _withdraw_cloud_auto_detect(cfg, logger_obj)
     _project_pin_over_cpu_default(cfg)
@@ -1725,16 +1727,12 @@ def _config_placement_to_runtime(entry: Any, *, where: str) -> ProviderPlacement
 def _warn_cloud_over_leader(log: Any | None, *, profile: str | None, capabilities: Any | None = None) -> None:
     """Say that a saved cloud model can be used instead of the configured leader, unless the caller named the model of
     this build. The rule is ``leader_report.cloud_model_over_leader``."""
-    from maxim.exceptions import ConfigurationError
     from maxim.runtime.config_loader import get_config
     from maxim.runtime.leader_report import cloud_report
 
     if profile:
         return
-    try:
-        config = get_config()
-    except (ConfigurationError, OSError):
-        return  # the config reader reports it
+    config = get_config()  # one that does not load refuses the build (D1), never a build without this warning
     found = cloud_report(config, capabilities)
     if found is not None:
         (log or logging.getLogger(__name__)).warning(
@@ -2518,16 +2516,11 @@ def _restore_persisted_profile(has_peer_config: bool, logger: Any | None) -> Non
 def _config_placements_read(logger_obj: Any | None) -> Any:
     """The config ``_apply_config_placements`` applies, for the restore on the ``MAXIM_DISABLE_PEER_CONFIG`` path,
     which reads none of its own: placements still apply there, so the remembered model must not outrank them
-    (#2075 delta review). None when it does not load, as placements then apply none."""
-    from maxim.exceptions import ConfigurationError
+    (#2075 delta review). A config.json that does not load raises (D1): no placements is not what it says."""
     from maxim.runtime.config_loader import get_config
 
-    try:
-        return get_config()
-    except (ConfigurationError, OSError) as e:
-        if logger_obj is not None:
-            logger_obj.warning("config.json not read for the saved placements: %s", e)
-        return None
+    del logger_obj  # nothing to warn about: a load that fails raises
+    return get_config()
 
 
 def persisted_model_in_use(config: Any | None = None) -> str | None:
@@ -2633,9 +2626,10 @@ def _router_build_preflight(logger: Any | None) -> None:
     such as ``maxim.create.router()`` that never ran ``cli.main``), then :func:`_start_process_services` (#1610),
     :func:`_require_valid_user_profiles` and :func:`_require_valid_llm_routing` (#1601: before a model is downloaded or a
     server spawned)."""
-    from maxim.runtime.config_loader import engage_offline_if_configured
+    from maxim.runtime.config_loader import engage_offline_if_configured, require_loadable_config
 
     engage_offline_if_configured()
+    require_loadable_config()  # a config.json that does not load refuses before any service starts (D1)
     _start_process_services(logger)
     _require_valid_user_profiles()
     _require_valid_llm_routing()
