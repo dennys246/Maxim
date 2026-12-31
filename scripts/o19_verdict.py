@@ -876,7 +876,7 @@ def exp09b_failed_row_problems(exp: str, row: dict, data_root: Path) -> None:
     """A failed 09b row must show why it failed: its copied files are the bytes it names, and from them the attempt is
     incomplete, or the row records a harness error. Else :class:`Refusal`: a finished attempt is not set aside by
     relabelling its row, nor by editing the run's record, command or environment in it. Other edits still can (residual
-    R4), and none of them lets a later attempt support T3-9 unless the row's files are struck out too."""
+    R4), but while the row names files, a failed or unreadable gate still bars every later attempt."""
     session, files = row.get("session_id"), _dict(row.get("files"))
     recorded = [x for x in _list(row.get("complete_problems")) if isinstance(x, str)]
     harness_error = any(not _JUDGE_PROBLEM.match(x) for x in recorded)
@@ -3102,8 +3102,9 @@ def _committed_phase(data_root: Path, row: dict) -> dict:
 def _failed_phase_was_seen(key: str, row: dict) -> bool:
     """Exp 09b (OWNER DECISION 1, 2026-12-30: strict): its one phase leaves an aborted attempt no ``ok`` phase, so the bar
     would never read one. A failed phase whose session files were committed was seen, and is read too; without its
-    report or its log it cannot be judged, which bars."""
-    return experiment_of(key) == "09b" and bool(_dict(row.get("files")))
+    report or its log it cannot be judged, which bars. So was one that timed out (owner, 2026-12-30): it commits no files,
+    but its temporary log could be read before a retry."""
+    return experiment_of(key) == "09b" and (bool(_dict(row.get("files"))) or row.get("timed_out") is True)
 
 
 def _attempt_leak(key: str, label: str, attempt_rows: list[dict], data_root: Path) -> tuple[object, str] | None:

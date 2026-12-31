@@ -249,6 +249,15 @@ def test_an_edited_row_never_sets_a_finished_attempt_aside(tmp_path, monkeypatch
         _judged(rows, d)
 
 
+def test_an_edit_is_reported_even_when_the_row_cannot_be_checked_further(tmp_path, monkeypatch) -> None:
+    def row(r):
+        _fail("C4 session: x")(r)
+        r.update(sim_argv=[], served_model=[1])  # complete_problems raises on this served_model
+
+    with pytest.raises(v.Refusal, match="its row was edited"):
+        _judged(*_campaign(tmp_path, monkeypatch, row=row))
+
+
 def test_a_report_field_named_like_a_provenance_one_is_no_edit(tmp_path, monkeypatch) -> None:
     """The harness copies a provenance field from the provenance alone, so the judge compares it there alone."""
 
@@ -267,12 +276,12 @@ def test_a_failed_row_whose_files_show_why_is_an_aborted_attempt(tmp_path, monke
 
 
 def test_a_recorded_harness_error_is_an_aborted_attempt(tmp_path, monkeypatch) -> None:
-    rows, d = _campaign(tmp_path, monkeypatch, row=_fail("timed out after 10800s"))
+    rows, d = _campaign(tmp_path, monkeypatch, row=_fail("SimRunFailed: exit 1"))
     assert _judged(rows, d)["verdict"] == "ABORT"
 
 
 def test_a_failed_rows_files_are_hashed(tmp_path, monkeypatch) -> None:
-    rows, d = _campaign(tmp_path, monkeypatch, row=_fail("timed out after 10800s"))
+    rows, d = _campaign(tmp_path, monkeypatch, row=_fail("SimRunFailed: exit 1"))
     rows[0]["files"]["report.json"] = OTHER_SHA
     with pytest.raises(v.Refusal, match="SHA-256 differs"):
         _judged(rows, d)
@@ -313,7 +322,7 @@ def test_a_failed_attempts_gates_bar_the_next_one(tmp_path, monkeypatch, bad) ->
 
     def edit(rows, data_dir):
         r, sdir = rows[0], data_dir / rows[0]["session_id"]
-        _fail("timed out after 10800s")(r)
+        _fail("SimRunFailed: exit 1")(r)
         gone = {"no log": [v.RUN_LOG], "no report": ["report.json"], "neither": [v.RUN_LOG, "report.json"]}.get(bad)
         if gone:
             _fail("C1 session: turns 3 < 8")(r)
@@ -332,6 +341,42 @@ def test_a_failed_attempts_gates_bar_the_next_one(tmp_path, monkeypatch, bad) ->
     assert out["deciding_attempt"] == ordered[1]["run_id"]
     status = {None: None, "not met": ["H1", "H4"]}.get(bad, "unjudgeable")
     assert out["within_campaign_leaks"] == ([] if status is None else [[ordered[0]["run_id"], 1, status]])
+
+
+def test_a_timed_out_attempt_bars_the_next_one(tmp_path, monkeypatch) -> None:
+    """Owner, 2026-12-30: it commits no files, but its temporary log could be read before a retry. The row is the
+    harness's own: what ``spawn_phase`` returns when the time limit passes."""
+
+    class Hung:
+        returncode = None
+
+        def poll(self):
+            return self.returncode
+
+        def terminate(self):
+            self.returncode = -15
+
+        def wait(self, timeout=None):
+            return self.returncode
+
+    with monkeypatch.context() as m:
+        m.setattr(h.subprocess, "Popen", lambda *a, **k: Hung())
+        m.setattr(h, "port_accepts", lambda port: False)
+        sdir, report, fields, _log, _console, error = h.spawn_phase(
+            "09b", 0, home=tmp_path, run_id="r" * 32, resume=None, gguf="g", timeout_s=-1, read_served=None
+        )
+    assert sdir is None and report is None and error.startswith("timed out after")
+
+    def edit(rows, data_dir):
+        _fail(error)(rows[0])
+        for gone in ("files", "session_id", "sims"):
+            rows[0].pop(gone)
+        rows[0].update(fields)
+
+    ordered, d = _two_attempts(tmp_path, monkeypatch, "09b", edit=edit)
+    out = v.judge("09b", ordered, d)
+    assert out["deciding_attempt"] == ordered[1]["run_id"]
+    assert out["within_campaign_leaks"] == [[ordered[0]["run_id"], 1, "unjudgeable"]]
 
 
 def test_exp_09s_bar_is_unchanged(tmp_path, monkeypatch) -> None:

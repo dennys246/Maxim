@@ -113,7 +113,8 @@ explains it. A failed row that names no files needs such an error too.
 **The leak bar (OWNER DECISION 1 in the prereg, 2026-12-30: strict).** Today's bar reads only an attempt's leading `ok`
 phases. `09b` has one phase, so a failed attempt has none and is never read: the bar would do nothing. For
 `09b`, the judge reads the gates of any failed attempt that committed session files. One that did not pass, or cannot be
-judged (no report or no log among them), bars every later attempt.
+judged (no report or no log among them), bars every later attempt. So does one that timed out: the harness copies no
+files then and stamps the row `timed_out` (owner, 2026-12-30).
 
 **The FAIL reading (OWNER DECISION 2 in the prereg, 2026-12-30).** The judge computes `mechanism` or `stimulus` beside a FAIL and the
 gate compares it. Only `mechanism` supports BROKEN; no check ties the ledger's token to it (outstanding M44).

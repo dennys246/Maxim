@@ -717,6 +717,7 @@ def spawn_phase(
     fields["returncode"] = proc.returncode
     fields["depends_on"] = _provenance.depends_on(home, before)
     if timed_out:
+        fields["timed_out"] = True  # no session is copied, so the judge of 09b bars on this (_failed_phase_was_seen)
         return None, None, fields, run_log, console, f"timed out after {timeout_s:.0f}s"
     if Path(f"{run_log}.1").exists():
         return None, None, fields, run_log, console, "the run log rotated (MAXIM_LOG_FILE_MAX_BYTES ignored)"
