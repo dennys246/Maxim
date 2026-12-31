@@ -193,6 +193,28 @@ def _review_phase(
     return draft, review, revision_round, review.issues
 
 
+def _end_aborted_research(result: ResearchResult, session_dir: Path, bus: LocalMessageBus) -> None:
+    """Persist and print a research run whose simulation was unusable: no Writer or Reviewer (moved out of
+    :func:`start_research_mode`, #2087, rule T)."""
+    from maxim.simulation.sim_logger import display_summary
+
+    _persist_research_result(
+        result,
+        session_dir,
+        bus,
+        review_issues=[f"Underlying simulation was unusable: {result.finish_reason}"],
+    )
+    display_summary(
+        [
+            "RESEARCH PROTOCOL ABORTED",
+            f"Goal: {result.goal}",
+            f"Simulation finish: {result.finish_reason}",
+            "Writer/reviewer skipped: underlying experiment is not valid evidence",
+            f"Session: {session_dir}",
+        ]
+    )
+
+
 def _run_research_sim(
     *,
     goal: str,
@@ -307,6 +329,8 @@ def start_research_mode(
 
     from maxim.simulation.sim_types import is_simulation_run_failure
 
+    # None named: the served model, which the sim's result holds unless the AUT ran its own (#2087)
+    orchestrator_model = language_model or ("" if aut_model else sim_result.language_model)
     sim_finish_reason = str(sim_result.finish_reason or "")
     if is_simulation_run_failure(sim_finish_reason):
         duration = time.time() - start_time
@@ -315,25 +339,11 @@ def start_research_mode(
             review_verdict="aborted",
             duration_s=duration,
             aut_model=aut_model or "",
-            orchestrator_model=language_model or "",
+            orchestrator_model=orchestrator_model,
             session_id=session_id,
             finish_reason=sim_finish_reason,
         )
-        _persist_research_result(
-            result,
-            session_dir,
-            bus,
-            review_issues=[f"Underlying simulation was unusable: {sim_finish_reason}"],
-        )
-        display_summary(
-            [
-                "RESEARCH PROTOCOL ABORTED",
-                f"Goal: {goal}",
-                f"Simulation finish: {sim_finish_reason}",
-                "Writer/reviewer skipped: underlying experiment is not valid evidence",
-                f"Session: {session_dir}",
-            ]
-        )
+        _end_aborted_research(result, session_dir, bus)
         return result
 
     # Record analysis as an experiment — works for both campaign and non-campaign runs (D-0b fix).
@@ -420,7 +430,7 @@ def start_research_mode(
         duration_s=duration,
         cost_usd=cost,
         aut_model=aut_model or "",
-        orchestrator_model=language_model or "",
+        orchestrator_model=orchestrator_model,
         session_id=session_id,
         finish_reason=sim_finish_reason,
     )

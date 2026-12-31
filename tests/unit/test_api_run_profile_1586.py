@@ -215,8 +215,9 @@ def test_research_hands_its_model_to_its_router_and_its_sim(
 def test_research_with_no_model_resolves_it_like_the_other_verbs(
     monkeypatch: pytest.MonkeyPatch, persisted: str | None
 ) -> None:
-    """No ``model=``: the last chosen one, else ``mistral-7b``; the session's ``llm.profile`` does not decide (owner
-    decision 2026-11-03: research matches run/imagine/campaign)."""
+    """No ``model=`` and no saved placement or leader (those answer first, ``test_api_saved_model_2087.py``): the last
+    chosen one, else ``mistral-7b``; the session's ``llm.profile`` does not decide (owner decision 2026-11-03: research
+    matches run/imagine/campaign)."""
     from maxim import api
 
     monkeypatch.setenv("MAXIM_LLM_PROFILE", OPERATOR)
