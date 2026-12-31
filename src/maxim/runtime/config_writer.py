@@ -995,8 +995,8 @@ def save_leader(
     ``remote_url``, so a leader chosen after a cloud setup was ignored and text kept going to the cloud provider: the
     same write clears what outranks it (:func:`_choices_a_leader_replaces`). With no ``remote_model``, a model saved
     for another leader is cleared too: calls to the new one asked for the old one's model (#2078). The same leader
-    chosen again, to paste a new key, keeps its model. ``before_write`` / ``after_write`` write a setup's key file (the Console's is staged by
-    (:func:`_staged_key_file`)."""
+    chosen again, to paste a new key, keeps its model. ``before_write`` writes a setup's key file and ``after_write``
+    removes the ones it supersedes (the Console's are staged by :func:`_staged_key_file`)."""
 
     def replaced(current: MaximConfig) -> frozenset[str]:
         from maxim.peer.config import same_leader_url
