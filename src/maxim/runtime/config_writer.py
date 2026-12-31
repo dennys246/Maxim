@@ -9,7 +9,7 @@ the caller gate below.
 The IM2 caller gate in ``.github/workflows/test.yml`` enumerates the
 sanctioned callers of ``write_config`` / ``write_migration_seed`` /
 ``_commit_locked`` / ``mutate_config`` / ``set_field`` / ``unset_field`` /
-``save_leader`` / ``save_leader_key`` / ``downgrade_config`` / ``restore_preserved``: the operator-explicit config verbs
+``save_leader`` / ``downgrade_config`` / ``restore_preserved``: the operator-explicit config verbs
 (``config_cli``, ``peer/cli``), the loader's peer.yml migration
 (``write_migration_seed`` only), plus, test-side, each suite that exercises a real
 ``config set`` → ``load_config`` round trip. Test files are listed
@@ -1028,38 +1028,6 @@ def save_leader(
         before_write=before_write,
         after_write=after_write,
     )[1]
-
-
-def save_leader_key(key: str, *, ref: str, leader_url: str, path: Path | None = None) -> Path:
-    """Point the config field ``ref`` (a dot path) at a NEW key file holding ``key`` (``maxim peer key set``), in one
-    atomic write; returns the key file. Staged like the setup verbs (:func:`_staged_key_file`), so a refused or failed
-    write changes nothing. Refuses with :class:`~maxim.exceptions.PeerConfigMismatch` unless the config read under
-    the lock routes the large lane to ``leader_url``.
-    """
-    from maxim.exceptions import PeerConfigMismatch
-    from maxim.peer.config import same_leader_url
-
-    target = path if path is not None else config_path()
-    target.parent.mkdir(parents=True, exist_ok=True)
-    secret_path, write, remove_superseded = _staged_key_file(target.parent, LEADER_KEY_STEM, key.strip())
-
-    def mutator(current: MaximConfig) -> MaximConfig:
-        configured = current.lanes.large.remote_url
-        if not same_leader_url(configured, leader_url):
-            raise PeerConfigMismatch(
-                f"config.json's large lane names {configured or 'no leader'}, peer.yml names {leader_url}; "
-                "nothing was changed."
-            )
-        return _apply_field_to_config(current, ref, str(secret_path))
-
-    mutate_config(
-        mutator,
-        path=path,
-        assigned=frozenset({ref}),
-        before_write=write,
-        after_write=remove_superseded,
-    )
-    return secret_path
 
 
 def _write_secret_ref(secret_path: Path, key: str) -> Path:

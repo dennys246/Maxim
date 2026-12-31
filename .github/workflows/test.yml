@@ -1118,7 +1118,7 @@ jobs:
           # write_mesh_config / mesh_setup.py pattern: operator-
           # explicit one-shot setup verbs only — automatic runtime /
           # admin-API writes to declarative config files are forbidden.
-          CONFIG_WRITER_MATCHES=$(grep -rn --include="*.py" -E "\b(write_config|write_migration_seed|_commit_locked|mutate_config|set_field|unset_field|save_leader|save_leader_key|downgrade_config|restore_preserved)\(" src/maxim/ tests/ \
+          CONFIG_WRITER_MATCHES=$(grep -rn --include="*.py" -E "\b(write_config|write_migration_seed|_commit_locked|mutate_config|set_field|unset_field|save_leader|downgrade_config|restore_preserved)\(" src/maxim/ tests/ \
             | grep -vE "^src/maxim/runtime/config_writer\.py:" \
             | grep -vE "^src/maxim/runtime/config_cli\.py:" \
             | grep -vE "^src/maxim/runtime/config_loader\.py:[0-9]+: +write_migration_seed\(target\)$" \
@@ -1140,7 +1140,7 @@ jobs:
             | grep -vE "^tests/unit/test_leader_report\.py:" \
             || true)
           if [ -n "$CONFIG_WRITER_MATCHES" ]; then
-            echo "ERROR: new caller of config_writer.write_config / write_migration_seed / _commit_locked / mutate_config / set_field / unset_field / save_leader / save_leader_key / downgrade_config / restore_preserved detected (config_unification.md IM2)"
+            echo "ERROR: new caller of config_writer.write_config / write_migration_seed / _commit_locked / mutate_config / set_field / unset_field / save_leader / downgrade_config / restore_preserved detected (config_unification.md IM2)"
             echo "$CONFIG_WRITER_MATCHES"
             exit 1
           fi

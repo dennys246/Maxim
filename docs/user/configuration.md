@@ -76,7 +76,7 @@ Tier names (`large`, `medium`, `small`) are FROZEN at 1.0 per the lane-tier-name
 
 `lanes.<tier>.remote_api_key_ref` accepts **two forms**:
 
-- **File path** (starts with `/` or `~`): the file is read at lane backend construction time. Must be mode 0600. `maxim peer connect`, `maxim peer key set` and the Console's setup write each new key to a new file beside `config.json` and point the reference at it in the same write, so a refused or failed setup leaves the stored key as it was; the file it replaces is removed once the write succeeded, unless another field still names it (a lane that names it keeps the key it had). A reference you set by hand, like the example below, is used as is until a setup or `maxim peer key set` replaces it.
+- **File path** (starts with `/` or `~`): the file is read at lane backend construction time. Must be mode 0600. The canonical leader-key file lives at `~/.config/maxim/api_key`. The Console's mesh and cloud setup write each key to a new key file beside `config.json` and point the reference at it in the same write, so a refused or failed setup leaves the stored key as it was; the file it replaces is removed once the write succeeded, unless another field still names it (a lane that names it keeps the key it had).
 - **Keyring URI** (`keyring:<service>:<account>`): resolved via the system keychain (macOS Keychain, Linux Secret Service). Requires `pip install keyring`.
 
 **Inline plaintext keys are rejected** at `config.json` load time. The cross-confirmed cross-confirmed I-3/IM3 fold from the pre-implementation review: `maxim config set lanes.large.remote_api_key_ref sk-abc123` would cheerfully write mode-0644 plaintext keys to disk. Use a file-path reference instead:
@@ -445,9 +445,9 @@ Cloud dispatch requires `MAXIM_LLM_CLOUD_ENABLED=1`. See the environment variabl
 ```
 ~/.config/maxim/    -- Primary operator config (1.0+)
 ├── config.json     -- Absorbed fields (llm, lanes, cloud, proxy, auto_spawn, data)
-├── mesh_leader_api_key.<random>  -- Leader key a setup wrote (mode 0600, named by remote_api_key_ref)
-├── cloud_<provider>_api_key.<random>  -- Cloud key a setup wrote (mode 0600, named by api_key_ref)
-├── api_key         -- Mesh key file (mode 0600; `peer connect` / `peer key set` copy the leader key here)
+├── api_key         -- Leader API key file (mode 0600, referenced by remote_api_key_ref)
+├── mesh_leader_api_key.<random>  -- Leader key the Console's mesh setup wrote (mode 0600, named by remote_api_key_ref)
+├── cloud_<provider>_api_key.<random>  -- Cloud key the Console's cloud setup wrote (mode 0600, named by api_key_ref)
 ├── peer.yml        -- Back-compat peer config (read-only; new setups write config.json)
 ├── mesh.yml        -- Multi-node topology (Plan 4)
 └── profiles.yml    -- Custom LLM profile catalog

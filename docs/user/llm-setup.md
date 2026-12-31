@@ -793,10 +793,9 @@ maxim tunnel key export     # copy-paste snippets for all shells
 ```bash
 # On the peer machine — paste the key at the hidden prompt:
 maxim peer connect https://maxim.yourdomain.com
-# The key is written to a new key file beside config.json (mode 0600), named
-# by config.json::lanes.large.remote_api_key_ref, then copied to
-# ~/.config/maxim/api_key. Both peer.yml and config.json are dual-written
-# during the 1.x deprecation window.
+# The key is written to ~/.config/maxim/api_key (mode 0600) and referenced
+# from config.json::lanes.large.remote_api_key_ref. Both peer.yml and
+# config.json are dual-written during the 1.x deprecation window.
 ```
 
 `maxim tunnel key export` still prints ready-to-paste snippets for **bash/zsh,

@@ -863,14 +863,6 @@ class PeerYmlMigrationUnavailable(ConfigurationError):
     )
 
 
-class PeerConfigMismatch(ConfigurationError):
-    """``maxim peer key set`` refused: config.json's large lane does not name the leader peer.yml names, so which
-    leader the key is for cannot be told. Checked under the config lock; nothing is written.
-    """
-
-    fix_hint = "Run `maxim peer connect <url>` for the leader you want; it writes both files."
-
-
 class UserProfilesInvalid(ConfigurationError):
     """The user's ``profiles.yml`` cannot be loaded (malformed YAML, a schema error, an unreadable file), so no run
     can know which models it may use (#1315 step 0a).
