@@ -973,7 +973,15 @@ class Maxim(InputHandlerMixin, ConnectionMixin, MovementMixin, VisionStreamMixin
 
 
 if __name__ == "__main__":
+    import sys
+
+    from maxim.exceptions import ConfigurationError
     from maxim.runtime.config_loader import engage_offline_and_require_loadable_config
 
-    engage_offline_and_require_loadable_config()  # first, before any subprocess or socket (#1315 item 10b, D1)
+    try:
+        engage_offline_and_require_loadable_config()  # first, before any subprocess or socket (#1315 item 10b, D1)
+    except ConfigurationError as e:  # the error and its fix, as `maxim` prints them; not a traceback
+        fix = getattr(e, "fix_hint", None)
+        print(f"✗ {e}" + (f"\n  → {fix}" if fix else ""), file=sys.stderr)
+        sys.exit(2)
     conscience = Maxim()

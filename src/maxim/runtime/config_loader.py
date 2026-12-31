@@ -713,9 +713,11 @@ def engage_offline_if_configured() -> bool:
     whether it means offline is unknowable (owner decision V20, 2026-11-03). Returns whether the latch is up."""
     from maxim import _offline
 
+    from maxim.exceptions import ConfigJsonInvalid
+
     data = _read_config_json(config_path())
     if data is not None and not isinstance(data, dict):  # load_config's own refusal, made here before anything runs
-        raise ConfigurationError(f"config.json: root must be a JSON object, got {type(data).__name__}")
+        raise ConfigJsonInvalid(f"config.json: root must be a JSON object, got {type(data).__name__}")
     llm = data.get("llm") if data is not None else None
     if isinstance(llm, dict) and llm.get("offline") is True:
         _offline.engage("llm.offline")
@@ -2291,8 +2293,8 @@ def load_config(path: Path | None = None) -> MaximConfig:
     """Read ``config.json`` from disk, validate, return :class:`MaximConfig`.
 
     Returns a defaults-only :class:`MaximConfig` when the file is
-    missing or empty. Raises :class:`ConfigurationError` when the file
-    cannot be read or parsed (a ``null`` root included),
+    missing or empty. Raises :class:`~maxim.exceptions.ConfigJsonUnreadable`
+    when the file cannot be read or parsed (a ``null`` root included),
     :class:`~maxim.exceptions.ConfigJsonInvalid` when it fails validation,
     and :class:`~maxim.exceptions.ConfigJsonTooNew` on a future-major version.
 

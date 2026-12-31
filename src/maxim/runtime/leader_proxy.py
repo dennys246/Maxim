@@ -671,16 +671,54 @@ def _get_proxy_context_window() -> int | None:
         return value
 
 
+_config_json_check: tuple[tuple[int, int, int] | None, BaseException | None] | None = None
+_config_json_check_lock = threading.Lock()
+
+
+def _require_config_json_loads() -> None:
+    """Raise config.json's own refusal (``CONFIG_JSON_UNLOADABLE``) when the file on disk does not load now (D1).
+
+    The admission gate asks before each inference request, so a hand edit that leaves the file invalid after the
+    leader started fails the next request closed instead of serving on a window the file no longer states. The file
+    is validated again only when its mtime, size or inode moves: an unchanged file costs one ``stat``. Nothing else
+    is cached from the read: the window keeps its own resolution (:func:`_get_proxy_context_window`).
+    """
+    global _config_json_check
+    from maxim.exceptions import CONFIG_JSON_UNLOADABLE
+    from maxim.runtime.config_loader import config_path, load_config
+
+    path = config_path()
+    try:
+        st = path.stat()
+        key: tuple[int, int, int] | None = (st.st_mtime_ns, st.st_size, st.st_ino)
+    except OSError:
+        key = None  # absent or unstatable: load_config answers (defaults for an absent file, its typed error else)
+    with _config_json_check_lock:
+        if _config_json_check is None or _config_json_check[0] != key:
+            error: BaseException | None = None
+            try:
+                load_config(path)
+            except CONFIG_JSON_UNLOADABLE as e:
+                error = e  # recorded, and raised below on every request until the file changes
+            _config_json_check = (key, error)
+        error = _config_json_check[1]
+    if error is not None:
+        raise error.with_traceback(None)
+
+
 def _reset_proxy_context_window_cache_for_test() -> None:
     """Test helper: clear the cached context-window resolution.
 
     Production code never calls this. The autouse env-scrub fixture in
     ``tests/conftest.py`` invokes it so per-test env-var changes to
-    ``MAXIM_LLM_N_CTX`` actually take effect.
+    ``MAXIM_LLM_N_CTX`` actually take effect. Clears the config.json check
+    (:func:`_require_config_json_loads`) too.
     """
-    global _proxy_context_window_state
+    global _proxy_context_window_state, _config_json_check
     with _proxy_context_window_lock:
         _proxy_context_window_state = (False, None)
+    with _config_json_check_lock:
+        _config_json_check = None
 
 
 def _check_context_admission(
@@ -2103,6 +2141,7 @@ class _ProxyHandler(BaseHTTPRequestHandler):
         from maxim.exceptions import CONFIG_JSON_UNLOADABLE
 
         try:
+            _require_config_json_loads()
             n_ctx = _get_proxy_context_window()
         except CONFIG_JSON_UNLOADABLE as exc:
             # Not "no context window configured": the gate cannot know it, so the request fails closed (D1).

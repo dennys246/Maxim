@@ -1015,10 +1015,11 @@ class ConfigJsonInvalid(InvalidConfigError):
 
     Raised by ``runtime/config_loader.py::load_config`` for every failure of the validation step, so every reader
     sees it: before this class a run that read config through a fallback (``resolve_setting`` without a config, the
-    lane projection) silently ran on the built-in defaults, settings the operator never chose. A file that
-    cannot be read or parsed keeps its own error (``cli.main`` refuses it first, V20), and so does a newer major
-    format (:class:`ConfigJsonTooNew`). In :data:`CONFIG_REFUSALS`, so every run mode refuses it with exit 2.
-    ``maxim config edit`` and ``maxim doctor`` still run against such a file.
+    lane projection) silently ran on the built-in defaults, settings the operator never chose. A root that is not a
+    JSON object raises it too. A file that cannot be read or parsed raises :class:`ConfigJsonUnreadable`, and a newer
+    major format :class:`ConfigJsonTooNew`. In :data:`CONFIG_REFUSALS`, so every run mode refuses it with exit 2.
+    ``maxim config edit`` and ``maxim doctor`` still run against a file whose root is an object; ``cli.main`` refuses
+    any other root first (V20), as it does a file that cannot be parsed.
     """
 
     fix_hint = "Run `maxim config edit` to fix the setting named above, then `maxim doctor` to check it."
@@ -1264,7 +1265,7 @@ CONFIG_REFUSALS: tuple[type[BaseException], ...] = (
     CloudBudgetInvalid,
 )
 """A model config that cannot be applied as written (#1601; a cloud lane no call uses, #1781; a spend cap, #2043; a config.json that
-fails validation or is a newer major format, D1). Each class carries a
+cannot be read or parsed, fails validation or is a newer major format, D1). Each class carries a
 static ``fix_hint`` and an ``event`` (the CLI's warning event name, read by ``cli._main_guarded``). It is not an outage, so it never degrades to "run
 without the LLM": a broad handler around starting or building the LLM re-raises it through :data:`RUN_REFUSALS`."""
 

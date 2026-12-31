@@ -10,7 +10,8 @@
     refuse and name the fix. A top-level `maxim --help` still prints.
   - A file that is not JSON, holds a bare `null`, has an integer too long to read or nests too deeply is reported
     as unreadable (`maxim` already refused to start on those), not read as no config.
-  - A leader proxy whose `config.json` stops loading refuses inference requests (HTTP 503) instead of turning its
-    context-window check off.
+  - A running leader proxy whose `config.json` is edited so it no longer loads refuses the next inference request
+    (HTTP 503), and every one after until the file loads again, instead of serving on settings the file no longer
+    states or turning its context-window check off.
   - **Migration:** run `maxim doctor`. If it reports config.json, run `maxim config edit` and fix (or remove) the
     setting it names; runs start again once the file validates.

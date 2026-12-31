@@ -328,16 +328,12 @@ def preserved_path(target: Path | None = None) -> Path:
 
 def _read_raw_config(target: Path) -> dict[str, Any] | None:
     """The config file as raw JSON (None when absent or empty); the loader's own read would drop what
-    this build does not know, which is exactly what #974 must see."""
-    if not target.is_file():
-        return None
-    text = target.read_text(encoding="utf-8").strip()
-    if not text:
-        return None
-    try:
-        data = json.loads(text)
-    except json.JSONDecodeError as e:
-        raise ConfigurationError(f"config.json: invalid JSON at {target}: {e.msg}") from e
+    this build does not know, which is exactly what #974 must see. Parsed by the loader's own read
+    (``config_loader._read_config_json``), so a file that cannot be read or parsed raises the same typed
+    ``ConfigJsonUnreadable``, with its fix, as every other reader of it (D1)."""
+    from maxim.runtime.config_loader import _read_config_json
+
+    data = _read_config_json(target)
     return data if isinstance(data, dict) else None
 
 

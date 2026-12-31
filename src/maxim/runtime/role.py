@@ -365,24 +365,19 @@ def detect_and_apply_role(argv: list[str] | None = None) -> Role:
     """Combined detect + export + log. Call once from ``cli.py::main``."""
     role, source = detect_role(argv)
     apply_role(role, source)
-    if _config_json_loads():
-        migrate_persisted_model_file(role)
-    else:
-        # Only the repair commands (doctor, config) get here with such a file: every other command refused first
-        # (D1). A role reached by falling past it renames or deletes nothing.
-        logger.info("role: legacy model-file migration skipped: config.json does not load")
+    migrate_persisted_model_file(role)
     _emit_role_divergence_compat_event()
     return role
 
 
 def _config_json_loads() -> bool:
     """Whether config.json loads (absent counts as loading: it means the defaults). The CLI refused before any other
-    command reached role detection with one that does not (D1)."""
+    command reached role detection with one that does not (D1); the cached config its gate loaded answers."""
     from maxim.exceptions import CONFIG_JSON_UNLOADABLE, ConfigDirUnreadable
-    from maxim.runtime.config_loader import load_config
+    from maxim.runtime.config_loader import get_config
 
     try:
-        load_config()
+        get_config()
     except ConfigDirUnreadable:
         raise  # its own refusal, rendered by cli.main (#1403)
     except CONFIG_JSON_UNLOADABLE:
@@ -431,7 +426,14 @@ def migrate_persisted_model_file(role: Role) -> None:
     filesystem error during migration is operationally significant.
     Fix #5 (R2 review): checks ``new_path.exists()`` before rename so
     an existing role-specific file is never silently clobbered.
+
+    Renames or deletes nothing while config.json does not load (D1, owner decision Q5): the role was then reached by
+    falling past the file's own, so filing the model memory under it could be wrong. Checked here, not at a caller,
+    so every path that migrates (role detection, ``llm_server``'s lazy first read) keeps the rule.
     """
+    if not _config_json_loads():
+        logger.info("role: legacy model-file migration skipped: config.json does not load")
+        return
     try:
         from maxim.utils.paths import resolve_user_state
 

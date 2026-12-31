@@ -216,6 +216,26 @@ def test_a_malformed_format_version_prints_the_fix_on_every_config_verb(
     assert "maxim config edit" in err
 
 
+@pytest.mark.parametrize(
+    "content",
+    [b"{not json", b"[" * 100_000, b'{"llm": {"n_ctx": ' + b"9" * 5000 + b"}}", b'{"x": "\xff\xfe"}'],
+    ids=["bad-json", "deep-nesting", "huge-integer", "not-utf8"],
+)
+@pytest.mark.parametrize("argv", [["set", "llm.n_ctx", "4096"], ["unset", "llm.n_ctx"]])
+def test_a_config_write_on_a_file_that_cannot_be_parsed_prints_the_fix(
+    content: bytes, argv: list[str], capsys: pytest.CaptureFixture[str]
+) -> None:
+    from maxim.runtime.config_cli import run_config_subcommand
+
+    path = config_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(content)
+    assert run_config_subcommand(argv) == 2
+    err = capsys.readouterr().err
+    assert "Fix or remove the file" in err
+    assert path.read_bytes() == content
+
+
 def test_config_edit_still_runs_and_names_itself_as_the_fix(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -373,6 +393,24 @@ def test_role_detection_for_a_repair_command_migrates_nothing() -> None:
     assert sorted(x.name for x in legacy.parent.iterdir()) == ["active_llm_model.txt"]
 
 
+def test_no_path_migrates_the_model_file_while_config_json_does_not_load(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Doctor's model rows read the remembered model through ``llm_server``'s lazy first read, which migrates too:
+    the rule lives in the migration itself, so that path renames nothing either (owner decision Q5)."""
+    from maxim.runtime import llm_server
+    from maxim.runtime.lane_backends import persisted_model_in_use
+    from maxim.runtime.role import detect_and_apply_role
+    from maxim.utils.paths import resolve_user_state
+
+    _write({"_format_version": "1.2", "role": "leader", "llm": {"n_ctx": "lots"}})
+    legacy = resolve_user_state("util/active_llm_model.txt")
+    legacy.parent.mkdir(parents=True, exist_ok=True)
+    legacy.write_text("some-model\n", encoding="utf-8")
+    monkeypatch.setattr(llm_server, "_LAZY_MIGRATION_DONE", False)
+    detect_and_apply_role(["doctor"])
+    persisted_model_in_use()
+    assert sorted(x.name for x in legacy.parent.iterdir()) == ["active_llm_model.txt"]
+
+
 # ─── doctor reports, never refuses ──────────────────────────────────────────
 
 
@@ -400,36 +438,53 @@ def test_diagnose_reports_the_file_instead_of_refusing(monkeypatch: pytest.Monke
 
 
 def test_proxy_admission_fails_closed_when_config_json_stops_loading(monkeypatch: pytest.MonkeyPatch) -> None:
-    """A hand edit after start: the cached config the startup gate validated keeps serving the last good window.
-    When that config is not cached (the first read after a write invalidated it), the gate cannot know the window:
-    the request is refused (503), nothing is cached, and doctor says config.json does not load."""
+    """A hand edit after start that leaves config.json invalid: the next proxied inference request is refused (503)
+    with no cache reset, the window's own cache is untouched, doctor says the file does not load, and once the file
+    is fixed requests are admitted again."""
     from maxim.doctor.checks import _check_proxy_context_admission
     from maxim.runtime import leader_proxy as lp
-
-    monkeypatch.delenv("MAXIM_PROXY_CONTEXT_ADMISSION", raising=False)
-    path = _write({"_format_version": "1.2", "llm": {"n_ctx": 8192}})
     from maxim.runtime.config_loader import get_config
 
+    monkeypatch.delenv("MAXIM_PROXY_CONTEXT_ADMISSION", raising=False)
+    good = {"_format_version": "1.2", "llm": {"n_ctx": 8192}}
+    path = _write(good)
     get_config()  # the startup gate's load
-    path.write_text(json.dumps(_INVALID), encoding="utf-8")  # the hand edit
-    assert lp._get_proxy_context_window() == 8192  # the last good config, never the defaults
-    lp._reset_proxy_context_window_cache_for_test()
-
-    reset_config_cache()  # not cached any more: the next read meets the invalid file
     sent: list[tuple[int, object]] = []
 
     class _Handler:
         def _send_json(self, status: int, payload: object) -> None:
             sent.append((status, payload))
 
-    refused = lp._ProxyHandler._refused_oversize(
-        _Handler(), b'{"prompt": "x"}', lp._RequestTarget("/v1/completions", ""), "req-1", "127.0.0.1", 0.0
-    )
-    assert refused is True
-    assert [status for status, _ in sent] == [503]
-    assert lp._proxy_context_window_state == (False, None)  # nothing cached: a fixed file is read on the next request
+    def request() -> bool:
+        return lp._ProxyHandler._refused_oversize(
+            _Handler(), b'{"prompt": "x"}', lp._RequestTarget("/v1/completions", ""), "req-1", "127.0.0.1", 0.0
+        )
+
+    assert request() is False  # a valid file: admitted
+    assert lp._proxy_context_window_state == (True, 8192)
+
+    path.write_text(json.dumps(_INVALID), encoding="utf-8")  # the hand edit; nothing resets any cache
+    for _ in range(2):
+        assert request() is True
+    assert [status for status, _ in sent] == [503, 503]
+    assert lp._proxy_context_window_state == (True, 8192)  # the failure cached nothing
+    reset_config_cache()  # `maxim doctor` is its own process: it has no cached config, it reads the file
     rows = _check_proxy_context_admission()
     assert rows and rows[0].status == "fail" and "config.json does not load" in rows[0].message
+
+    path.write_text(json.dumps(good) + "\n", encoding="utf-8")  # fixed (a different size, so the check re-reads)
+    assert request() is False
+
+
+@pytest.mark.parametrize("root", ["[]", "42", '"x"'])
+def test_a_root_that_is_not_an_object_is_the_same_refusal_at_every_entry(root: str) -> None:
+    from maxim.runtime.config_loader import engage_offline_and_require_loadable_config
+
+    _write(root)
+    for step in (load_config, engage_offline_and_require_loadable_config):
+        with pytest.raises(ConfigJsonInvalid) as raised:
+            step()
+        assert isinstance(raised.value, CONFIG_REFUSALS)
 
 
 # ─── module entry points ────────────────────────────────────────────────────
@@ -460,7 +515,8 @@ def test_the_robot_module_entry_runs_the_shared_startup_step() -> None:
     source = inspect.getsource(selfy)
     main_block = source[source.index('if __name__ == "__main__":') :]
     first_call = main_block.index("engage_offline_and_require_loadable_config()")
-    assert first_call < main_block.index("Maxim()")
+    assert first_call < main_block.index("except ConfigurationError") < main_block.index("sys.exit(2)")
+    assert main_block.index("sys.exit(2)") < main_block.index("Maxim()")  # the error and its fix, never a traceback
 
 
 # ─── readers that used to fall back on a file that does not load ─────────────
@@ -523,7 +579,7 @@ def test_doctors_remote_admin_row_names_the_file_not_the_setting(monkeypatch: py
     monkeypatch.setattr(role, "resolved_role", lambda *a, **k: ("leader", "test"))
     _write(_INVALID)
     row = checks.check_remote_admin()
-    assert row.status == "warn"
+    assert row.status == "fail"  # the whole file, as the other rows report it
     assert "config.json does not load" in row.message
     assert "is malformed" not in row.message
 
