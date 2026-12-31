@@ -13,6 +13,9 @@ from __future__ import annotations
 from maxim.runtime.config_loader import non_default_paths
 
 import logging
+import os
+import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -168,7 +171,7 @@ class TestAutoMigration:
         """Post-implementation Executor I2 fold: the
         ``_migration_attempted`` flag is set AFTER successful write,
         not before. A transient write failure (mocked here as
-        write_config raising OSError) leaves the flag unset so a
+        the config write raising OSError) leaves the flag unset so a
         subsequent load_config call retries the migration. Pre-fold
         the flag was set BEFORE the work, permanently skipping
         migration for the rest of the process after a one-off failure.
@@ -178,22 +181,12 @@ class TestAutoMigration:
         # First call: fail the write
         from maxim.runtime import config_writer
 
-        call_count = {"n": 0}
+        _real_atomic = config_writer.atomic_write_json
 
-        def fake_write_config(cfg, path=None, *, explicit):
-            call_count["n"] += 1
-            if call_count["n"] == 1:
-                raise OSError("simulated disk full")
-            return (
-                config_writer.write_config.__wrapped__(cfg, path=path, explicit=explicit)
-                if hasattr(config_writer.write_config, "__wrapped__")
-                else _real_write_config(cfg, path=path, explicit=explicit)
-            )
+        def failing_atomic(*a, **kw):
+            raise OSError("simulated disk full")
 
-        # Cleaner approach: monkey just the first call
-        from maxim.runtime.config_writer import write_config as _real_write_config
-
-        monkeypatch.setattr("maxim.runtime.config_writer.write_config", fake_write_config)
+        monkeypatch.setattr(config_writer, "atomic_write_json", failing_atomic)
 
         with caplog.at_level(logging.WARNING, logger="maxim.runtime.config_loader"):
             cfg = load_config()
@@ -204,7 +197,7 @@ class TestAutoMigration:
 
         # Second call (with the real writer restored) MUST retry the
         # migration — the flag was not set by the failed attempt.
-        monkeypatch.setattr("maxim.runtime.config_writer.write_config", _real_write_config)
+        monkeypatch.setattr(config_writer, "atomic_write_json", _real_atomic)
         cfg2 = load_config()
         assert cfg2.role == "peer"
         assert cfg2.lanes.large.remote_url == "http://leader.example.com/v1"
@@ -215,156 +208,252 @@ class TestAutoMigration:
 # ─────────────────────────────────────────────────────────────────────────────
 
 
-@pytest.mark.timeout(120)  # the in-process tests would otherwise hang the suite on a regression
-class TestNoWriteUnderTheConfigLock:
-    """A config writer's first access on an unmigrated peer.yml machine hung forever: ``mutate_config`` took the
-    config file lock, then read through ``load_config``, whose peer.yml migration called ``write_config``, which
-    took a SECOND lock on the same path and (flock on a new descriptor) waited on the first. The migration now runs
-    before the lock and the read under it never migrates."""
+def _run_child(home: Path, code: str, *args: str, timeout: float = 60) -> subprocess.CompletedProcess:
+    """Run ``code`` in a fresh interpreter on ``home`` with this checkout's maxim. A child, so a regression that hangs
+    on the config lock fails on the timeout instead of blocking the suite's process."""
+    import maxim
 
-    _CHILD = (
+    env = {
+        "HOME": str(home),
+        "XDG_CONFIG_HOME": str(home),
+        "TMPDIR": os.environ.get("TMPDIR", "/tmp"),
+        "PATH": "/usr/bin:/bin",
+        "PYTHONPATH": str(Path(maxim.__file__).resolve().parents[1]),  # this checkout's maxim, not an install
+        **isolation_env(),
+    }
+    try:
+        return subprocess.run(
+            [sys.executable, "-c", code, *args], env=env, capture_output=True, text=True, timeout=timeout, check=False
+        )
+    except subprocess.TimeoutExpired:
+        pytest.fail("the child hung: a config write waited on its own config lock")
+
+
+class TestTheMigrationFollowsTheWriterLock:
+    """The peer.yml migration as part of the config writer's lock discipline.
+
+    It hung a config write whose first config access was the write: ``mutate_config`` held the config file lock and
+    read through ``load_config``, whose migration wrote through ``write_config``, a second lock on the same path. And
+    its write was a check-then-overwrite outside the lock, so a migration could wipe a config another writer had just
+    committed. Now a write starts from the migration's seed under its own lock (one file), a read writes the migration
+    create-only under the lock, and a nested take of the lock raises ``ConfigLockHeld``."""
+
+    _WRITE = (
         "import sys\n"
+        "from dataclasses import replace\n"
         "from maxim.runtime import config_writer\n"
         "from maxim.runtime.config_loader import load_config\n"
-        "if sys.argv[1] == 'mutate':\n"
-        "    from dataclasses import replace\n"
-        "    config_writer.mutate_config(lambda c: replace(c, llm=replace(c.llm, n_ctx=8192)),"
+        "verb = sys.argv[1]\n"
+        "if verb == 'mutate':\n"
+        "    config_writer.mutate_config(lambda c: replace(c, llm=replace(c.llm, n_ctx=6144)),"
         " assigned=frozenset({'llm.n_ctx'}))\n"
-        "else:\n"
-        "    config_writer.set_field('llm.n_ctx', '8192')\n"
+        "elif verb == 'set_field':\n"
+        "    config_writer.set_field('llm.n_ctx', '6144')\n"
         "cfg = load_config()\n"
         "print(cfg.role, cfg.lanes.large.remote_url, cfg.llm.n_ctx)\n"
     )
 
-    @pytest.mark.parametrize("verb", ["mutate", "set_field"])
-    def test_a_first_write_on_an_unmigrated_peer_yml_finishes_and_keeps_the_leader(self, fake_home, verb):
-        """A child process, so the old hang fails on the timeout instead of leaving a thread blocked on a lock in
-        the suite's process. The migrated leader fields must survive the write: the migration runs first, and the
-        write's read sees its file."""
-        import os
-        import subprocess
-        import sys
+    @pytest.mark.parametrize(
+        ("verb", "expected"),
+        [
+            ("mutate", ["peer", "http://leader.example.com/v1", "6144"]),
+            ("set_field", ["peer", "http://leader.example.com/v1", "6144"]),
+        ],
+    )
+    def test_a_first_write_on_an_unmigrated_peer_yml_finishes_and_keeps_the_leader(self, fake_home, verb, expected):
+        _write_peer_yml(fake_home)
+        done = _run_child(fake_home, self._WRITE, verb)
+        assert done.returncode == 0, done.stderr
+        assert done.stdout.split()[-3:] == expected, done.stdout
 
-        import maxim
+    def test_the_migrated_write_is_one_atomic_write_with_its_format_version(self, fake_home):
+        """The migration and the write land as ONE ``atomic_write_json`` of a ``_format_version``-stamped file."""
+        _write_peer_yml(fake_home)
+        code = (
+            "import json\n"
+            "from maxim.runtime import config_writer as cw\n"
+            "from maxim.runtime.config_loader import config_path\n"
+            "written = []\n"
+            "real = cw.atomic_write_json\n"
+            "def atomic(path, payload, *a, **kw):\n"
+            "    written.append(str(path))\n"
+            "    return real(path, payload, *a, **kw)\n"
+            "cw.atomic_write_json = atomic\n"
+            "cw.set_field('llm.n_ctx', '6144')\n"
+            "data = json.loads(config_path().read_text())\n"
+            "assert written == [str(config_path())], written\n"
+            "assert data['_format_version'] == cw.CONFIG_FORMAT_VERSION, data\n"
+            "assert data['role'] == 'peer' and data['llm']['n_ctx'] == 6144, data\n"
+            "assert data['lanes']['large']['remote_url'] == 'http://leader.example.com/v1', data\n"
+            "print('ok')\n"
+        )
+        done = _run_child(fake_home, code)
+        assert done.returncode == 0, done.stderr
+        assert done.stdout.strip() == "ok"
+
+    def test_a_nested_config_lock_raises_instead_of_hanging(self, fake_home):
+        """Any config write, or a ``load_config``, reached while this thread holds the config lock raises
+        ``ConfigLockHeld``, whether or not a migration is owed: a regression is loud on every path, not only on a
+        peer.yml machine whose migration failed."""
+        code = (
+            "from dataclasses import replace\n"
+            "from maxim.exceptions import ConfigLockHeld\n"
+            "from maxim.runtime import config_writer as cw\n"
+            "from maxim.runtime.config_loader import config_path, load_config\n"
+            "cw.set_field('llm.n_ctx', '4096')\n"
+            "before = config_path().read_text()\n"
+            "inner = {\n"
+            "    'write_config': lambda c: cw.write_config(c, explicit=frozenset()),\n"
+            "    'set_field': lambda c: cw.set_field('llm.n_ctx', '2048'),\n"
+            "    'load_config': lambda c: load_config(),\n"
+            "}\n"
+            "for name, call in inner.items():\n"
+            "    def mutator(c, call=call):\n"
+            "        call(c)\n"
+            "        return replace(c, llm=replace(c.llm, n_ctx=6144))\n"
+            "    try:\n"
+            "        cw.mutate_config(mutator, assigned=frozenset({'llm.n_ctx'}))\n"
+            "    except ConfigLockHeld:\n"
+            "        print(name, 'refused')\n"
+            "    assert config_path().read_text() == before, name\n"
+            "cw.set_field('llm.n_ctx', '1024')\n"
+            "print('after', load_config().llm.n_ctx)\n"
+        )
+        done = _run_child(fake_home, code)
+        assert done.returncode == 0, done.stderr
+        assert done.stdout.split("\n")[:4] == [
+            "write_config refused",
+            "set_field refused",
+            "load_config refused",
+            "after 1024",
+        ], done.stdout
+
+    def test_a_read_side_migration_never_overwrites_a_write_committed_in_between(self, fake_home, monkeypatch):
+        """In one process: a first ``load_config`` decides the migration is owed, then a ``set_field`` commits
+        (migrating the leader in the same write), then the read's migration writes. It must find the file present
+        under the lock and write nothing: a blind overwrite drops the committed n_ctx."""
+        import threading
+
+        from maxim.runtime import config_writer as cw
 
         _write_peer_yml(fake_home)
+        checked, go = threading.Event(), threading.Event()
+        real = cw.write_migration_seed
+
+        def paused(target):
+            checked.set()
+            assert go.wait(30)
+            return real(target)
+
+        monkeypatch.setattr(cw, "write_migration_seed", paused)
+        errors: list[BaseException] = []
+
+        def reader():
+            try:
+                load_config()
+            except BaseException as e:  # noqa: BLE001 — re-raised below in the test thread
+                errors.append(e)
+
+        t = threading.Thread(target=reader, daemon=True)
+        t.start()
+        assert checked.wait(30)
+        cw.set_field("llm.n_ctx", "6144")
+        go.set()
+        t.join(30)
+        assert not t.is_alive() and not errors, errors
+        reset_config_cache()
+        cfg = load_config()
+        assert cfg.llm.n_ctx == 6144  # not the default (8192): a lost write must be visible
+        assert cfg.role == "peer" and cfg.lanes.large.remote_url == "http://leader.example.com/v1"
+
+    def test_two_processes_first_read_and_first_write_keep_both(self, fake_home, tmp_path):
+        """Across processes: B's first read decides the migration is owed and pauses; A runs ``set_field`` to the
+        end; B's migration then runs. A's n_ctx and the migrated leader must both survive."""
+        import time
+
+        _write_peer_yml(fake_home)
+        flag_checked, flag_go = tmp_path / "checked", tmp_path / "go"
+        reader = (
+            "import sys, time\n"
+            "from pathlib import Path\n"
+            "from maxim.runtime import config_writer as cw\n"
+            "from maxim.runtime.config_loader import load_config\n"
+            "checked, go = Path(sys.argv[1]), Path(sys.argv[2])\n"
+            "real = cw.write_migration_seed\n"
+            "def paused(target):\n"
+            "    checked.touch()\n"
+            "    deadline = time.time() + 30\n"
+            "    while not go.exists():\n"
+            "        assert time.time() < deadline\n"
+            "        time.sleep(0.05)\n"
+            "    return real(target)\n"
+            "cw.write_migration_seed = paused\n"
+            "load_config()\n"
+            "print('reader done')\n"
+        )
+        import maxim
+
         env = {
             "HOME": str(fake_home),
             "XDG_CONFIG_HOME": str(fake_home),
             "TMPDIR": os.environ.get("TMPDIR", "/tmp"),
             "PATH": "/usr/bin:/bin",
-            "PYTHONPATH": str(Path(maxim.__file__).resolve().parents[1]),  # this checkout's maxim, not an install
+            "PYTHONPATH": str(Path(maxim.__file__).resolve().parents[1]),
             **isolation_env(),
         }
+        b = subprocess.Popen(
+            [sys.executable, "-c", reader, str(flag_checked), str(flag_go)],
+            env=env,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+        )
         try:
-            done = subprocess.run(
-                [sys.executable, "-c", self._CHILD, verb],
-                env=env,
-                capture_output=True,
-                text=True,
-                timeout=60,
-                check=False,
-            )
-        except subprocess.TimeoutExpired:
-            pytest.fail(f"{verb}: the config write deadlocked on its own lock inside the peer.yml migration")
-        assert done.returncode == 0, done.stderr
-        assert done.stdout.split() == ["peer", "http://leader.example.com/v1", "8192"], done.stdout
+            deadline = time.time() + 30
+            while not flag_checked.exists():
+                assert b.poll() is None, b.communicate()
+                assert time.time() < deadline, "the reader never reached its migration"
+                time.sleep(0.05)
+            a = _run_child(fake_home, self._WRITE, "set_field")
+            assert a.returncode == 0, a.stderr
+            flag_go.touch()
+            out, err = b.communicate(timeout=60)
+        finally:
+            if b.poll() is None:
+                b.kill()
+        assert b.returncode == 0, err
+        done = _run_child(fake_home, self._WRITE, "read")
+        assert done.stdout.split()[-3:] == ["peer", "http://leader.example.com/v1", "6144"], done.stdout
 
-    @pytest.fixture
-    def lock_probe(self, monkeypatch):
-        """Record every peer.yml migration entered, and every ``write_config`` called, while this process holds the
-        config file lock. The probe tries the lock with a zero timeout: a second lock on the same path fails at once
-        when this process already holds it. A held lock is recorded and the real call skipped (it would hang)."""
-        from filelock import FileLock, Timeout
-
-        from maxim.runtime import config_loader as cl
-        from maxim.runtime import config_writer as cw
-
-        violations: list[str] = []
-
-        def held(path) -> bool:
-            target = Path(path) if path is not None else config_path()
-            try:
-                FileLock(cw._lock_path_for(target), timeout=0).acquire().lock.release()
-            except Timeout:
-                return True
-            return False
-
-        real_migrate = cl._maybe_migrate_from_peer_yml
-        real_write = cw.write_config
-
-        def migrate(target):
-            if held(target):
-                violations.append("migration")
-                return None
-            return real_migrate(target)
-
-        def write(cfg, path=None, *, explicit):
-            if held(path):
-                violations.append("write_config")
-                raise AssertionError("write_config called while this process holds the config lock")
-            return real_write(cfg, path=path, explicit=explicit)
-
-        monkeypatch.setattr(cl, "_maybe_migrate_from_peer_yml", migrate)
-        monkeypatch.setattr(cw, "_maybe_migrate_from_peer_yml", migrate, raising=False)
-        monkeypatch.setattr(cw, "write_config", write)
-        return violations
-
-    def test_mutate_and_set_field_never_migrate_under_the_lock(self, fake_home, monkeypatch, lock_probe):
-        """The first migration write fails (disk full), so the migration is still owed when the writer reads under
-        its lock: the read there must not retry it."""
+    def test_a_write_refuses_when_the_owed_migration_cannot_be_prepared(self, fake_home, monkeypatch, caplog):
+        """Owner decision 2026-12-30: the peer.yml key cannot be written, so the migration cannot be prepared; a
+        config write refuses and writes nothing (writing alone would end the migration for good), a read warns and
+        writes nothing, and both migrate once the key can be written."""
+        import maxim.utils.atomic_io as atomic_io
+        from maxim.exceptions import PeerYmlMigrationUnavailable
         from maxim.runtime import config_writer as cw
 
         _write_peer_yml(fake_home)
-        failed = {"n": 0}
-        probed_write = cw.write_config
 
-        def failing_once(cfg, path=None, *, explicit):
-            if failed["n"] == 0:
-                failed["n"] += 1
-                raise OSError("simulated disk full")
-            return probed_write(cfg, path=path, explicit=explicit)
+        def no_disk(*a, **kw):
+            raise OSError(28, "No space left on device")
 
-        monkeypatch.setattr(cw, "write_config", failing_once)
-        cw.set_field("llm.n_ctx", "8192")
-        cw.set_field("llm.n_ctx", "4096")
-        assert lock_probe == []
-        assert failed["n"] == 1
+        real = atomic_io.atomic_write_secret
+        monkeypatch.setattr(atomic_io, "atomic_write_secret", no_disk)
+        with pytest.raises(PeerYmlMigrationUnavailable, match="peer.yml"):
+            cw.set_field("llm.n_ctx", "6144")
+        assert not config_path().exists()
+        with caplog.at_level(logging.WARNING, logger="maxim.runtime.config_loader"):
+            assert load_config() == MaximConfig()
+        assert not config_path().exists()
+        assert any("could not be prepared" in r.getMessage() for r in caplog.records)
+        assert not any("will retry" in r.getMessage() for r in caplog.records)
 
-    def test_downgrade_never_migrates_under_the_lock(self, fake_home, lock_probe):
-        import json
-
-        from maxim.runtime import config_loader as cl
-        from maxim.runtime import config_writer as cw
-
-        major, minor = (int(p) for p in cl.CONFIG_FORMAT_VERSION.split(".")[:2])
-        path = config_path()
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(json.dumps({"_format_version": f"{major}.{minor + 1}", "role": "solo"}))
-        cw.downgrade_config()
-        assert lock_probe == []
-
-    def test_the_migrated_write_keeps_its_format_version_and_atomic_writer(self, fake_home, monkeypatch):
-        """The fix moves WHEN the migration runs, not how it writes: still ``write_config`` →
-        ``atomic_write_json``, stamped with ``_format_version``."""
-        import json
-
-        from maxim.runtime import config_writer as cw
-
-        _write_peer_yml(fake_home)
-        written: list[str] = []
-        real_atomic = cw.atomic_write_json
-
-        def atomic(path, payload, *a, **kw):
-            written.append(str(path))
-            return real_atomic(path, payload, *a, **kw)
-
-        monkeypatch.setattr(cw, "atomic_write_json", atomic)
-        cw.set_field("llm.n_ctx", "8192")
-        assert written == [str(config_path()), str(config_path())]  # the migration, then the set
-        data = json.loads(config_path().read_text())
-        assert data["_format_version"] == cw.CONFIG_FORMAT_VERSION
-        assert data["role"] == "peer" and data["llm"]["n_ctx"] == 8192
+        monkeypatch.setattr(atomic_io, "atomic_write_secret", real)
+        cw.set_field("llm.n_ctx", "6144")
+        cfg = load_config()
+        assert cfg.role == "peer" and cfg.llm.n_ctx == 6144
+        assert cfg.lanes.large.remote_api_key_ref is not None
 
 
 class TestResolveApiKeyRef:

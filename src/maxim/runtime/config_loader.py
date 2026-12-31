@@ -49,7 +49,7 @@ from dataclasses import dataclass, field, fields
 from pathlib import Path
 from typing import Any, Literal
 
-from maxim.exceptions import ConfigDirUnreadable, ConfigurationError
+from maxim.exceptions import ConfigDirUnreadable, ConfigLockHeld, ConfigurationError, PeerYmlMigrationUnavailable
 from maxim.utils.paths import maxim_config_dir
 
 logger = logging.getLogger(__name__)
@@ -2058,38 +2058,19 @@ _loaded_config_path: Path | None = None
 _migration_attempted: bool = False
 
 
-def _maybe_migrate_from_peer_yml(target: Path) -> None:
-    """IM5 fold auto-migration: write a minimal ``config.json`` from
-    ``peer.yml`` on first startup when conditions match.
+def _peer_yml_owed(target: Path) -> Any:
+    """The peer.yml whose migration into ``target`` is still owed, or None when the migration does not apply.
 
-    Triggers iff:
+    Applies iff:
     - ``config.json`` does NOT exist at ``target``
     - ``peer.yml`` exists at the canonical location
     - cloudflared config does NOT exist (preserves the legitimate
       leader-with-stale-peer.yml case per the C3 seven-rank order;
       a leader machine should never have its role auto-flipped to peer)
 
-    Writes ``config.json`` with ``role=peer`` and
-    ``lanes.large.{remote_url, remote_api_key_ref, remote_model}``
-    populated from peer.yml fields. peer.yml is left in place — never
-    deleted by the shim. Subsequent startups skip the migration
-    because ``config.json`` now exists.
-
-    **Post-implementation Executor I2 fold:** the
-    ``_migration_attempted`` flag is set AFTER the work completes
-    (either successfully OR after a definitive "not applicable" check
-    like config.json present, peer.yml absent, cloudflared present).
-    The pre-fold ordering set the flag BEFORE the work, so a
-    transient OSError on first write (permission denied, disk full,
-    etc.) would permanently skip migration for the rest of the
-    process — even after the operator fixed permissions and re-ran.
-    Now retry storms are bounded by the "not applicable" check (which
-    happens before any write attempt) and recoverable write failures
-    leave the flag unset so the next load_config call can try again.
-
-    Failures (write permission, etc.) degrade gracefully: log WARNING
-    and continue. The caller's load_config will still produce a valid
-    defaults-only MaximConfig.
+    Writes nothing. A definitive "does not apply" is remembered for the process (``_migration_attempted``); a
+    migration still owed is not, so a failed attempt is tried again by the next config read or write. A config dir
+    that cannot be searched raises :class:`ConfigDirUnreadable` (#1403).
     """
     global _migration_attempted
     if _migration_attempted:
@@ -2133,17 +2114,18 @@ def _maybe_migrate_from_peer_yml(target: Path) -> None:
     except Exception:
         pass
 
-    # Build the minimal MaximConfig and write
-    try:
-        # Local import to avoid the writer module pulling load_config back
-        # into a cycle at module-init time.
-        from maxim.runtime.config_writer import write_config
-    except Exception as e:
-        logger.warning("config: auto-migration import failed (%s); skipping", e)
-        # Do NOT set the flag — import errors might be transient (e.g.,
-        # a partial install). Next load_config retries.
-        return
+    return peer
 
+
+def _peer_yml_migration_seed(peer: Any) -> tuple[MaximConfig, frozenset[str]]:
+    """What the migration writes for ``peer``: the config and its explicit paths (``role=peer`` plus the
+    non-null ``lanes.large.{remote_url, remote_api_key_ref, remote_model}``).
+
+    Writes the peer.yml API key to its key file (:func:`_peer_api_key_ref_for_migration`) but never config.json:
+    the caller writes that, under the config file lock, after checking under that lock that it is still absent
+    (``config_writer.write_migration_seed`` for a read, ``config_writer.mutate_config`` for a write). Raises
+    :class:`PeerYmlMigrationUnavailable` when the key cannot be written.
+    """
     migrated = MaximConfig(
         role="peer",
         lanes=LanesConfigSection(
@@ -2160,39 +2142,59 @@ def _maybe_migrate_from_peer_yml(target: Path) -> None:
             ),
         ),
     )
+    explicit = frozenset(
+        {"role"}
+        | {
+            f"lanes.large.{name}"
+            for name in ("remote_url", "remote_model", "remote_api_key_ref")
+            if getattr(migrated.lanes.large, name) is not None
+        }
+    )
+    return migrated, explicit
 
-    try:
-        written = write_config(
-            migrated,
-            path=target,
-            # Exactly what the migration fills: role + the non-null lane fields (a None model or a declined
-            # key ref is not a choice).
-            explicit=frozenset(
-                {"role"}
-                | {
-                    f"lanes.large.{name}"
-                    for name in ("remote_url", "remote_model", "remote_api_key_ref")
-                    if getattr(migrated.lanes.large, name) is not None
-                }
-            ),
-        )
-    except Exception as e:
-        logger.warning(
-            "config: auto-migration write failed (%s); peer.yml stays as the "
-            "active routing source for now (compat read). Next load_config "
-            "will retry the migration.",
-            e,
-        )
-        # Per Executor I2 fold: leave flag unset so transient write
-        # failures (permission denied, disk full) can recover on a
-        # subsequent retry.
-        return
 
-    _migration_attempted = True  # success
+def _mark_peer_yml_migrated(written: Path) -> None:
+    """Record a written migration for this process (later reads skip the check) and log it."""
+    global _migration_attempted
+    _migration_attempted = True
     logger.info(
         "config: auto-migrated peer.yml → %s (peer.yml preserved for 1.x compat, retired in 2.0)",
         written,
     )
+
+
+def _maybe_migrate_from_peer_yml(target: Path) -> None:
+    """IM5 fold auto-migration on a config READ: write a minimal ``config.json`` from ``peer.yml`` when the
+    migration is owed (:func:`_peer_yml_owed`). peer.yml is left in place, never deleted by the shim.
+
+    The write is ``config_writer.write_migration_seed``: under the config file lock it checks again that
+    ``config.json`` is absent and writes only then, so it never overwrites a config another writer committed after
+    the check here. A config WRITE migrates inside its own read-modify-write instead (``config_writer.mutate_config``),
+    so the migrated leader and the write land as one file.
+
+    Failures degrade gracefully: a migration that cannot be prepared or written logs a WARNING, writes nothing, and is
+    tried again by the next config read or write; the caller's read still produces a valid config. Reached while
+    this thread holds the config lock it raises :class:`ConfigLockHeld` (``config_writer._config_file_lock``).
+    """
+    if _peer_yml_owed(target) is None:
+        return
+    # Local import to avoid the writer module pulling load_config back into a cycle at module-init time.
+    from maxim.runtime.config_writer import write_migration_seed
+
+    try:
+        write_migration_seed(target)
+    except PeerYmlMigrationUnavailable as e:
+        logger.warning(
+            "config: the peer.yml migration could not be prepared (%s); peer.yml stays the active routing source "
+            "(compat read) until the next config read or write migrates it.",
+            e,
+        )
+    except OSError as e:
+        logger.warning(
+            "config: auto-migration write failed (%s); peer.yml stays the active routing source (compat read) "
+            "until the next config read or write migrates it.",
+            e,
+        )
 
 
 def _peer_api_key_ref_for_migration(api_key: str) -> str | None:
@@ -2204,6 +2206,9 @@ def _peer_api_key_ref_for_migration(api_key: str) -> str | None:
     already and we should not silently clobber it. A subsequent
     ``maxim config set lanes.large.remote_api_key_ref`` can wire the
     explicit reference.
+
+    A key that cannot be written raises :class:`PeerYmlMigrationUnavailable`: the migration is not prepared
+    without it (a config write refuses, a config read warns; owner decision 2026-12-30).
     """
     if not api_key:
         return None
@@ -2249,13 +2254,11 @@ def _peer_api_key_ref_for_migration(api_key: str) -> str | None:
         except OSError:
             pass
         return str(api_key_path)
-    except Exception as e:
-        logger.warning(
-            "config: failed to write api_key file during migration (%s); "
-            "skipping remote_api_key_ref (operator can wire it later)",
-            e,
-        )
-        return None
+    except OSError as e:
+        raise PeerYmlMigrationUnavailable(
+            f"the peer.yml API key cannot be written to {config_path().parent / 'api_key'} for the peer.yml → "
+            f"config.json migration: {e.strerror or e}"
+        ) from e
 
 
 def _read_config_json(path: Path) -> Any | None:
@@ -2305,16 +2308,35 @@ def load_config(path: Path | None = None) -> MaximConfig:
     # subsequently picked up by the rest of this function. Idempotent —
     # the shim sets _migration_attempted and short-circuits on
     # subsequent calls.
+    if _config_lock_held(effective_path):
+        raise ConfigLockHeld(
+            f"load_config({effective_path}) was called while this thread holds that config file's lock: its peer.yml "
+            "migration may write, and that write's lock would wait on this one forever. Read with "
+            "_read_config_without_migration under the lock."
+        )
     _maybe_migrate_from_peer_yml(effective_path)
-    return _read_config(effective_path)
+    return _read_config_without_migration(effective_path)
 
 
-def _read_config(path: Path) -> MaximConfig:
+# The config files whose lock (``config_writer._config_file_lock``) the current thread holds. A second lock on the
+# same path is a new descriptor whose ``flock`` waits on the first forever, so a nested take is refused instead.
+_config_locks_held = threading.local()
+
+
+def _config_lock_key(target: Path) -> str:
+    return os.path.abspath(str(target))
+
+
+def _config_lock_held(target: Path) -> bool:
+    """Whether the current thread holds ``target``'s config file lock."""
+    return _config_lock_key(target) in getattr(_config_locks_held, "paths", ())
+
+
+def _read_config_without_migration(path: Path) -> MaximConfig:
     """:func:`load_config` without the peer.yml migration: this read never writes.
 
-    The read for a caller that holds the config file lock (``config_writer.mutate_config`` and
-    ``downgrade_config``): the migration's ``write_config`` takes a second lock on the same path, which on
-    Unix blocks on the caller's own lock forever. Such a caller runs the migration before it takes the lock.
+    The read under the config file lock (``config_writer.mutate_config``, ``downgrade_config``), where
+    :func:`load_config` refuses (:class:`ConfigLockHeld`).
     """
     data = _read_config_json(path)
     if data is None:

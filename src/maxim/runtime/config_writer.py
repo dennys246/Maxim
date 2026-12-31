@@ -27,6 +27,10 @@ review):
 - Re-read inside the lock (no caching across the lock boundary)
 - Atomic write via :func:`maxim.utils.atomic_io.atomic_write_json`
 - Lock released after the write completes
+- Taken only through :func:`_config_file_lock`, which refuses a nested take in the same thread
+  (``ConfigLockHeld``) instead of hanging; nothing under it reads through ``load_config`` (which
+  refuses there) or writes a second time. The peer.yml migration is part of the locked write
+  (``mutate_config`` starts from its seed; ``write_migration_seed`` writes it create-only).
 
 The lock-acquire-after-read pattern would let a stale in-memory
 dataclass from process A clobber process B's just-written field when
@@ -40,11 +44,12 @@ from __future__ import annotations
 import logging
 import os
 import json
+from contextlib import contextmanager
 from dataclasses import asdict, dataclass
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any, Callable, Iterator
 
-from maxim.exceptions import ConfigurationError
+from maxim.exceptions import ConfigLockHeld, ConfigurationError
 from maxim.runtime.config_loader import (
     CONFIG_FORMAT_VERSION,
     _check_format_version,
@@ -58,7 +63,16 @@ from maxim.runtime.config_loader import (
     explicit_paths_of,
     load_config,
 )
-from maxim.runtime.config_loader import _maybe_migrate_from_peer_yml, _read_config, _with_explicit
+from maxim.runtime.config_loader import (
+    _config_lock_held,
+    _config_lock_key,
+    _config_locks_held,
+    _mark_peer_yml_migrated,
+    _peer_yml_migration_seed,
+    _peer_yml_owed,
+    _read_config_without_migration,
+    _with_explicit,
+)
 from maxim.utils.atomic_io import atomic_write_json, atomic_write_secret
 from maxim.utils.format_version import with_format_version
 
@@ -68,6 +82,38 @@ logger = logging.getLogger(__name__)
 def _lock_path_for(target: Path) -> str:
     """Return the FileLock path co-located with the config file."""
     return str(target) + ".lock"
+
+
+@contextmanager
+def _config_file_lock(target: Path) -> Iterator[None]:
+    """Hold ``target``'s config file lock: the one way this module takes it.
+
+    A nested take in the same thread raises :class:`ConfigLockHeld` instead of waiting: a second ``FileLock`` on the
+    same path is a new descriptor, and on Unix its ``flock`` waits on the first forever (the peer.yml migration's
+    write under ``mutate_config``'s lock hung that way). While held, ``load_config`` on ``target`` refuses too
+    (``config_loader._config_lock_held``): its migration may write. Another thread or process waits as usual.
+    """
+    if _config_lock_held(target):
+        raise ConfigLockHeld(
+            f"config_writer: this thread already holds the lock on {target}; a second lock on it would wait on "
+            "the first forever (a config write reached inside another config write)"
+        )
+    try:
+        from filelock import FileLock
+    except ImportError as e:
+        raise ConfigurationError(
+            "config_writer: filelock package is required for safe "
+            "concurrent writes. Install via `pip install filelock`."
+        ) from e
+    held: set[str] = getattr(_config_locks_held, "paths", None) or set()
+    _config_locks_held.paths = held
+    key = _config_lock_key(target)
+    with FileLock(_lock_path_for(target)):
+        held.add(key)
+        try:
+            yield
+        finally:
+            held.discard(key)
 
 
 def _serialize_for_json(config: MaximConfig) -> dict[str, Any]:
@@ -156,7 +202,23 @@ def write_config(
     """
     target = path if path is not None else config_path()
     target.parent.mkdir(parents=True, exist_ok=True)
+    payload = _write_payload(config, explicit)
+    with _config_file_lock(target):
+        atomic_write_json(str(target), payload)
 
+    # Long-lived processes (maxim serve) re-read config after setup writes —
+    # without this the get_config singleton serves stale config to the next
+    # in-process lane build (post-merge review Exec B2).
+    from maxim.runtime.config_loader import invalidate_config_cache
+
+    invalidate_config_cache()
+    logger.info("config_writer: wrote %s", target)
+    return target
+
+
+def _write_payload(config: MaximConfig, explicit: frozenset[str]) -> dict[str, Any]:
+    """The JSON :func:`write_config` writes for ``config``: its ``explicit`` paths, stamped with this build's
+    ``_format_version``. Refuses an unknown path and a config loaded from a NEWER file (#974)."""
     unknown = set(explicit) - config_field_paths()
     if unknown:
         raise ConfigurationError(f"config_writer: explicit paths {sorted(unknown)} are not config leaf fields")
@@ -176,28 +238,45 @@ def write_config(
             )
     # Post-implementation Architecture #1 fold: route _format_version
     # stamping through the canonical with_format_version helper.
-    payload = with_format_version(payload, CONFIG_FORMAT_VERSION)
+    return with_format_version(payload, CONFIG_FORMAT_VERSION)
 
-    try:
-        from filelock import FileLock
-    except ImportError as e:
-        raise ConfigurationError(
-            "config_writer: filelock package is required for safe "
-            "concurrent writes. Install via `pip install filelock`."
-        ) from e
 
-    lock = FileLock(_lock_path_for(target))
-    with lock:
-        atomic_write_json(str(target), payload)
+def write_migration_seed(target: Path) -> Path | None:
+    """Write the peer.yml migration into ``target`` if it is still owed: the config READ's half of the migration
+    (``config_loader._maybe_migrate_from_peer_yml``).
 
-    # Long-lived processes (maxim serve) re-read config after setup writes —
-    # without this the get_config singleton serves stale config to the next
-    # in-process lane build (post-merge review Exec B2).
+    Create-only: under the config file lock it checks again that ``target`` is absent and writes nothing otherwise,
+    so a config another writer committed after the caller's check is never overwritten. Returns the path written,
+    or None. Raises ``PeerYmlMigrationUnavailable`` when the migration cannot be prepared, and ``OSError`` when the
+    write fails; either way nothing is written and the next read or write tries again.
+    """
+    target.parent.mkdir(parents=True, exist_ok=True)
+    with _config_file_lock(target):
+        peer = _peer_yml_owed(target)
+        if peer is None:
+            return None
+        config, explicit = _peer_yml_migration_seed(peer)
+        atomic_write_json(str(target), _write_payload(config, explicit))
     from maxim.runtime.config_loader import invalidate_config_cache
 
     invalidate_config_cache()
-    logger.info("config_writer: wrote %s", target)
+    _mark_peer_yml_migrated(target)
     return target
+
+
+def _current_or_migration_seed(target: Path) -> tuple[MaximConfig, bool]:
+    """The config a write under the held lock starts from, and whether it is the peer.yml migration's seed.
+
+    When ``target`` is absent and the peer.yml migration is owed, the write starts from the migrated config, so the
+    migrated leader and the write land in ONE file under this lock (writing the migration first and then this write
+    took a second lock and hung; writing this write alone would end the migration for good). A migration that cannot
+    be prepared refuses the write (``PeerYmlMigrationUnavailable``, owner decision 2026-12-30): nothing is written.
+    """
+    peer = _peer_yml_owed(target)
+    if peer is None:
+        return _read_config_without_migration(target), False
+    config, explicit = _peer_yml_migration_seed(peer)
+    return _with_explicit(config, explicit), True
 
 
 def mutate_config(
@@ -231,23 +310,11 @@ def mutate_config(
     target = path if path is not None else config_path()
     target.parent.mkdir(parents=True, exist_ok=True)
 
-    try:
-        from filelock import FileLock
-    except ImportError as e:
-        raise ConfigurationError(
-            "config_writer: filelock package is required for safe "
-            "concurrent writes. Install via `pip install filelock`."
-        ) from e
-
-    # The peer.yml migration writes config.json under its own lock, so it runs before this one is taken; the
-    # read under the lock never writes (a second lock on the same path would block on this one forever).
-    _maybe_migrate_from_peer_yml(target)
-    lock = FileLock(_lock_path_for(target))
-    with lock:
+    with _config_file_lock(target):
         # A NEWER file: this build would drop the settings it does not know and stamp the file down
         # (#974). Refuse, and name the explicit way out.
         _refuse_if_newer(_read_raw_config(target))
-        current = _read_config(target)
+        current, migrated = _current_or_migration_seed(target)
         before = explicit_paths(current) or frozenset()
         dropped = removed(current) if callable(removed) else removed
         new = mutator(current)
@@ -263,6 +330,8 @@ def mutate_config(
         atomic_write_json(str(target), payload)
         # The returned config resolves exactly as the file just written (replace() inside the mutator dropped it).
         new = _with_explicit(new, explicit)
+    if migrated:
+        _mark_peer_yml_migrated(target)
 
     # Same invalidation as write_config — mutate_config writes directly and
     # does NOT route through write_config (post-merge review Exec B2).
@@ -422,13 +491,11 @@ def downgrade_config(path: Path | None = None) -> DowngradeResult:
     """
     import time
 
-    from filelock import FileLock
-
     from maxim.runtime.config_loader import unknown_config_entries
 
     target = path if path is not None else config_path()
     sidecar = preserved_path(target)
-    with FileLock(_lock_path_for(target)):
+    with _config_file_lock(target):
         raw = _read_raw_config(target)
         if not _is_newer(raw):  # a future MAJOR raises inside: it cannot be downgraded, only upgraded to
             raise ConfigurationError(
@@ -448,9 +515,8 @@ def downgrade_config(path: Path | None = None) -> DowngradeResult:
         }
         _write_preserved(sidecar, record)
 
-        # The newer file parses with its unknown keys tolerated and dropped. Never load_config under the lock:
-        # its peer.yml migration writes, and that write's lock would block on this one.
-        kept = _read_config(target)
+        # The newer file parses with its unknown keys tolerated and dropped (load_config refuses under the lock).
+        kept = _read_config_without_migration(target)
         # A newer file is >= 1.2 (it is newer than this build), so its keys are the operator's choices.
         payload = with_format_version(_serialize_sparse(kept, explicit_paths_of(raw, kept)), CONFIG_FORMAT_VERSION)
         atomic_write_json(str(target), payload)
@@ -565,8 +631,6 @@ def restore_preserved(path: Path | None = None, *, confirm: Callable[[list[Resto
     This is an API, like editing config.json directly; the CLI is what asks a person (it needs an
     interactive terminal and has no flag to skip the question).
     """
-    from filelock import FileLock
-
     from maxim.runtime.config_loader import _parse_config_dict, config_field_paths
 
     target = path if path is not None else config_path()
@@ -574,7 +638,7 @@ def restore_preserved(path: Path | None = None, *, confirm: Callable[[list[Resto
     # A lane tier's `extra` is stored INLINE in the tier on disk, so it is not a restorable leaf; a
     # preserved unknown lane field stays set aside (#974 review).
     leaves = frozenset(p for p in config_field_paths() if not (p.startswith("lanes.") and p.endswith(".extra")))
-    with FileLock(_lock_path_for(target)):
+    with _config_file_lock(target):
         record = _read_preserved(sidecar)
         fields: dict[str, dict[str, Any]] = {}
         superseded: dict[str, int] = {}
