@@ -2090,7 +2090,7 @@ class LLMRouter:
         # Path A: backend wants pre-formatted prompt (legacy llama-cpp style)
         if getattr(backend, "requires_prompt_formatting", True):
             prompt_cfg = getattr(backend, "cfg", self.cfg)
-            limits = {
+            limits: dict[str, Any] = {
                 "max_tokens": max_tokens,
                 "temperature": temperature,
                 "stop": tuple(getattr(prompt_cfg, "stop", ("</s>",))),
