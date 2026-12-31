@@ -75,7 +75,8 @@ bad result in an aborted attempt and simply run again. **Once its sim has starte
 attempt that commits no report always bars, whatever ended it** (owner, 2026-12-30): its temporary log can be read, and a
 crash cannot be told from a stop. So a crash, a time-out, a full disk, or a session the harness refuses to copy because
 it names the machine ends the campaign. So does a run log that split or cannot be read, and stopping the harness or
-its sim by hand, even when a report was committed. A closed terminal, a lost connection or Ctrl-Z does not stop the
+its sim by hand (a cleanup `pkill` that matches the sim included), even when a report was committed; a stop after the
+attempt is complete changes nothing. A closed terminal, a lost connection or Ctrl-Z does not stop the
 harness, and Ctrl-C must be pressed again, 2 to 10 seconds after the last press. An attempt whose row says its sim never
 started bars nothing; a start marker without a row always bars, even if nothing ran. An aborted attempt that names no files
 must record an error of the harness's own; otherwise the judge refuses the campaign.

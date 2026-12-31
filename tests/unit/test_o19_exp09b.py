@@ -511,6 +511,23 @@ def test_a_stop_while_a_finished_attempts_row_is_written_does_not_lose_it(tmp_pa
     assert json.loads(line)["status"] == "ok"
 
 
+def test_a_row_whose_write_fails_is_not_written_twice(tmp_path, monkeypatch) -> None:
+    def full(_fd):
+        monkeypatch.undo()
+        raise OSError("disk full")
+
+    def write(row_file, row, real=h.append_row):
+        monkeypatch.setattr(h.os, "fsync", full)  # only now: the copied session files are written the same way
+        real(row_file, row)
+
+    monkeypatch.setattr(h, "append_row", write)
+    monkeypatch.setattr(h._provenance, "evidence_out_path", lambda *a, **k: tmp_path / "rows.jsonl")
+    with pytest.raises(OSError, match="disk full"):
+        h.main(["run", "--exp", "09b", "--mock"])
+    [line] = (tmp_path / "rows.jsonl").read_text().splitlines()
+    assert json.loads(line)["status"] == "ok"
+
+
 def test_one_more_press_while_the_row_is_built_does_not_lose_it(tmp_path, monkeypatch) -> None:
     import os
     import signal

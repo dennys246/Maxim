@@ -116,7 +116,8 @@ phases. `09b` has one phase, so a failed attempt has none and is never read: the
 judged (no report or no log among them), bars every later attempt. So does any
 attempt whose sim started and that committed no report, whatever ended it, and any stopped by hand (owner, 2026-12-30):
 the harness records `sim_started` and `stopped_by_hand`, a row without `sim_started` counts as started, and a report
-that ends `yielded` means the sim itself was stopped. A start marker without a row bars, as in every campaign.
+that ends `yielded` means the sim itself was stopped. A start marker without a row bars, as in every campaign
+since #1079.
 `o19_rerun.py::operator_signals` keeps a run from being stopped by accident.
 
 **The FAIL reading (OWNER DECISION 2 in the prereg, 2026-12-30).** The judge computes `mechanism` or `stimulus` beside a FAIL and the
