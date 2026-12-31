@@ -1032,8 +1032,20 @@ class ConfigJsonTooNew(ConfigurationError):
     refuses it with exit 2 instead of running on the built-in defaults.
     """
 
-    fix_hint = "Upgrade Maxim, or run `maxim config downgrade` to keep only the settings this build knows."
+    fix_hint = "Upgrade Maxim to a version that reads this format (a newer major format cannot be downgraded)."
     event = "config_json_too_new"  # the CLI's warning event for this refusal (CONFIG_REFUSALS)
+
+
+class ConfigJsonUnreadable(ConfigurationError):
+    """config.json exists but cannot be read or parsed: not UTF-8, unreadable, not JSON, a bare ``null`` root, or an
+    integer literal past Python's digit limit.
+
+    Raised by ``runtime/config_loader.py::_read_config_json``. ``cli.main`` refuses it before any command (V20, it may
+    mean offline); in :data:`CONFIG_REFUSALS` so a library caller's run refuses it too, never runs on the defaults.
+    """
+
+    fix_hint = "Fix or remove the file named above, then run `maxim doctor` to check it."
+    event = "config_json_unreadable"  # the CLI's warning event for this refusal (CONFIG_REFUSALS)
 
 
 class CloudBudgetInvalid(InvalidConfigError):
@@ -1245,6 +1257,7 @@ class AdventureStillEnding(MaximRuntimeError):
 CONFIG_REFUSALS: tuple[type[BaseException], ...] = (
     ConfigJsonInvalid,
     ConfigJsonTooNew,
+    ConfigJsonUnreadable,
     UserProfilesInvalid,
     LLMRoutingConfigInvalid,
     CloudLaneUnserved,
@@ -1254,6 +1267,17 @@ CONFIG_REFUSALS: tuple[type[BaseException], ...] = (
 fails validation or is a newer major format, D1). Each class carries a
 static ``fix_hint`` and an ``event`` (the CLI's warning event name, read by ``cli._main_guarded``). It is not an outage, so it never degrades to "run
 without the LLM": a broad handler around starting or building the LLM re-raises it through :data:`RUN_REFUSALS`."""
+
+CONFIG_JSON_UNLOADABLE: tuple[type[BaseException], ...] = (
+    ConfigDirUnreadable,
+    ConfigJsonUnreadable,
+    ConfigJsonInvalid,
+    ConfigJsonTooNew,
+)
+"""Every way config.json as a WHOLE does not load (D1): the config dir cannot be read, the file cannot be read or
+parsed, it fails validation, or it is a newer major format. A handler written for one bad setting (a malformed env
+value, say) catches ``ConfigurationError``; it checks this tuple first, so a whole-file failure is never reported as
+that one setting, nor read as "nothing set"."""
 
 RUN_REFUSALS: tuple[type[BaseException], ...] = (*SECURITY_REFUSALS, *CONFIG_REFUSALS)
 """The one tuple a broad ``except Exception`` around starting a run or building the LLM re-raises: every refusal
@@ -1369,6 +1393,8 @@ __all__ = [
     "CloudBudgetInvalid",
     "ConfigJsonInvalid",
     "ConfigJsonTooNew",
+    "ConfigJsonUnreadable",
+    "CONFIG_JSON_UNLOADABLE",
     "CONFIG_REFUSALS",
     "RUN_REFUSALS",
     "EXPECTED_RUN_STOPS",

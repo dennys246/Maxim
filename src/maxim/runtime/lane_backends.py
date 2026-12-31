@@ -2626,10 +2626,9 @@ def _router_build_preflight(logger: Any | None) -> None:
     such as ``maxim.create.router()`` that never ran ``cli.main``), then :func:`_start_process_services` (#1610),
     :func:`_require_valid_user_profiles` and :func:`_require_valid_llm_routing` (#1601: before a model is downloaded or a
     server spawned)."""
-    from maxim.runtime.config_loader import engage_offline_if_configured, require_loadable_config
+    from maxim.runtime.config_loader import engage_offline_and_require_loadable_config
 
-    engage_offline_if_configured()
-    require_loadable_config()  # a config.json that does not load refuses before any service starts (D1)
+    engage_offline_and_require_loadable_config()  # a config.json that does not load refuses before any service (D1)
     _start_process_services(logger)
     _require_valid_user_profiles()
     _require_valid_llm_routing()

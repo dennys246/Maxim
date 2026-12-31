@@ -113,12 +113,12 @@ def _remote_update_allowed() -> bool:
     ``setdefault``-ed the legacy ``MAXIM_ALLOW_REMOTE_UPDATE``, which is now
     ignored (:func:`_warn_legacy_remote_update_env`). A malformed value fails closed.
     """
-    from maxim.exceptions import ConfigJsonInvalid, ConfigJsonTooNew
+    from maxim.exceptions import CONFIG_JSON_UNLOADABLE
     from maxim.runtime.config_loader import ConfigurationError, resolve_setting
 
     try:
         value, _source = resolve_setting("proxy.allow_remote_update")
-    except (ConfigJsonInvalid, ConfigJsonTooNew) as e:  # the whole file, not this setting (D1)
+    except CONFIG_JSON_UNLOADABLE as e:  # the whole file, not this setting (D1)
         logger.warning("remote update refused: config.json does not load (%s)", e)
         return False
     except ConfigurationError as e:
@@ -532,14 +532,21 @@ def _resolve_proxy_context_window() -> int | None:
 
     Returns ``None`` if no value is configured anywhere — the caller
     should treat this as "skip admission, log a warning, pass through".
+    A config.json that does not load raises (``CONFIG_JSON_UNLOADABLE``,
+    D1): it is not "not configured", so the request fails closed and
+    nothing is cached. Reads the cached config the startup gate validated,
+    which ``config_writer`` refreshes on every write.
     """
-    try:
-        from maxim.runtime.config_loader import load_config, resolve_setting
+    from maxim.exceptions import CONFIG_JSON_UNLOADABLE
 
-        cfg = load_config()
-        value, source = resolve_setting("llm.n_ctx", config=cfg)
+    try:
+        from maxim.runtime.config_loader import resolve_setting
+
+        value, source = resolve_setting("llm.n_ctx")
         if value is not None and source != "default":
             return int(value)
+    except CONFIG_JSON_UNLOADABLE:
+        raise
     except Exception:
         return None
     return None
@@ -2093,7 +2100,20 @@ class _ProxyHandler(BaseHTTPRequestHandler):
         """
         if body is None or target.path not in _PROXY_INFERENCE_PATHS or not _is_admission_enabled():
             return False
-        n_ctx = _get_proxy_context_window()
+        from maxim.exceptions import CONFIG_JSON_UNLOADABLE
+
+        try:
+            n_ctx = _get_proxy_context_window()
+        except CONFIG_JSON_UNLOADABLE as exc:
+            # Not "no context window configured": the gate cannot know it, so the request fails closed (D1).
+            logger.error(
+                "Refused request: req=%s peer=%s config.json does not load: %s",
+                request_id[:8] if request_id else "none",
+                peer_ip,
+                exc,
+            )
+            self._send_json(503, {"error": "config.json on this leader does not load; run `maxim doctor` on it"})
+            return True
         if n_ctx is None:
             return False
         rejection = _check_context_admission(body, n_ctx, _resolve_context_overhead_tokens())

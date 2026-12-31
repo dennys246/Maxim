@@ -1224,13 +1224,22 @@ def _runtime_mode_switch_allowed(requested: str, *, current_operational: str, gr
 
 
 def _dispatch_subcommands(raw_argv: list[str]) -> int | None:
-    """Refuse a config.json that does not load (:func:`_require_loadable_config_json`), then route the tool and
-    hivemind subcommands; None if ``raw_argv`` names neither (moved out of ``_main_impl`` for rule T, D1)."""
-    _require_loadable_config_json(raw_argv)
+    """Route the tool, hivemind and ``config`` subcommands; None if ``raw_argv`` names none (moved out of
+    ``_main_impl`` for rule T, D1)."""
     _tool_rc = _dispatch_tool_cli(raw_argv)
     if _tool_rc is not None:
         return _tool_rc
-    return _dispatch_hivemind_cli(raw_argv)
+    _hivemind_rc = _dispatch_hivemind_cli(raw_argv)
+    if _hivemind_rc is not None:
+        return _hivemind_rc
+    if raw_argv and raw_argv[0] == "config":
+        # `maxim config get/set/list/path/edit` — instance-level operator
+        # config per config_unification.md C2. The verbs write to
+        # ~/.config/maxim/config.json via the canonical writer module.
+        from maxim.runtime.config_cli import run_config_subcommand
+
+        return run_config_subcommand(raw_argv[1:])
+    return None
 
 
 # The commands that repair or report a config.json that does not load: they run against it (D1).
@@ -1239,13 +1248,13 @@ _CONFIG_REPAIR_COMMANDS = ("doctor", "config")
 
 def _require_loadable_config_json(raw_argv: Sequence[str]) -> None:
     """Refuse a config.json that does not load before any command but the repair ones acts on it (D1, owner
-    decisions 2026-12-30): every run mode, ``serve``, ``roy run`` and every other subcommand. A file that fails
-    validation raises ``ConfigJsonInvalid`` and a newer major format ``ConfigJsonTooNew`` (``CONFIG_REFUSALS``:
-    ``_main_guarded`` exits 2 naming the fix). ``maxim doctor``, ``maxim config ...`` and ``--help``/``--version``
-    still run."""
+    decisions 2026-12-30): every run mode, ``serve``, ``roy run`` and every other subcommand, a subcommand's own
+    ``-h`` included (some hand-rolled parsers would run the command). A file that fails validation raises
+    ``ConfigJsonInvalid`` and a newer major format ``ConfigJsonTooNew`` (``CONFIG_REFUSALS``: ``_main_guarded`` exits 2
+    naming the fix). ``maxim doctor``, ``maxim config ...`` and a top-level ``maxim -h``/``--help`` still run."""
     if raw_argv and raw_argv[0] in _CONFIG_REPAIR_COMMANDS:
         return
-    if any(a in ("-h", "--help", "--version") for a in raw_argv):
+    if raw_argv[:1] in (["-h"], ["--help"]):  # top-level help only: a subcommand's own -h refuses like it (owner Q4)
         return
     from maxim.runtime.config_loader import require_loadable_config
 
@@ -2018,6 +2027,13 @@ def _report_scenario_validation(
     return passed
 
 
+def _require_config_then_detect_role(raw_argv: list[str]) -> None:
+    """Refuse a config.json that does not load (:func:`_require_loadable_config_json`), then detect the role: role
+    detection acts on disk (the legacy model-file migration), so a command that refuses does so before it (D1)."""
+    _require_loadable_config_json(raw_argv)
+    _detect_role_or_warn(raw_argv)
+
+
 def _detect_role_or_warn(raw_argv: list[str]) -> None:
     """Run role detection once at startup (Plan 2 R2a); a failure warns and startup continues, except an
     unreadable config dir, which every later step would hit too."""
@@ -2583,7 +2599,7 @@ def _main_impl(argv: Sequence[str] | None = None) -> int:
     # BEFORE subcommand dispatch (so `maxim doctor` / `maxim peer X` both
     # emit the event instead of only the sim loop). See
     # docs/plans/archive/llm_path_typed_errors.md R2a + feedback_subcommand_logging_gap.md.
-    _detect_role_or_warn(raw_argv)
+    _require_config_then_detect_role(raw_argv)
 
     # C7a of config_unification.md: solo + cloud-key auto-detect.
     # Runs AFTER detect_and_apply_role so MAXIM_ROLE is exported and
@@ -2623,13 +2639,6 @@ def _main_impl(argv: Sequence[str] | None = None) -> int:
     _subcommand_rc = _dispatch_subcommands(raw_argv)
     if _subcommand_rc is not None:
         return _subcommand_rc
-    if raw_argv and raw_argv[0] == "config":
-        # `maxim config get/set/list/path/edit` — instance-level operator
-        # config per config_unification.md C2. The verbs write to
-        # ~/.config/maxim/config.json via the canonical writer module.
-        from maxim.runtime.config_cli import run_config_subcommand
-
-        return run_config_subcommand(raw_argv[1:])
 
     if raw_argv and raw_argv[0] == "peer":
         # `peer connect/show/forget` go to the peer config module;

@@ -255,7 +255,7 @@ class TestAdditionalPrecedence:
         assert source == "default"
         # WARNING was emitted (not silent debug)
         warnings = [r for r in caplog.records if r.levelno >= logging.WARNING]
-        assert any("config.json failed to parse" in r.getMessage() for r in warnings), (
+        assert any("config.json does not load" in r.getMessage() for r in warnings), (
             "ConfigurationError during role detection must surface a WARNING, not be silently debug-logged"
         )
 
@@ -273,7 +273,7 @@ class TestAdditionalPrecedence:
         assert result == "solo"
         assert source == "default"
         warnings = [r for r in caplog.records if r.levelno >= logging.WARNING]
-        assert any("config.json failed to parse" in r.getMessage() for r in warnings)
+        assert any("config.json does not load" in r.getMessage() for r in warnings)
 
     def test_config_json_missing_falls_through_normally(self, fake_home):
         """No config.json file → falls through to mesh.yml / peer.yml /

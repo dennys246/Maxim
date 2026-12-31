@@ -76,7 +76,8 @@ def test_a_newer_major_format_keeps_its_own_refusal_and_fix() -> None:
     with pytest.raises(ConfigJsonTooNew) as info:
         load_config()
     assert not isinstance(info.value, ConfigJsonInvalid)  # its fix is an upgrade or a downgrade, not an edit
-    assert "maxim config downgrade" in info.value.fix_hint
+    assert "Upgrade Maxim" in info.value.fix_hint
+    assert "config downgrade" not in info.value.fix_hint  # it refuses a newer major: never the advice
     assert isinstance(info.value, CONFIG_REFUSALS)
 
 
@@ -86,6 +87,7 @@ def test_a_newer_major_format_keeps_its_own_refusal_and_fix() -> None:
         pytest.param("{not json", id="bad JSON"),
         pytest.param("null", id="null root"),
         pytest.param('{"llm": {"n_ctx": ' + "9" * 5000 + "}}", id="integer past the digit limit"),
+        pytest.param("[" * 200_000 + "]" * 200_000, id="nesting past the recursion limit"),
     ],
 )
 def test_a_config_json_that_cannot_be_parsed_is_a_typed_parse_error_never_the_defaults(text: str) -> None:
@@ -168,7 +170,7 @@ def test_every_command_but_the_repair_ones_refuses_with_exit_2_and_the_fix(
     assert "maxim config edit" in str(warned[0]["message"])
 
 
-@pytest.mark.parametrize("argv", [["doctor", "--json"], ["config", "path"], ["--help"]])
+@pytest.mark.parametrize("argv", [["doctor", "--json"], ["config", "path"], ["--help"], ["-h"]])
 def test_the_repair_commands_and_help_pass_the_gate(argv: list[str]) -> None:
     from maxim import cli
 
@@ -196,6 +198,22 @@ def test_config_verbs_print_the_error_and_the_fix_without_a_traceback(
     assert "maxim config edit" in err
     assert "Traceback" not in err
     assert path.read_text(encoding="utf-8") == before  # a refused write leaves the file as it was
+
+
+@pytest.mark.parametrize("version", ["banana", 1])
+@pytest.mark.parametrize("argv", [["set", "llm.n_ctx", "4096"], ["unset", "llm.n_ctx"], ["get"]])
+def test_a_malformed_format_version_prints_the_fix_on_every_config_verb(
+    version: object, argv: list[str], capsys: pytest.CaptureFixture[str]
+) -> None:
+    from maxim.runtime.config_cli import run_config_subcommand
+
+    _write({"_format_version": version})
+    with pytest.raises(ConfigJsonInvalid):
+        load_config()
+    assert run_config_subcommand(argv) == 2
+    err = capsys.readouterr().err
+    assert "_format_version" in err
+    assert "maxim config edit" in err
 
 
 def test_config_edit_still_runs_and_names_itself_as_the_fix(
@@ -280,3 +298,241 @@ def test_the_early_leader_boot_passes_a_config_refusal_through(monkeypatch: pyte
     monkeypatch.setattr(leader_mode, "detect_role", _refuses)
     with pytest.raises(ConfigJsonInvalid):
         cli._early_leader_boot()
+
+
+def test_a_lane_timeout_of_zero_in_config_json_stops_a_run_naming_the_setting(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A real value an operator could save by hand: a zero lane timeout. Before, the run started on the default
+    timeout and every other default; now it stops with exit 2 and names the setting and the fix."""
+    from maxim import cli
+    from maxim.utils import logging as maxim_logging
+
+    _write({"_format_version": "1.2", "lanes": {"large": {"timeout_s": 0}}})
+    warned: list[dict[str, object]] = []
+    monkeypatch.setattr(maxim_logging, "user_warn", lambda message, **kw: warned.append({"message": message, **kw}))
+    _forbid_dispatch(monkeypatch)
+
+    assert cli.main(["--mode", "agentic", "--interactive", "false"]) == 2
+    assert [w["event"] for w in warned] == ["config_json_invalid"], warned
+    assert "lanes.large.timeout_s" in str(warned[0]["message"])
+    assert "maxim config edit" in str(warned[0]["message"])
+
+
+@pytest.mark.parametrize(
+    "argv",
+    [
+        pytest.param(["peer", "forget", "-h"], id="peer forget -h"),
+        pytest.param(["peer", "update", "--version", "9.9.9", "http://127.0.0.1:1"], id="peer update --version"),
+        pytest.param(["tunnel", "status", "-h"], id="tunnel status -h"),
+        pytest.param(["serve", "--help"], id="serve --help"),
+    ],
+)
+def test_a_subcommands_own_help_or_version_flag_refuses_like_the_command(argv: list[str]) -> None:
+    """Only a top-level ``maxim -h``/``--help`` skips the gate: some subcommands parse by hand and would run (owner)."""
+    from maxim import cli
+
+    _write(_INVALID)
+    with pytest.raises(ConfigJsonInvalid):
+        cli._require_loadable_config_json(argv)
+
+
+def test_nothing_on_disk_changes_before_a_refusal(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Role detection renames or deletes the legacy model file; a command that refuses does so before it runs."""
+    from maxim import cli
+    from maxim.utils import logging as maxim_logging
+    from maxim.utils.paths import resolve_user_state
+
+    path = _write({"_format_version": "1.2", "role": "leader", "llm": {"n_ctx": "lots"}})
+    legacy = resolve_user_state("util/active_llm_model.txt")
+    legacy.parent.mkdir(parents=True, exist_ok=True)
+    legacy.write_text("some-model\n", encoding="utf-8")
+    before = {p: p.read_bytes() for p in (path, legacy)}
+    monkeypatch.setattr(maxim_logging, "user_warn", lambda message, **kw: None)
+    _forbid_dispatch(monkeypatch)
+    from maxim.runtime import role
+
+    detected: list[object] = []
+    real_detect = role.detect_and_apply_role
+    monkeypatch.setattr(role, "detect_and_apply_role", lambda argv=None: detected.append(argv) or real_detect(argv))
+
+    assert cli.main(["--list-models"]) == 2
+    assert detected == []  # the gate runs before role detection, which acts on disk
+    assert {p: p.read_bytes() for p in before} == before
+    assert sorted(x.name for x in legacy.parent.iterdir()) == ["active_llm_model.txt"]
+
+
+def test_role_detection_for_a_repair_command_migrates_nothing() -> None:
+    from maxim.runtime.role import detect_and_apply_role
+    from maxim.utils.paths import resolve_user_state
+
+    _write({"_format_version": "1.2", "role": "leader", "llm": {"n_ctx": "lots"}})
+    legacy = resolve_user_state("util/active_llm_model.txt")
+    legacy.parent.mkdir(parents=True, exist_ok=True)
+    legacy.write_text("some-model\n", encoding="utf-8")
+    detect_and_apply_role(["doctor"])
+    assert legacy.read_text(encoding="utf-8") == "some-model\n"
+    assert sorted(x.name for x in legacy.parent.iterdir()) == ["active_llm_model.txt"]
+
+
+# ─── doctor reports, never refuses ──────────────────────────────────────────
+
+
+def test_doctor_runs_every_check_and_reports_the_file(monkeypatch: pytest.MonkeyPatch) -> None:
+    from maxim.doctor import checks
+    from maxim.doctor.platform_detect import detect_platform
+
+    _write(_INVALID)
+    sections = checks.run_all_checks(detect_platform(), allow_fetch=False)
+    rows = [r for _name, results in sections for r in results]
+    text = " ".join(f"{r.name} {r.message} {r.fix or ''}" for r in rows)
+    assert "llm.n_ctx" in text
+    assert any(r.name == "Cloud endpoints" and "config.json does not load" in r.message for r in rows), text
+
+
+def test_diagnose_reports_the_file_instead_of_refusing(monkeypatch: pytest.MonkeyPatch) -> None:
+    import maxim
+
+    _write(_INVALID)
+    report = maxim.diagnose()
+    assert "llm.n_ctx" in str(report)
+
+
+# ─── a long-running leader proxy ────────────────────────────────────────────
+
+
+def test_proxy_admission_fails_closed_when_config_json_stops_loading(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A hand edit after start: the cached config the startup gate validated keeps serving the last good window.
+    When that config is not cached (the first read after a write invalidated it), the gate cannot know the window:
+    the request is refused (503), nothing is cached, and doctor says config.json does not load."""
+    from maxim.doctor.checks import _check_proxy_context_admission
+    from maxim.runtime import leader_proxy as lp
+
+    monkeypatch.delenv("MAXIM_PROXY_CONTEXT_ADMISSION", raising=False)
+    path = _write({"_format_version": "1.2", "llm": {"n_ctx": 8192}})
+    from maxim.runtime.config_loader import get_config
+
+    get_config()  # the startup gate's load
+    path.write_text(json.dumps(_INVALID), encoding="utf-8")  # the hand edit
+    assert lp._get_proxy_context_window() == 8192  # the last good config, never the defaults
+    lp._reset_proxy_context_window_cache_for_test()
+
+    reset_config_cache()  # not cached any more: the next read meets the invalid file
+    sent: list[tuple[int, object]] = []
+
+    class _Handler:
+        def _send_json(self, status: int, payload: object) -> None:
+            sent.append((status, payload))
+
+    refused = lp._ProxyHandler._refused_oversize(
+        _Handler(), b'{"prompt": "x"}', lp._RequestTarget("/v1/completions", ""), "req-1", "127.0.0.1", 0.0
+    )
+    assert refused is True
+    assert [status for status, _ in sent] == [503]
+    assert lp._proxy_context_window_state == (False, None)  # nothing cached: a fixed file is read on the next request
+    rows = _check_proxy_context_admission()
+    assert rows and rows[0].status == "fail" and "config.json does not load" in rows[0].message
+
+
+# ─── module entry points ────────────────────────────────────────────────────
+
+
+def test_the_download_module_refuses_before_it_parses_its_arguments(capsys: pytest.CaptureFixture[str]) -> None:
+    import sys
+
+    from maxim.models import download
+
+    _write(_INVALID)
+    saved = sys.argv
+    sys.argv = ["maxim.models.download", "--status"]
+    try:
+        assert download.main() == 2
+    finally:
+        sys.argv = saved
+    err = capsys.readouterr().err
+    assert "llm.n_ctx" in err and "maxim config edit" in err
+
+
+def test_the_robot_module_entry_runs_the_shared_startup_step() -> None:
+    """``selfy``'s ``__main__`` dials a robot, so it is checked by reading it: its first step is the shared helper."""
+    import inspect
+
+    from maxim.embodied_runtime import selfy
+
+    source = inspect.getsource(selfy)
+    main_block = source[source.index('if __name__ == "__main__":') :]
+    first_call = main_block.index("engage_offline_and_require_loadable_config()")
+    assert first_call < main_block.index("Maxim()")
+
+
+# ─── readers that used to fall back on a file that does not load ─────────────
+
+
+def test_a_failed_projection_is_not_recorded_as_applied() -> None:
+    """The projection undoes its env writes before it loads; a load that raises must leave its record saying so
+    (the generation stamp alone already re-projects next time, so this pins the record, not a second refusal)."""
+    from maxim.runtime import lane_backends
+
+    _write({"_format_version": "1.2"})
+    lane_backends._apply_lane_config_to_env(None)
+    assert lane_backends._lane_env_applied is True
+    from maxim.runtime.config_loader import invalidate_config_cache
+
+    _write(_INVALID)
+    invalidate_config_cache()  # what a config.json write does: it moves the generation the projection is stamped with
+    with pytest.raises(ConfigJsonInvalid):
+        lane_backends._apply_lane_config_to_env(None)
+    assert lane_backends._lane_env_applied is False
+
+
+@pytest.mark.parametrize("reader", ["_warn_cloud_over_leader", "_config_placements_read"])
+def test_the_router_builds_config_readers_refuse_instead_of_reading_nothing(reader: str) -> None:
+    from maxim.runtime import lane_backends
+
+    _write(_INVALID)
+    with pytest.raises(ConfigJsonInvalid):
+        if reader == "_warn_cloud_over_leader":
+            lane_backends._warn_cloud_over_leader(None, profile=None)
+        else:
+            lane_backends._config_placements_read(None)
+
+
+def test_the_cloud_budget_reader_keeps_the_files_own_refusal_not_a_bad_cap() -> None:
+    from maxim.exceptions import CloudBudgetInvalid
+    from maxim.models.language.config import LLMConfig, with_cloud_settings
+
+    _write(_INVALID)
+    own = LLMConfig(cloud_enabled=True, providers={"p": {"type": "anthropic", "redaction_policy": "strict"}})
+    with pytest.raises(ConfigJsonInvalid) as raised:
+        with_cloud_settings(own)
+    assert not isinstance(raised.value, CloudBudgetInvalid)
+
+
+def test_remote_update_is_refused_naming_the_file_not_the_setting(caplog: pytest.LogCaptureFixture) -> None:
+    from maxim.runtime import leader_proxy
+
+    _write(_INVALID)
+    with caplog.at_level("WARNING", logger=leader_proxy.logger.name):
+        assert leader_proxy._remote_update_allowed() is False
+    assert "config.json does not load" in caplog.text
+    assert "is malformed" not in caplog.text
+
+
+def test_doctors_remote_admin_row_names_the_file_not_the_setting(monkeypatch: pytest.MonkeyPatch) -> None:
+    from maxim.doctor import checks
+    from maxim.runtime import role
+
+    monkeypatch.setattr(role, "resolved_role", lambda *a, **k: ("leader", "test"))
+    _write(_INVALID)
+    row = checks.check_remote_admin()
+    assert row.status == "warn"
+    assert "config.json does not load" in row.message
+    assert "is malformed" not in row.message
+
+
+def test_the_roy_preflight_refuses_instead_of_probing_the_defaults(monkeypatch: pytest.MonkeyPatch) -> None:
+    from maxim.simulation import roy_runner
+
+    for name in ("ANTHROPIC_API_KEY", "MAXIM_LLM_URL"):
+        monkeypatch.delenv(name, raising=False)
+    _write(_INVALID)
+    with pytest.raises(ConfigJsonInvalid):
+        roy_runner._preflight_llm()

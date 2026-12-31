@@ -973,7 +973,7 @@ class Maxim(InputHandlerMixin, ConnectionMixin, MovementMixin, VisionStreamMixin
 
 
 if __name__ == "__main__":
-    from maxim.runtime.config_loader import engage_offline_if_configured
+    from maxim.runtime.config_loader import engage_offline_and_require_loadable_config
 
-    engage_offline_if_configured()  # first, before any subprocess or socket (#1315 item 10b)
+    engage_offline_and_require_loadable_config()  # first, before any subprocess or socket (#1315 item 10b, D1)
     conscience = Maxim()

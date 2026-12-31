@@ -1057,12 +1057,12 @@ def llm_switched_off() -> bool:
 def cloud_switch() -> bool | None:
     """The operator's cloud switch, ``cloud.enabled`` from env, then config.json; ``None`` when neither sets it. A value
     that cannot be read as a boolean is off, with a warning: it must not open a billed path (#2043)."""
-    from maxim.exceptions import ConfigDirUnreadable, ConfigJsonInvalid, ConfigJsonTooNew, ConfigurationError
+    from maxim.exceptions import CONFIG_JSON_UNLOADABLE, ConfigurationError
     from maxim.runtime.config_loader import resolve_setting
 
     try:
         value, source = resolve_setting("cloud.enabled")
-    except (ConfigDirUnreadable, ConfigJsonInvalid, ConfigJsonTooNew):
+    except CONFIG_JSON_UNLOADABLE:
         raise  # the whole file does not load: its own refusal, not a switch read as off (D1)
     except (ConfigurationError, OSError) as e:
         spelled = _as_bool(os.getenv("MAXIM_LLM_CLOUD_ENABLED"))  # y / n, which the config layer does not take
@@ -1143,13 +1143,7 @@ def with_cloud_settings(llm_config: LLMConfig) -> LLMConfig:
     - ``cloud.session_budget_usd`` sets the cap when env or config.json names one, else llm.json's
       ``routing.max_session_cost`` or the router's default applies. 0 means no cap. An unreadable value raises
       ``CloudBudgetInvalid``: a spend cap is never guessed."""
-    from maxim.exceptions import (
-        CloudBudgetInvalid,
-        ConfigDirUnreadable,
-        ConfigJsonInvalid,
-        ConfigJsonTooNew,
-        ConfigurationError,
-    )
+    from maxim.exceptions import CONFIG_JSON_UNLOADABLE, CloudBudgetInvalid, ConfigurationError
     from maxim.runtime.config_loader import resolve_setting
 
     if not llm_config.cloud_enabled:
@@ -1161,7 +1155,7 @@ def with_cloud_settings(llm_config: LLMConfig) -> LLMConfig:
     routing = dict(llm_config.routing or {})
     try:
         budget, source = resolve_setting("cloud.session_budget_usd")
-    except (ConfigDirUnreadable, ConfigJsonInvalid, ConfigJsonTooNew):
+    except CONFIG_JSON_UNLOADABLE:
         raise  # the whole file does not load: its own refusal, not a bad cap (D1)
     except (ConfigurationError, OSError) as e:
         raise CloudBudgetInvalid(str(e)) from e

@@ -1484,8 +1484,9 @@ def _check_format_version(data: dict[str, Any]) -> tuple[str, bool]:
     version than the loader knows but the major version matches —
     triggering the I-6/IM4 forward-compat tolerance for unknown keys.
 
-    Raises :class:`ConfigurationError` on a future major (the breaking
-    case per CC1).
+    Raises :class:`~maxim.exceptions.ConfigJsonTooNew` on a future major (the breaking case per CC1) and
+    :class:`~maxim.exceptions.ConfigJsonInvalid` on a malformed version, so the config writer's callers
+    (``config set``/``unset``) print the same fix as a load does.
 
     **Post-implementation Architecture #1 fold:** the version-string
     extraction routes through :func:`maxim.utils.format_version.check_format_version`,
@@ -1509,9 +1510,11 @@ def _check_format_version(data: dict[str, Any]) -> tuple[str, bool]:
     # config.json specifically we want stricter behavior because the
     # file is CLI-canonical and the CLI never writes a non-string
     # version.
+    from maxim.exceptions import ConfigJsonInvalid
+
     raw_field = data.get("_format_version")
     if raw_field is not None and (not isinstance(raw_field, str) or not raw_field):
-        raise ConfigurationError(f"config.json: _format_version must be a non-empty string, got {raw_field!r}")
+        raise ConfigJsonInvalid(f"config.json: _format_version must be a non-empty string, got {raw_field!r}")
 
     # check_format_version returns a string version or LEGACY_VERSION
     # when the field is absent. We treat absent as "same as loader"
@@ -1531,7 +1534,7 @@ def _check_format_version(data: dict[str, Any]) -> tuple[str, bool]:
         major = int(major_str)
         minor = int(minor_str)
     except (ValueError, IndexError) as e:
-        raise ConfigurationError(
+        raise ConfigJsonInvalid(
             f"config.json: _format_version {raw!r} is not a valid major.minor version string"
         ) from e
 
@@ -1543,7 +1546,7 @@ def _check_format_version(data: dict[str, Any]) -> tuple[str, bool]:
         raise ConfigJsonTooNew(
             f"config.json: _format_version {raw!r} is a future major version "
             f"(loader knows {CONFIG_FORMAT_VERSION}). Major version bumps are "
-            f"breaking per CC1 — upgrade Maxim or downgrade the config file."
+            f"breaking per CC1 — upgrade Maxim to read it."
         )
     if major < known_major:
         # Older major — for 1.x there is no 0.x case to handle; the
@@ -2260,10 +2263,12 @@ def _read_config_json(path: Path) -> Any | None:
     if not config_file_present(path):
         return None
 
+    from maxim.exceptions import ConfigJsonUnreadable
+
     try:
         raw = path.read_text(encoding="utf-8")
     except (OSError, UnicodeDecodeError) as e:  # not UTF-8 is unreadable too: typed, not a raw traceback
-        raise ConfigurationError(f"config.json: failed to read {path}: {e}") from e
+        raise ConfigJsonUnreadable(f"config.json: failed to read {path}: {e}") from e
 
     stripped = raw.strip()
     if not stripped:
@@ -2272,13 +2277,13 @@ def _read_config_json(path: Path) -> Any | None:
     try:
         data = json.loads(stripped)
     except json.JSONDecodeError as e:
-        raise ConfigurationError(
+        raise ConfigJsonUnreadable(
             f"config.json: invalid JSON at {path} (line {e.lineno}, col {e.colno}): {e.msg}"
         ) from e
-    except ValueError as e:  # an integer literal past Python's digit limit: not JSON this build can read
-        raise ConfigurationError(f"config.json: invalid JSON at {path}: {e}") from e
+    except (ValueError, RecursionError) as e:  # an integer past the digit limit, or nesting past the recursion limit
+        raise ConfigJsonUnreadable(f"config.json: invalid JSON at {path}: {e}") from e
     if data is None:  # a literal `null` is a file, not an absent one: never the defaults
-        raise ConfigurationError(f"config.json: root must be a JSON object, got null at {path}")
+        raise ConfigJsonUnreadable(f"config.json: root must be a JSON object, got null at {path}")
     return data
 
 
@@ -2350,9 +2355,18 @@ def require_loadable_config() -> MaximConfig:
     A file that fails validation raises :class:`~maxim.exceptions.ConfigJsonInvalid`, a newer major format
     :class:`~maxim.exceptions.ConfigJsonTooNew` (both in ``CONFIG_REFUSALS``: every run mode exits 2 naming the fix),
     an unreadable config dir :class:`~maxim.exceptions.ConfigDirUnreadable`, and a file that cannot be read or parsed
-    :class:`ConfigurationError`. Called first by ``cli._main_impl`` (every command but ``doctor`` and ``config``),
-    ``api._engage_offline`` and ``lane_backends._router_build_preflight``."""
+    :class:`~maxim.exceptions.ConfigJsonUnreadable`. Called first by ``cli._main_impl`` (every command but ``doctor``,
+    ``config`` and a top-level ``--help``) and by :func:`engage_offline_and_require_loadable_config`."""
     return get_config()
+
+
+def engage_offline_and_require_loadable_config() -> MaximConfig:
+    """A command's or a library run's first step: the offline latch from ``llm.offline`` (V20, before any subprocess
+    or socket), then :func:`require_loadable_config` (D1). The one startup helper for every entry that is not
+    ``cli.main`` (which places the gate after its own exemptions): ``api._engage_offline``,
+    ``lane_backends._router_build_preflight``, ``python -m maxim.models.download`` and ``selfy``'s ``__main__``."""
+    engage_offline_if_configured()
+    return require_loadable_config()
 
 
 def invalidate_config_cache() -> None:

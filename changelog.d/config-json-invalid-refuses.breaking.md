@@ -1,12 +1,16 @@
 - A `config.json` that parses but fails validation (a value of the wrong type or out of range, an unknown or
   misspelled key) now stops every command with exit 2, naming the setting and the fix, instead of being silently
   replaced by the built-in defaults. Before, a run could start on settings you never chose, with no warning beyond
-  a log line. A `config.json` with a newer major format stops the same way, naming the upgrade (or
-  `maxim config downgrade`). Library calls (`maxim.run`, `maxim.create.router()` and the other API verbs) raise the
-  same typed errors, `ConfigJsonInvalid` and `ConfigJsonTooNew`.
-  - `maxim doctor` and `maxim config` still run against such a file: `doctor` reports it, `config get`/`list`
-    print the error with the fix instead of a traceback, and `config set`/`unset` refuse and name the fix.
-  - A file that is not JSON, holds a bare `null`, or has an integer too long to read is reported as unreadable
-    (`maxim` already refused to start on those), not read as no config.
+  a log line. A subcommand's own `-h` refuses too. A `config.json` with a newer major format stops the same way,
+  naming the upgrade. Library calls that read config (`maxim.run`, `maxim.create.router()`, the other API verbs,
+  `python -m maxim.models.download`) raise the same typed errors: `ConfigJsonInvalid`, `ConfigJsonTooNew` and
+  `ConfigJsonUnreadable` (all three, with `ConfigDirUnreadable`, in `maxim.exceptions.CONFIG_JSON_UNLOADABLE`).
+  - `maxim doctor`, `maxim.diagnose()` and `maxim config` still run against such a file: doctor reports it as a
+    failed row, `config get`/`list` print the error with the fix instead of a traceback, and `config set`/`unset`
+    refuse and name the fix. A top-level `maxim --help` still prints.
+  - A file that is not JSON, holds a bare `null`, has an integer too long to read or nests too deeply is reported
+    as unreadable (`maxim` already refused to start on those), not read as no config.
+  - A leader proxy whose `config.json` stops loading refuses inference requests (HTTP 503) instead of turning its
+    context-window check off.
   - **Migration:** run `maxim doctor`. If it reports config.json, run `maxim config edit` and fix (or remove) the
     setting it names; runs start again once the file validates.
