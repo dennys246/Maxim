@@ -206,6 +206,29 @@ def register_leader_endpoint(base_url: str) -> None:
 _MIN_KEY_LEN_FOR_TAIL = 12
 
 
+def _leader_identity(url: str | None) -> tuple[str, str, str] | None:
+    """``url`` as the leader it names: (scheme, host[:port], path), with scheme and host case-folded and a trailing
+    slash and ``/v1`` dropped. None for a URL with no host (``http:good.test`` parses with the host as its path)."""
+    from urllib.parse import urlsplit
+
+    if not url:
+        return None
+    try:
+        parts = urlsplit(url.strip())
+    except ValueError:  # e.g. an unclosed IPv6 bracket: names no leader, so it matches none
+        return None
+    if not parts.netloc:
+        return None
+    path = parts.path.rstrip("/")
+    path = path[: -len("/v1")] if path.endswith("/v1") else path
+    return parts.scheme.lower(), parts.netloc.lower(), path
+
+
+def same_leader_url(a: str | None, b: str | None) -> bool:
+    ident = _leader_identity(a)
+    return ident is not None and ident == _leader_identity(b)
+
+
 def truncate_key(key: str, *, keep: int = 4) -> str:
     """The key as an operator may see it: ``…`` and its last ``keep`` characters, enough to tell two keys apart.
 

@@ -29,11 +29,6 @@
       "lines": 462
     },
     {
-      "file": "src/maxim/doctor/checks.py",
-      "qualname": "check_env_config",
-      "lines": 205
-    },
-    {
       "file": "src/maxim/embodied_runtime/agentic_runtime.py",
       "qualname": "AgenticRuntimeMixin._start_agentic_runtime",
       "lines": 646
