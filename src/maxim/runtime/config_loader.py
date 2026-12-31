@@ -1329,9 +1329,10 @@ def resolve_setting(
     if config is None:
         try:
             config = get_config()
-        except ConfigDirUnreadable:
+        except (ConfigDirUnreadable, ConfigLockHeld):
             # Not a malformed file to fall past: defaults here would silently drop the operator's settings,
-            # `tools.deny` among them (fail open), when nothing in the config dir can be read (#1403).
+            # `tools.deny` among them (fail open), when nothing in the config dir can be read (#1403); a read under
+            # the config lock is a code defect, never a default.
             raise
         except Exception:
             # If load_config raised (parse error, permission denied), preserve
@@ -2256,8 +2257,8 @@ def _peer_api_key_ref_for_migration(api_key: str) -> str | None:
         return str(api_key_path)
     except OSError as e:
         raise PeerYmlMigrationUnavailable(
-            f"the peer.yml API key cannot be written to {config_path().parent / 'api_key'} for the peer.yml → "
-            f"config.json migration: {e.strerror or e}"
+            "the peer.yml API key cannot be written to its key file (api_key, beside config.json) for the peer.yml → "
+            f"config.json migration: {e.strerror or type(e).__name__}"
         ) from e
 
 
@@ -2324,7 +2325,8 @@ _config_locks_held = threading.local()
 
 
 def _config_lock_key(target: Path) -> str:
-    return os.path.abspath(str(target))
+    """One key per FILE: two spellings of it (a symlinked ``~/.config``) share one lock, so they share one key."""
+    return os.path.realpath(str(target))
 
 
 def _config_lock_held(target: Path) -> bool:

@@ -292,20 +292,28 @@ class TestTheMigrationFollowsTheWriterLock:
         assert done.stdout.strip() == "ok"
 
     def test_a_nested_config_lock_raises_instead_of_hanging(self, fake_home):
-        """Any config write, or a ``load_config``, reached while this thread holds the config lock raises
-        ``ConfigLockHeld``, whether or not a migration is owed: a regression is loud on every path, not only on a
-        peer.yml machine whose migration failed."""
+        """Any config write, a ``load_config``, or a reader that falls past a malformed config (``resolve_setting`` to
+        defaults, role detection to a lower rank) reached while this thread holds the config lock raises ``ConfigLockHeld``, whether or not a migration
+        is owed, and so does a second spelling of the same file (a symlinked config dir): a regression is loud, never a
+        hang or a silent default."""
         code = (
             "from dataclasses import replace\n"
             "from maxim.exceptions import ConfigLockHeld\n"
             "from maxim.runtime import config_writer as cw\n"
-            "from maxim.runtime.config_loader import config_path, load_config\n"
+            "from maxim.runtime.config_loader import config_path, load_config, reset_config_cache, resolve_setting\n"
+            "from maxim.runtime.role import detect_role\n"
+            "import os\n"
             "cw.set_field('llm.n_ctx', '4096')\n"
+            "link = config_path().parent.parent / 'linked'\n"
+            "os.symlink(config_path().parent, link)\n"
             "before = config_path().read_text()\n"
             "inner = {\n"
             "    'write_config': lambda c: cw.write_config(c, explicit=frozenset()),\n"
             "    'set_field': lambda c: cw.set_field('llm.n_ctx', '2048'),\n"
             "    'load_config': lambda c: load_config(),\n"
+            "    'resolve_setting': lambda c: (reset_config_cache(), resolve_setting('llm.n_ctx')),\n"
+            "    'symlinked set_field': lambda c: cw.set_field('llm.n_ctx', '2048', path=link / 'config.json'),\n"
+            "    'detect_role': lambda c: detect_role([]),\n"
             "}\n"
             "for name, call in inner.items():\n"
             "    def mutator(c, call=call):\n"
@@ -321,12 +329,142 @@ class TestTheMigrationFollowsTheWriterLock:
         )
         done = _run_child(fake_home, code)
         assert done.returncode == 0, done.stderr
-        assert done.stdout.split("\n")[:4] == [
+        assert done.stdout.split("\n")[:7] == [
             "write_config refused",
             "set_field refused",
             "load_config refused",
+            "resolve_setting refused",
+            "symlinked set_field refused",
+            "detect_role refused",
             "after 1024",
         ], done.stdout
+
+    def test_the_held_lock_is_released_when_the_write_raises(self, fake_home):
+        """A mutator that raises leaves nothing held: the next read and write in this thread work."""
+        from maxim.runtime import config_writer as cw
+
+        def boom(c):
+            raise ValueError("mutator failed")
+
+        with pytest.raises(ValueError):
+            cw.mutate_config(boom, assigned=frozenset())
+        cw.set_field("llm.n_ctx", "6144")
+        assert load_config().llm.n_ctx == 6144
+
+    def test_write_config_refuses_to_create_the_file_while_the_migration_is_owed(self, fake_home):
+        """A bare ``write_config`` creating config.json would end the migration for good without the leader."""
+        from maxim.exceptions import ConfigurationError
+        from maxim.runtime import config_writer as cw
+
+        _write_peer_yml(fake_home)
+        with pytest.raises(ConfigurationError, match="peer.yml is still to be migrated"):
+            cw.write_config(MaximConfig(), explicit=frozenset())
+        assert not config_path().exists()
+
+    def test_config_edit_on_an_unmigrated_peer_yml_carries_the_migration(self, fake_home, monkeypatch):
+        """``maxim config edit`` creates the skeleton; with ``MAXIM_ROLE`` exported role detection never read the
+        config first, so a bare skeleton ended the migration for good."""
+        from maxim.runtime.config_cli import run_config_subcommand
+
+        _write_peer_yml(fake_home)
+        monkeypatch.setenv("MAXIM_ROLE", "peer")
+        monkeypatch.setenv("EDITOR", "true")
+        monkeypatch.delenv("VISUAL", raising=False)
+        assert run_config_subcommand(["edit"]) == 0
+        reset_config_cache()
+        cfg = load_config()
+        assert cfg.role == "peer" and cfg.lanes.large.remote_url == "http://leader.example.com/v1"
+
+    def test_the_config_lock_is_taken_in_one_place(self):
+        """``_config_file_lock`` is the only place this module takes a ``FileLock``: a direct take elsewhere would
+        bypass the nested-take refusal and the ``load_config`` guard."""
+        import ast
+        import inspect
+
+        from maxim.runtime import config_writer as cw
+
+        tree = ast.parse(inspect.getsource(cw))
+        takers = {
+            fn.name
+            for fn in ast.walk(tree)
+            if isinstance(fn, ast.FunctionDef)
+            for node in ast.walk(fn)
+            if isinstance(node, ast.Call)
+            and (getattr(node.func, "id", None) == "FileLock" or getattr(node.func, "attr", None) == "FileLock")
+        }
+        assert takers == {"_config_file_lock"}, takers
+        users = {
+            fn.name
+            for fn in ast.walk(tree)
+            if isinstance(fn, ast.FunctionDef) and fn.name != "_lock_path_for"
+            for node in ast.walk(fn)
+            if isinstance(node, ast.Name) and node.id == "_lock_path_for"
+        }
+        assert users == {"_config_file_lock"}, users
+
+    def test_the_read_side_migration_writes_under_the_lock(self, fake_home, monkeypatch):
+        """The read's create-only check and its write happen under the config lock: a writer that starts while the
+        read is between them waits, then starts from the migrated file. Unlocked, the writer commits first and the
+        read's write drops its n_ctx."""
+        import threading
+        import time
+
+        from maxim.runtime import config_writer as cw
+
+        _write_peer_yml(fake_home)
+        inside, go = threading.Event(), threading.Event()
+        real_seed = cw._peer_yml_migration_seed
+        reader_name = "migration-reader"
+
+        def paused_seed(peer):
+            if threading.current_thread().name == reader_name:
+                inside.set()
+                assert go.wait(30)
+            return real_seed(peer)
+
+        monkeypatch.setattr(cw, "_peer_yml_migration_seed", paused_seed)
+        errors: list[BaseException] = []
+
+        def run(fn):
+            try:
+                fn()
+            except BaseException as e:  # noqa: BLE001 — re-raised below in the test thread
+                errors.append(e)
+
+        reader = threading.Thread(target=run, args=(load_config,), name=reader_name, daemon=True)
+        reader.start()
+        assert inside.wait(30)
+        writer = threading.Thread(target=run, args=(lambda: cw.set_field("llm.n_ctx", "6144"),), daemon=True)
+        writer.start()
+        time.sleep(0.5)  # an unlocked writer finishes well inside this; a locked one waits for the reader
+        go.set()
+        reader.join(30)
+        writer.join(30)
+        assert not reader.is_alive() and not writer.is_alive() and not errors, errors
+        reset_config_cache()
+        cfg = load_config()
+        assert cfg.llm.n_ctx == 6144  # not the default (8192): a lost write must be visible
+        assert cfg.role == "peer" and cfg.lanes.large.remote_url == "http://leader.example.com/v1"
+
+    @pytest.mark.timeout(30)
+    def test_a_nested_take_raises_in_process(self, fake_home):
+        """The same refusals in this process (the child test above is the hang backstop; this one runs the raises
+        where coverage sees them)."""
+        from dataclasses import replace
+
+        from maxim.exceptions import ConfigLockHeld
+        from maxim.runtime import config_writer as cw
+
+        cw.set_field("llm.n_ctx", "4096")
+        for inner in (lambda: cw.write_config(MaximConfig(), explicit=frozenset()), load_config):
+
+            def mutator(c, inner=inner):
+                inner()
+                return replace(c, llm=replace(c.llm, n_ctx=6144))
+
+            with pytest.raises(ConfigLockHeld):
+                cw.mutate_config(mutator, assigned=frozenset({"llm.n_ctx"}))
+        assert load_config().llm.n_ctx == 4096
 
     def test_a_read_side_migration_never_overwrites_a_write_committed_in_between(self, fake_home, monkeypatch):
         """In one process: a first ``load_config`` decides the migration is owed, then a ``set_field`` commits

@@ -149,6 +149,14 @@ def _cmd_list(argv: list[str]) -> int:
     return _print_all_fields(config, as_json=as_json)
 
 
+def _print_refusal(e: ConfigurationError) -> None:
+    """A refused config write: the reason, and the typed refusal's fix when it names one."""
+    print(f"✗ {e}", file=sys.stderr)
+    fix = getattr(e, "fix_hint", None)
+    if fix:
+        print(f"  → {fix}", file=sys.stderr)
+
+
 def _print_all_fields(config: MaximConfig, *, as_json: bool) -> int:
     """Render every absorbed field with its effective value + source."""
     rows: list[tuple[str, object, str]] = []
@@ -243,7 +251,7 @@ def _cmd_set(argv: list[str]) -> int:
         try:
             unset_field(field_path)
         except ConfigurationError as e:
-            print(f"✗ {e}", file=sys.stderr)
+            _print_refusal(e)
             return 2
         except OSError as e:
             print(f"✗ failed to write config: {e}", file=sys.stderr)
@@ -254,7 +262,7 @@ def _cmd_set(argv: list[str]) -> int:
     try:
         set_field(field_path, raw_value)
     except ConfigurationError as e:
-        print(f"✗ {e}", file=sys.stderr)
+        _print_refusal(e)
         return 2
     except OSError as e:
         print(f"✗ failed to write config: {e}", file=sys.stderr)
@@ -280,7 +288,7 @@ def _cmd_unset(argv: list[str]) -> int:
     try:
         unset_field(field_path)
     except ConfigurationError as e:
-        print(f"✗ {e}", file=sys.stderr)
+        _print_refusal(e)
         return 2
     except OSError as e:
         print(f"✗ failed to write config: {e}", file=sys.stderr)
@@ -312,10 +320,15 @@ def _cmd_edit(argv: list[str]) -> int:
     target.parent.mkdir(parents=True, exist_ok=True)
 
     if not target.is_file():
-        # Seed with a minimal skeleton so the operator sees the shape
-        from maxim.runtime.config_writer import write_config
+        # Seed with a minimal skeleton so the operator sees the shape: nothing chosen yet, {"_format_version": ...},
+        # or the peer.yml migration when it is still owed (a bare write would end it for good).
+        from maxim.runtime.config_writer import mutate_config
 
-        write_config(MaximConfig(), explicit=frozenset())  # nothing chosen yet: {"_format_version": ...}
+        try:
+            mutate_config(lambda current: current, assigned=frozenset())
+        except ConfigurationError as e:
+            _print_refusal(e)
+            return 2
 
     editor = os.environ.get("VISUAL") or os.environ.get("EDITOR") or "vi"
 

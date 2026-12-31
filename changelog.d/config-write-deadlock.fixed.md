@@ -3,13 +3,17 @@
   (`config_writer.mutate_config`, `set_field`, `save_leader`, `apply_cloud_setup` or `apply_mesh_setup`), on a
   machine with `peer.yml` and no `config.json`, waited forever. The writer took the config file lock, then read the
   config through `load_config`, whose one-time `peer.yml` migration took a second lock on the same file and waited
-  for the first. The CLI was not affected: `maxim config set` and `maxim peer connect` read the config before they
-  write. Separately, the migration checked for `config.json` outside the lock and then overwrote it, so two first
+  for the first. `maxim config set` hung the same way when `MAXIM_ROLE` was exported (otherwise role detection read
+  the config, and so migrated, before the write). Separately, the migration checked for `config.json` outside the lock and then overwrote it, so two first
   accesses at once (two processes, or `maxim serve`'s first read beside a setup request) could lose a setting.
   - A config write now starts from the migration under its own lock: the migrated leader and the write land in one
     file. A config read writes the migration only if `config.json` is still absent once it holds the lock.
-  - A nested take of the config lock (a config write or `load_config` reached during a config write) now raises
-    `ConfigLockHeld` instead of hanging.
+  - A nested take of the config lock (a config write, `load_config` or `resolve_setting` reached during a config
+    write, through any spelling of the file's path) now raises `ConfigLockHeld` instead of hanging. It is not a
+    `ConfigurationError`, so no handler that falls past a malformed config turns it into a default.
+  - `maxim config edit` on a machine with an unmigrated `peer.yml` creates `config.json` with the migration instead of
+    an empty skeleton that ended it for good, and `config_writer.write_config` refuses to create the file while the
+    migration is owed.
   - When the migration is owed but cannot be prepared (its API key cannot be written to the key file), a config write
-    refuses with `PeerYmlMigrationUnavailable` and writes nothing, so it can no longer end the migration for good; a
+    refuses with `PeerYmlMigrationUnavailable` (the CLI prints its fix) and writes nothing, so it can no longer end the migration for good; a
     config read warns, writes nothing, and the next read or write tries again.

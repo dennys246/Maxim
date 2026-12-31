@@ -835,14 +835,16 @@ class ConfigDirUnreadable(ConfigurationError):
     """
 
 
-class ConfigLockHeld(ConfigurationError):
+class ConfigLockHeld(MaximError, RuntimeError):
     """This thread already holds the config file lock and asked for it again: a config read or write reached while
     a config write is in progress in the same thread.
 
     A second ``FileLock`` on the same path is a new descriptor, and on Unix its ``flock`` waits on the first one
     forever, so the nested take is refused instead of hanging. Raised by ``config_writer._config_file_lock`` (a nested
     write) and ``config_loader.load_config`` (a read that may migrate peer.yml, i.e. write). A code defect, not an
-    operator error: the caller must read with ``config_loader._read_config_without_migration`` under the lock.
+    operator error, so deliberately NOT a :class:`ConfigurationError`: the handlers that fall past a malformed config
+    (role detection, ``resolve_setting``) must not turn it into a silently wrong value. Under the lock, read the raw
+    file or use the config writer's own read.
     """
 
 
@@ -1350,6 +1352,8 @@ __all__ = [
     "BuiltinControllerTypeTaken",
     "ConfigurationError",
     "ConfigDirUnreadable",
+    "ConfigLockHeld",
+    "PeerYmlMigrationUnavailable",
     "UserProfilesInvalid",
     "RobotsConfigError",
     "CliOptionsRefused",

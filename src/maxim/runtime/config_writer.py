@@ -7,9 +7,10 @@ CI grep allow-lists this file + its test file as the only callers of
 sanctioned writer for ``mesh.yml``.
 
 The IM2 caller gate in ``.github/workflows/test.yml`` enumerates the
-sanctioned callers of ``write_config`` / ``mutate_config`` /
-``set_field``: the operator-explicit config verbs (``config_cli``,
-``peer/cli``) plus, test-side, each suite that exercises a real
+sanctioned callers of ``write_config`` / ``write_migration_seed`` /
+``mutate_config`` / ``set_field``: the operator-explicit config verbs
+(``config_cli``, ``peer/cli``), the loader's peer.yml migration
+(``write_migration_seed`` only), plus, test-side, each suite that exercises a real
 ``config set`` → ``load_config`` round trip. Test files are listed
 individually rather than by a ``tests/`` wildcard so a new test-side
 writer stays visible in review; a section whose round trip is only
@@ -109,8 +110,8 @@ def _config_file_lock(target: Path) -> Iterator[None]:
     _config_locks_held.paths = held
     key = _config_lock_key(target)
     with FileLock(_lock_path_for(target)):
-        held.add(key)
         try:
+            held.add(key)
             yield
         finally:
             held.discard(key)
@@ -204,6 +205,12 @@ def write_config(
     target.parent.mkdir(parents=True, exist_ok=True)
     payload = _write_payload(config, explicit)
     with _config_file_lock(target):
+        if _peer_yml_owed(target) is not None:
+            # Creating config.json without the migrated leader would end the peer.yml migration for good.
+            raise ConfigurationError(
+                f"config_writer: {target} does not exist yet and peer.yml is still to be migrated into it; "
+                "write through mutate_config (`maxim config set`), which carries the migration"
+            )
         atomic_write_json(str(target), payload)
 
     # Long-lived processes (maxim serve) re-read config after setup writes —
