@@ -16,6 +16,7 @@ from collections.abc import Collection, Sequence
 from typing import TYPE_CHECKING, Any
 
 from maxim.agents.autonomy import AutonomyLevel
+from maxim.exceptions import PromptStyleUnknown
 from maxim.models.language.token_counter import CharEstimateCounter
 from maxim.utils.cancellation import register_stop_event
 from maxim.utils.cloud_redaction import RedactionResult, record_dispatches
@@ -698,6 +699,9 @@ class LLMWorker:
                 e,
                 getattr(e, "fix_hint", ""),
             )
+            return None
+        except PromptStyleUnknown as e:  # a config error found once the model file was read (#2097)
+            logger.error("LLM call refused: %s. %s", e, e.fix_hint)
             return None
         except Exception as e:
             logger.error("LLM call failed: %s", e)

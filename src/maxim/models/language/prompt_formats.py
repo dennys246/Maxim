@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import logging
+import os
 
 logger = logging.getLogger(__name__)
 
@@ -131,6 +132,13 @@ def require_prompt_style(style: object, source: str) -> str:
             f"{source}: {style!r} is not a prompt style Maxim knows (one of {', '.join(list_prompt_styles())})"
         )
     return key
+
+
+def set_by_hand(style: object) -> bool:
+    """Whether ``MAXIM_LLM_PROMPT_STYLE`` names ``style``: an explicit instruction, so it is never "only a default" and
+    a model file's own template never overrides it (#2097, owner decision 2026-12-31)."""
+    named = _style_key(os.getenv("MAXIM_LLM_PROMPT_STYLE"))
+    return bool(named) and named == _style_key(style)
 
 
 DEFAULT_PROMPT_STYLE = "mistral_instruct"

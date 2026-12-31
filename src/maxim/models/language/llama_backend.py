@@ -6,6 +6,7 @@ import threading
 import weakref
 from typing import Any
 
+from maxim.exceptions import PromptStyleUnknown
 from maxim.models.language.file_chat_format import PromptFormat, resolve_prompt_format
 from maxim.utils.logging import warn
 from maxim.utils.optional_deps import require_optional_dependency
@@ -52,6 +53,7 @@ class _LlamaCppBackend:
         self._lock = threading.Lock()
         self.requires_prompt_formatting = True
         self.prompt_format: PromptFormat | None = None  # decided when the model file is known (#2097)
+        self._format_refusal: PromptStyleUnknown | None = None  # remembered, so later calls fail fast
         # A missing model this backend may not download (#1343): asked once, then every later call fails fast.
         self._download_refused = False
         self._security_refusal: BaseException | None = None  # a remembered SECURITY_REFUSALS refusal (#1315 item 10b)
@@ -129,9 +131,15 @@ class _LlamaCppBackend:
                     return False
 
             # Before the load, and outside its try: a refusal is typed and reaches the caller (#2097).
-            self.prompt_format = resolve_prompt_format(
-                model_path, self.cfg.prompt_style, style_omitted=self.cfg.prompt_style_omitted
-            )
+            if self._format_refusal is not None:
+                raise self._format_refusal.with_traceback(None)
+            try:
+                self.prompt_format = resolve_prompt_format(
+                    model_path, self.cfg.prompt_style, style_omitted=self.cfg.prompt_style_omitted
+                )
+            except PromptStyleUnknown as refusal:
+                self._format_refusal = refusal
+                raise
             try:
                 # Sanity-check n_ctx against model name hints to avoid
                 # GGML_ASSERT crashes from over-sized KV cache allocations.
@@ -195,14 +203,15 @@ class _LlamaCppBackend:
             stop=tuple(dict.fromkeys((*stop, *chosen.stop))),
         )
 
-    def _without_second_bos(self, prompt: str) -> str | list[int]:
+    @staticmethod
+    def _without_second_bos(llm: Any, prompt: str) -> str | list[int]:
         """``prompt``, or its tokens without the start token it wrote itself when llama.cpp adds one too: a model
         prompted with two of them replies worse (#2097). llama-cpp-python adds none to a prompt given as tokens."""
-        start = [self._llm.token_bos()]
-        added = list(self._llm.tokenize(b"", add_bos=True, special=True))  # what this vocabulary puts around any text
+        start = [llm.token_bos()]
+        added = list(llm.tokenize(b"", add_bos=True, special=True))  # what this vocabulary puts around any text
         if added[:1] != start:
             return prompt
-        tokens = list(self._llm.tokenize(prompt.encode("utf-8"), add_bos=False, special=True))
+        tokens = list(llm.tokenize(prompt.encode("utf-8"), add_bos=False, special=True))
         return tokens + added[1:] if tokens[:1] == start else prompt
 
     def complete(
@@ -242,7 +251,10 @@ class _LlamaCppBackend:
         elif hasattr(self.cfg, "repeat_penalty"):
             gen_kwargs["repeat_penalty"] = float(self.cfg.repeat_penalty)
 
-        out = self._llm(self._without_second_bos(str(prompt)), **gen_kwargs)
+        llm = self._llm  # one reference: unload() may drop the backend's own at any time
+        if llm is None:
+            return ""
+        out = llm(self._without_second_bos(llm, str(prompt)), **gen_kwargs)
         try:
             return str(out["choices"][0]["text"])
         except Exception:

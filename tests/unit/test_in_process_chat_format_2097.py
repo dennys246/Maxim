@@ -118,8 +118,14 @@ def test_a_template_counts_as_its_own_style_only(style) -> None:
     assert same == ({"chatml", "im_start"} if style in ("chatml", "im_start") else {style})
 
 
-def test_phi4_is_not_chatml() -> None:
-    assert not FileTemplate(PHI4, "", "").is_style("chatml")
+@pytest.mark.parametrize("style", ["chatml", "im_start"])
+def test_phi4_is_not_chatml(style) -> None:
+    assert not FileTemplate(PHI4, "", "").is_style(style)
+
+
+def test_a_user_marker_alone_is_not_phi3() -> None:
+    zephyr = "{% for m in messages %}{{ '<|user|>\n' + m['content'] + eos_token }}{% endfor %}"
+    assert not FileTemplate(zephyr, "", "").is_style("phi3")
 
 
 def test_a_wrong_profile_loses_to_the_file_with_a_warning(tmp_path, caplog) -> None:
@@ -157,10 +163,69 @@ def test_a_template_that_takes_no_system_message_gets_it_in_the_user_text(tmp_pa
     assert backend.prompt_format.name.startswith("chat_template.folded:")
 
 
-@pytest.mark.parametrize("template", [DEEPSEEK, MISTRAL])
-def test_a_blank_system_text_is_left_out(tmp_path, template) -> None:
-    shown = text_of(ask(backend_for(write_gguf(tmp_path / "m.gguf", template), "alpaca"), system="  ", user=" USR "))
-    assert shown in ("<s><User>USR<Assistant>", "<s>[INST] USR [/INST]")
+QWEN = (  # writes a system text of its own when it gets none
+    "{% if messages[0]['role'] != 'system' %}{{ '<|im_start|>system\nYou are Qwen<|im_end|>\n' }}{% endif %}"
+    + CHATML_FILE
+)
+SYSTEM_FIRST = "{{ '[S]' + messages[0]['content'] + '[U]' + messages[1]['content'] }}"  # takes the first text as system
+
+
+@pytest.mark.parametrize(
+    ("template", "system", "user", "expected"),
+    [
+        (
+            QWEN,
+            " ",
+            " USR ",
+            "<|im_start|>system\n<|im_end|>\n<|im_start|>user\nUSR<|im_end|>\n<|im_start|>assistant\n",
+        ),
+        (SYSTEM_FIRST, "", "USR", "[S][U]USR"),
+        (SYSTEM_FIRST, "SYS", "", "[S]SYS[U]"),
+        (MISTRAL, "", "USR", "<s>[INST] USR [/INST]"),
+    ],
+)
+def test_a_blank_text_is_never_filled_in_or_swapped(tmp_path, monkeypatch, template, system, user, expected) -> None:
+    monkeypatch.setattr(_Llama, "adds_bos", False)
+    assert text_of(ask(backend_for(write_gguf(tmp_path / "m.gguf", template), "alpaca"), system, user)) == expected
+
+
+def test_a_template_that_fails_on_a_real_prompt_is_a_refusal(tmp_path) -> None:
+    picky = "{% if 'bad' in messages[1]['content'] %}{{ raise_exception('no') }}{% endif %}" + CHATML_FILE
+    backend = backend_for(write_gguf(tmp_path / "m.gguf", picky), "alpaca")
+    ask(backend)
+    with pytest.raises(ChatFormatRefused, match="failed on a prompt"):
+        backend.complete_chat("SYS", "bad", max_tokens=8, temperature=0.0, stop=())
+
+
+def test_a_file_that_names_no_end_token_adds_no_stop_word(tmp_path) -> None:
+    """An empty stop word matches at once, and every reply comes back empty."""
+    backend = backend_for(write_gguf(tmp_path / "m.gguf", DEEPSEEK, eos=False), "alpaca")
+    assert ask(backend, stop=("one",)).stop == ["one"]
+
+
+def test_a_model_that_is_not_there_gives_no_reply(tmp_path, monkeypatch) -> None:
+    monkeypatch.setattr("maxim.models.download.ensure_available", lambda *_a, **_k: False)
+    backend = backend_for(tmp_path / "gone.gguf", "chatml")
+    assert backend.complete_chat("SYS", "USR", max_tokens=8, temperature=0.0, stop=()) == ""
+
+
+def test_a_reload_reads_the_file_again(tmp_path) -> None:
+    path = write_gguf(tmp_path / "m.gguf", CHATML_FILE)
+    backend = backend_for(path, "chatml")
+    ask(backend)
+    backend.unload()
+    write_gguf(path, DEEPSEEK)
+    assert text_of(ask(backend)) == "<s>SYS<User>USR<Assistant>"
+
+
+def test_the_format_comes_from_the_file_that_was_loaded(tmp_path, monkeypatch) -> None:
+    """The download may save the file under another name than the profile expects."""
+    saved = write_gguf(tmp_path / "Saved.gguf", DEEPSEEK)
+    monkeypatch.setattr("maxim.models.download.ensure_available", lambda *_a, **_k: True)
+    monkeypatch.setattr("maxim.models.language.config.build_model_path", lambda *_a, **_k: str(saved))
+    backend = backend_for(tmp_path / "expected.gguf", "chatml")
+    assert text_of(ask(backend)) == "<s>SYS<User>USR<Assistant>"
+    assert backend._llm.kwargs["model_path"] == str(saved)
 
 
 def test_with_no_style_set_the_file_decides_without_a_warning(tmp_path, caplog) -> None:
@@ -178,14 +243,20 @@ def _damaged(path: Path) -> Path:
     return path
 
 
+def _unreadable(path: Path) -> Path:
+    path.mkdir()  # an OSError on open
+    return path
+
+
 @pytest.mark.parametrize(
     ("make", "says"),
     [
         (lambda p: write_gguf(p, None), "no chat template"),
         (lambda p: write_gguf(p, "  \n"), "no chat template"),
         (_damaged, "can't be read"),
+        (_unreadable, "can't be read"),
     ],
-    ids=["none", "blank", "damaged"],
+    ids=["none", "blank", "damaged", "unreadable"],
 )
 def test_no_template(tmp_path, caplog, make, says) -> None:
     path = make(tmp_path / "m.gguf")
@@ -220,9 +291,59 @@ def test_a_style_set_by_hand_wins_with_a_warning(tmp_path, monkeypatch, caplog) 
     other = backend_for(path, "gemma")  # a style that came from somewhere else
     ask(other)
     assert other.prompt_format.source == "model_file"
-    unset = backend_for(path, "chatml", prompt_style_omitted=True)
-    ask(unset)
-    assert unset.prompt_format.source == "model_file"
+
+
+@pytest.mark.parametrize("template", [DEEPSEEK, None])
+def test_a_style_set_by_hand_reaches_a_provider_with_its_own_model(tmp_path, monkeypatch, template) -> None:
+    """The entry names a model and no style, so its config counted as "nothing chose a style" (review)."""
+    monkeypatch.setenv("MAXIM_LLM_PROMPT_STYLE", "vicuna")
+    router = _router(write_gguf(tmp_path / "m.gguf", template), prompt_style="vicuna")
+    assert router._complete_text("SYS", "USR", temperature=0.0, max_tokens=8)[0] == "reply"
+    (used,) = [b for b in router._backends.values() if b.prompt_format]
+    assert text_of(used._llm.sent[-1]) == "<s>SYS\n\nUSER: USR\nASSISTANT:"
+
+
+def test_a_style_set_by_hand_reaches_an_llm_agent(tmp_path, monkeypatch) -> None:
+    from maxim.agents.llm_agent import LLMAgent
+
+    monkeypatch.setenv("MAXIM_LLM_PROMPT_STYLE", "vicuna")
+    agent = LLMAgent(profile="mine", model_path=str(write_gguf(tmp_path / "m.gguf", None)))
+    assert agent.generate("USR", system_prompt="SYS") == "reply"
+
+
+def test_a_run_that_waits_for_its_model_is_refused(tmp_path, caplog) -> None:
+    router = _router(write_gguf(tmp_path / "m.gguf", None), prompt_style_omitted=True)
+    assert router.warmup()
+    with pytest.raises(ChatFormatRefused):
+        router.wait_ready(timeout=10)
+    assert not router.is_ready and "Set MAXIM_LLM_PROMPT_STYLE" in caplog.text
+
+
+def test_a_refusal_is_remembered(tmp_path, monkeypatch) -> None:
+    from maxim.models.language import file_chat_format as fcf
+
+    read: list[object] = []
+    real = fcf.read_file_template
+    monkeypatch.setattr(fcf, "read_file_template", lambda p: read.append(p) or real(p))
+    backend = backend_for(write_gguf(tmp_path / "m.gguf", None), prompt_style_omitted=True)
+    for _ in range(3):
+        with pytest.raises(ChatFormatRefused):
+            backend.warmup()
+    assert len(read) == 1
+
+
+def test_a_worker_says_how_to_fix_it(tmp_path, caplog) -> None:
+    from maxim.agents.llm_worker import LLMWorker
+    from maxim.utils.call_identity import CallRole
+
+    router = _router(write_gguf(tmp_path / "m.gguf", None), prompt_style_omitted=True)
+    worker = LLMWorker(router, role=CallRole.AGENT)
+    worker.start()
+    try:
+        assert worker.generate_json_direct(system="SYS", user="USR", request_id="r") is None
+    finally:
+        worker.stop()
+    assert "LLM call refused" in caplog.text and "Set MAXIM_LLM_PROMPT_STYLE" in caplog.text
 
 
 def test_a_start_token_is_never_doubled_and_never_lost(tmp_path, monkeypatch) -> None:
@@ -262,7 +383,7 @@ def _router(path: Path, **cfg) -> LLMRouter:
 def test_the_router_sends_and_reports_the_format_really_used(tmp_path) -> None:
     from maxim.models.language import call_accounting as CA
 
-    router = _router(write_gguf(tmp_path / "m.gguf", DEEPSEEK), prompt_style="chatml")
+    router = _router(write_gguf(tmp_path / "m.gguf", DEEPSEEK), prompt_style="chatml", stop=("mine",))
     before = CA.snapshot()
     assert router._complete_text("SYS", "USR", temperature=0.3, max_tokens=8)[0] == "reply"
     window, _ = CA.delta(before, CA.snapshot())
@@ -271,6 +392,7 @@ def test_the_router_sends_and_reports_the_format_really_used(tmp_path) -> None:
     assert (entry["chat_format"], entry["chat_format_source"]) == ("chat_template.default", "model_file")
     used = router._backends[entry["provider_key"]]
     assert text_of(used._llm.sent[-1]) == "<s>SYS<User>USR<Assistant>"
+    assert used._llm.sent[-1].stop == ["mine", "</s>"]  # the config's stop words, then the file's
 
 
 def test_a_backend_that_never_loaded_reports_no_format(tmp_path) -> None:

@@ -19,7 +19,12 @@ from typing import Any
 
 from maxim.exceptions import ChatFormatRefused, GGUFHeaderError
 from maxim.models.gguf_header import read_gguf_metadata
-from maxim.models.language.prompt_formats import build_styled_prompt, list_prompt_styles, require_prompt_style
+from maxim.models.language.prompt_formats import (
+    build_styled_prompt,
+    list_prompt_styles,
+    require_prompt_style,
+    set_by_hand,
+)
 from maxim.utils.optional_deps import require_optional_dependency
 
 logger = logging.getLogger(__name__)
@@ -125,13 +130,6 @@ def _styled(style: str) -> PromptFormat:
     )
 
 
-def _set_by_hand(style: str) -> bool:
-    """Whether ``MAXIM_LLM_PROMPT_STYLE`` names ``style``: an explicit instruction, which a file's template never
-    overrides (owner decision 2026-12-31). A style from a profile or llm.json is not one."""
-    named = os.getenv("MAXIM_LLM_PROMPT_STYLE", "")
-    return bool(named.strip()) and require_prompt_style(named, "MAXIM_LLM_PROMPT_STYLE") == style
-
-
 def resolve_prompt_format(
     model_path: str | os.PathLike[str], prompt_style: str, *, style_omitted: bool
 ) -> PromptFormat:
@@ -142,22 +140,24 @@ def resolve_prompt_format(
     file's own can't carry both texts, and ``PromptStyleUnknown`` for a style that does not exist."""
     name = Path(model_path).name
     style = require_prompt_style(prompt_style, "the model config's prompt_style")
+    by_hand = set_by_hand(style)
+    chosen = by_hand or not style_omitted
     try:
         file, why = read_file_template(model_path), "it has no chat template in its file"
     except (GGUFHeaderError, OSError) as e:
         logger.warning("chat format: can't read the header of %s: %s", model_path, e)
         file, why = FileTemplate("", "", ""), "its header can't be read"
     if not file.text:
-        if style_omitted:
+        if not chosen:
             raise ChatFormatRefused(
-                f"{name}: no chat format is known for this model: {why}, and no prompt_style is set for it "
+                f"{name}: no chat format is known for this model: {why}, and no prompt_style is set next to it "
                 f"(one of {', '.join(list_prompt_styles())})"
             )
         logger.warning("%s: %s, so its prompts use the '%s' format unchecked", name, why, style)
         return _styled(style)
-    if file.is_style(style) and not style_omitted:
+    if chosen and file.is_style(style):
         return _styled(style)
-    if not style_omitted and _set_by_hand(style):
+    if by_hand:
         logger.warning(
             "%s: MAXIM_LLM_PROMPT_STYLE says '%s', but the file's own chat template is another format; using '%s' "
             "as asked",
@@ -166,7 +166,7 @@ def resolve_prompt_format(
             style,
         )
         return _styled(style)
-    if not style_omitted:
+    if chosen:
         logger.warning(
             "%s: its prompt_style is '%s', but the file's own chat template is another format; using the file's",
             name,
@@ -202,8 +202,14 @@ def _from_template(name: str, file: FileTemplate) -> PromptFormat:
         formatter, label, source = folded, f"chat_template.folded:{digest}", "model_file_folded"
 
     def build(system: str, user: str) -> str:
-        texts = (("system", str(system or "").strip()), ("user", str(user or "").strip()))
-        messages = [{"role": role, "content": text} for role, text in texts if text or role == "user"]
-        return str(formatter(messages=messages).prompt)
+        # Always both messages, a blank one too: it is the shape proven above, and with no system message some templates
+        # write one of their own (Qwen's) or take the user's text for it.
+        texts = (("system", system), ("user", user))
+        messages = [{"role": role, "content": str(text or "").strip()} for role, text in texts]
+        try:
+            return str(formatter(messages=messages).prompt)
+        except Exception as e:  # the file's own program: it took the probe's texts and not these
+            logger.warning("the chat template of %s failed on a prompt", name, exc_info=True)
+            raise ChatFormatRefused(f"{name}: the chat template in its file failed on a prompt") from e
 
     return PromptFormat(name=label, source=source, build=build, stop=(file.eos,) if file.eos else ())

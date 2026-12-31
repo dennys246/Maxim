@@ -10,6 +10,7 @@ positive control.
 
 from __future__ import annotations
 
+import os
 import threading
 from dataclasses import dataclass
 from typing import Any
@@ -177,7 +178,8 @@ class LLMAgent(Agent):
 
         profile = normalize_llm_profile(self._agent_config.profile)
         builtin = get_profile(profile) or {}
-        prompt_style = builtin.get("prompt_style")  # llm.json's is not read; without one the model file decides
+        # llm.json's is not read; without one the model file decides (#2097).
+        prompt_style = os.getenv("MAXIM_LLM_PROMPT_STYLE", "").strip() or builtin.get("prompt_style")
         stop = tuple(builtin.get("stop", ["</s>"]))
         n_ctx = builtin.get("n_ctx", self._agent_config.n_ctx)
 
@@ -250,6 +252,9 @@ class LLMAgent(Agent):
 
         Returns:
             The generated response text
+
+        Raises:
+            PromptStyleUnknown: no chat format is known for the model file (#2097); nothing is sent to it
         """
         backend = self._get_backend()
         if backend is None:
@@ -301,6 +306,9 @@ class LLMAgent(Agent):
 
         Returns:
             Parsed JSON dict or None if parsing fails
+
+        Raises:
+            PromptStyleUnknown: as :meth:`generate`
         """
         # Enhance system prompt for JSON output
         sys_prompt = system_prompt or self._agent_config.system_prompt

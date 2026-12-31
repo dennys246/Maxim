@@ -1014,7 +1014,8 @@ class ChatFormatRefused(PromptStyleUnknown):
     nothing sets a prompt style, or its template can't carry the system and the user text.
 
     Raised by ``models/language/file_chat_format.py`` before the model is loaded. A :class:`PromptStyleUnknown`, so the
-    router re-raises it and never tries the next provider.
+    router re-raises it and never tries the next provider. Unlike the other config refusals it is only known once the
+    model file is read, so ``LLMRouter.wait_ready`` re-raises it to a run that waits for its model.
     """
 
     fix_hint = (

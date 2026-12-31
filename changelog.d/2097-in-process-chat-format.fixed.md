@@ -2,8 +2,9 @@
   profile named and never checked it against the model file. A file whose chat template is another format is now prompted
   in that format, with a warning. DeepSeek-R1-Distill-Qwen, which a profile often calls ChatML, is one. When the two
   agree, the prompt is the same as before.
-  - **A model with no format is refused:** when the file has no chat template and no `prompt_style` is set, the call stops
-    and says how to set one. It used to get the Mistral format.
-  - `MAXIM_LLM_PROMPT_STYLE` still overrides the file, now with a warning when they differ.
+  - **A model with no format is refused:** when the file has no chat template and no `prompt_style` is set, the run
+    stops and says how to set one. It used to get the Mistral format. `LLMAgent.generate` raises `ChatFormatRefused`.
+  - `MAXIM_LLM_PROMPT_STYLE` still overrides the file, now with a warning when they differ. `LLMAgent` reads it too.
+  - Phi-4 is no longer taken for ChatML, in Maxim's own process or on a server it starts.
   - Llama 2 and Llama 3 prompts could start with two start tokens, which lowers reply quality. They now start with one.
   - A simulation report names the format that was really used.

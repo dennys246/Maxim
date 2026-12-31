@@ -39,6 +39,7 @@ from maxim.models.language.prompt_formats import (
     DEFAULT_PROMPT_STYLE,
     _build_prompt,
     require_prompt_style,
+    set_by_hand,
     warn_style_never_set,
 )
 from maxim.models.language.json_parser import _extract_json_object
@@ -223,7 +224,9 @@ def _model_loaded(cfg: LLMConfig, provider_type: str) -> str:
 def _style_never_set(built: LLMConfig, provider: dict[str, Any], session: LLMConfig, provider_type: str) -> bool:
     """Whether nothing chose the prompt style ``built`` uses for its model (#2097): the entry carries that mark (a
     placement's fallback), or it sets no style and either names a model of its own or the session's has none. Never for
-    the default model, whose format the default style is."""
+    the default model, whose format the default style is, nor for a style ``MAXIM_LLM_PROMPT_STYLE`` set by hand."""
+    if set_by_hand(built.prompt_style):
+        return False
     loaded, sessions = _model_loaded(built, provider_type), _model_loaded(session, provider_type)
     if loaded == LLMConfig().model_base and built.prompt_style == DEFAULT_PROMPT_STYLE:
         return False
@@ -312,6 +315,7 @@ class LLMRouter:
         self._closed = False
         self._ready_event = threading.Event()  # Set when warmup completes
         self._warmup_failed = False
+        self._warmup_refusal: PromptStyleUnknown | None = None  # a config the warmed model refused (#2097)
         self._drain_constraint = drain_constraint
         self._auto_drain_callback = auto_drain_callback
         self._pending_auto_drains: list[tuple[str, str]] = []
@@ -2387,6 +2391,10 @@ class LLMRouter:
                 # the next dispatch re-raises it typed. The finally still sets the ready event.
                 self._warmup_failed = True
                 warn("LLM warmup refused: %s", refusal)
+            except PromptStyleUnknown as refusal:  # known only once the model file is read; wait_ready re-raises it
+                self._warmup_failed = True
+                self._warmup_refusal = refusal
+                warn("LLM warmup refused: %s. %s", refusal, refusal.fix_hint)
             except Exception as e:  # a raising warmup is a failed one, never "ready" (it used to kill the thread)
                 self._warmup_failed = True
                 warn("LLM warmup failed: %s", e)
@@ -2466,6 +2474,10 @@ class LLMRouter:
         Returns:
             True if LLM is ready, False if warmup failed, timed out, or a process stop was requested (#1438 PR 1c:
             keyed on the stop request, never on the backend's shutdown event, which every normal sim end also sets).
+
+        Raises:
+            PromptStyleUnknown: the warmed model has no usable chat format (#2097). A config refusal, so a run that
+                waits for its model stops here instead of going on without one.
         """
         from maxim.utils.cancellation import yield_requested
 
@@ -2481,6 +2493,8 @@ class LLMRouter:
             if time.monotonic() >= end:
                 warn("LLM wait_ready timed out after %.1fs", timeout)
                 return False
+        if self._warmup_refusal is not None and not self._unloaded:
+            raise self._warmup_refusal.with_traceback(None)
         return not self._warmup_failed and not self._unloaded
 
     @property
