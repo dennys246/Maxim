@@ -1319,7 +1319,8 @@ def diagnose(
         DiagnosticReport with structured check results.
     """
     # First, before any subprocess or socket (#1315 item 10). Not the config gate: like `maxim doctor`, diagnose
-    # reports a config.json that does not load as a FAIL row instead of refusing (D1, owner decision Q7).
+    # reports a config.json that fails validation as a FAIL row instead of refusing (D1, owner decision Q7); one that
+    # cannot be read or parsed still refuses here, since whether it means offline is unknowable (V20).
     from maxim.runtime.config_loader import engage_offline_if_configured
 
     engage_offline_if_configured()
