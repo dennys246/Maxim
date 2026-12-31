@@ -162,6 +162,10 @@ def _commit_locked(
         after_write(payload)
 
 
+LEADER_KEY_STEM = "mesh_leader_api_key"  # the leader key the Console's mesh setup writes
+_TOKEN_HEX_DIGITS = 16  # secrets.token_hex(8)
+
+
 def _discard_staged_key_file(staged: Path) -> None:
     """Remove a key file staged for a config write that then failed: nothing names it."""
     try:
@@ -206,10 +210,6 @@ def _staged_key_file(
                 )
 
     return path, write, remove_superseded
-
-
-LEADER_KEY_STEM = "mesh_leader_api_key"  # the leader key: Console mesh setup, `peer connect`, `peer key set`
-_TOKEN_HEX_DIGITS = 16  # secrets.token_hex(8)
 
 
 def _is_setup_key_file(name: str, stem: str) -> bool:
@@ -995,7 +995,7 @@ def save_leader(
     ``remote_url``, so a leader chosen after a cloud setup was ignored and text kept going to the cloud provider: the
     same write clears what outranks it (:func:`_choices_a_leader_replaces`). With no ``remote_model``, a model saved
     for another leader is cleared too: calls to the new one asked for the old one's model (#2078). The same leader
-    chosen again, to paste a new key, keeps its model. ``before_write`` / ``after_write`` stage the key file
+    chosen again, to paste a new key, keeps its model. ``before_write`` / ``after_write`` write a setup's key file (the Console's is staged by
     (:func:`_staged_key_file`)."""
 
     def replaced(current: MaximConfig) -> frozenset[str]:

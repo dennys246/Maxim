@@ -344,10 +344,12 @@ def _write_lane_to_config_json(url: str, key: str, model: str | None, is_cloud: 
     api_key_path = config_path().parent / "api_key"
     api_key_path.parent.mkdir(parents=True, exist_ok=True)
 
+    def write_key() -> None:
+        # None: this key file is shared (the mesh-key file), so a failed config write must never discard it.
+        atomic_write_secret(str(api_key_path), key.strip() + "\n")
+
     # Write the lane fields via the canonical writer module, which also clears an earlier cloud choice
-    written = save_leader(
-        url, str(api_key_path), model, before_write=lambda: atomic_write_secret(str(api_key_path), key.strip() + "\n")
-    )
+    written = save_leader(url, str(api_key_path), model, before_write=write_key)
     # Post-implementation Executor I5 fold: do NOT flip cloud.enabled
     # based on the peer-connect ``--cloud`` flag.
     #

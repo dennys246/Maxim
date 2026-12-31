@@ -771,6 +771,29 @@ class TestTheMigrationFollowsTheWriterLock:
         reset_config_cache()
         assert resolve_api_key_ref(load_config().lanes.large.remote_api_key_ref) == "b" * 32
 
+    def test_a_failed_peer_connect_config_write_keeps_its_key_file(self, fake_home, monkeypatch):
+        """``maxim peer connect``'s key file is the shared fixed one, never a staged file: a config write that fails
+        after it was written must not remove it."""
+        from maxim.peer.cli import run_peer_connect_subcommand
+        from maxim.runtime import config_writer as cw
+
+        assert (
+            run_peer_connect_subcommand(["connect", "http://leader.example.com/v1", "--key", "a" * 32, "--skip-test"])
+            == 0
+        )
+
+        def disk_full(*a, **kw):
+            raise OSError(28, "No space left on device")
+
+        with monkeypatch.context() as m:
+            m.setattr(cw, "atomic_write_json", disk_full)
+            m.setattr("maxim.utils.atomic_io.atomic_write_secret", lambda path, data, *a, **kw: path)
+            with pytest.raises(OSError):
+                run_peer_connect_subcommand(
+                    ["connect", "http://leader.example.com/v1", "--key", "b" * 32, "--skip-test"]
+                )
+        assert (config_path().parent / "api_key").is_file()
+
     def test_a_refused_peer_connect_command_changes_nothing(self, fake_home, capsys):
         """``maxim peer connect`` writes config.json first: a refused write prints the refusal, exits 2 and leaves
         peer.yml and the key file as they were."""
@@ -811,6 +834,11 @@ class TestTheMigrationFollowsTheWriterLock:
         mesh_key.write_text("mesh-key\n")
         backup = target.parent / "mesh_leader_api_key.bak"  # the user's, not a setup's: never removed
         backup.write_text("backup-key")
+        # A setup's own name is <stem>.<16 hex digits>: an all-hex suffix of another length, or a 16-character suffix
+        # that is not hex, is a user's file too.
+        user_files = [target.parent / "mesh_leader_api_key.bad", target.parent / "mesh_leader_api_key.backup-20261230x"]
+        for f in user_files:
+            f.write_text("user-key")
         target.write_text(
             json.dumps(
                 {
@@ -824,6 +852,7 @@ class TestTheMigrationFollowsTheWriterLock:
 
         secret, _ = cw.apply_mesh_setup("http://leader.example.com", "next-key")
         assert secret != legacy and not legacy.exists() and backup.read_text() == "backup-key"
+        assert all(f.read_text() == "user-key" for f in user_files)
         assert resolve_api_key_ref(load_config().lanes.large.remote_api_key_ref) == "next-key"
         assert mesh_key.read_text() == "mesh-key\n"
 
@@ -876,11 +905,12 @@ class TestTheMigrationFollowsTheWriterLock:
                 setup("second-key")
         assert current_key() == "first-key"
         assert set(config_path().parent.iterdir()) == files
-        assert mesh_key.read_text() == "mesh-key\n"
+        assert mesh_key.read_text() == "mesh-key\n"  # scope guard: a Console setup never touches the mesh-key file
 
     def test_an_interrupted_config_write_keeps_its_key_file(self, fake_home, monkeypatch):
-        """An interrupt may land after the rename, with the config already naming the new key file: it is kept, and
-        the next setup removes it if nothing names it."""
+        """An interrupt (not an ordinary failure) keeps the staged key file: it may land after the rename, with the
+        config already naming the file, so removing it could leave the lane with no key. Simulated here before the
+        rename, where keeping it costs an unnamed 0600 file until the next setup removes it."""
         from maxim.runtime import config_writer as cw
 
         cw.apply_mesh_setup("http://leader.example.com", "first-key")
