@@ -298,6 +298,9 @@ def _cmd_connect(argv: list[str]) -> int:
     except ConfigurationError as e:
         _print_config_refusal(e)
         return 2
+    except OSError as e:
+        _print_config_write_failed(e)
+        return 1
     mirrored = _mirror_mesh_key_file(key)
     peer_path = write_peer_config(cfg)
 
@@ -331,6 +334,12 @@ def _print_config_refusal(e: ConfigurationError) -> None:
         print(f"  → {fix}", file=sys.stderr)
 
 
+def _print_config_write_failed(e: OSError) -> None:
+    """Print a config write that failed on I/O: the key file it staged was removed again, so nothing changed."""
+    print(f"✗ config.json could not be written ({e.strerror or e}); nothing was changed.", file=sys.stderr)
+    print("  → Make the config directory writable (or free disk space), then run the command again.", file=sys.stderr)
+
+
 def _mirror_mesh_key_file(key: str) -> bool:
     """Copy the leader key into this machine's mesh-key file, once config.json has committed; False if that failed.
 
@@ -351,7 +360,10 @@ def _mirror_mesh_key_file(key: str) -> bool:
             f"⚠ config.json was saved, but the mesh-key file {path} could not be updated: {e.strerror or e}",
             file=sys.stderr,
         )
-        print("  → Make the config directory writable, then run `maxim peer key set` again.", file=sys.stderr)
+        print(
+            f"  → Make {path} a writable file in a writable directory, then run `maxim peer key set` again.",
+            file=sys.stderr,
+        )
         return False
     return True
 
@@ -543,7 +555,19 @@ def _cmd_key(argv: list[str]) -> int:
 
 def _cmd_key_set(argv: list[str]) -> int:
     """Update the API key in the existing peer config."""
-    cfg = read_peer_config()
+    from maxim.exceptions import PeerYmlMigrationUnavailable
+    from maxim.peer.config import read_peer_config_or_raise
+
+    try:
+        cfg = read_peer_config_or_raise()
+    except ConfigurationError as e:
+        _print_config_refusal(e)
+        return 2
+    except (OSError, UnicodeDecodeError) as e:
+        reason = "it is not UTF-8 text" if isinstance(e, UnicodeDecodeError) else e.strerror or type(e).__name__
+        print(f"✗ peer.yml exists but cannot be read: {reason}", file=sys.stderr)
+        print(f"  → {PeerYmlMigrationUnavailable.fix_hint}", file=sys.stderr)
+        return 2
     if cfg is None:
         print("No peer config found — run `maxim peer connect <url>` first.", file=sys.stderr)
         return 1
@@ -582,10 +606,13 @@ def _cmd_key_set(argv: list[str]) -> int:
     from maxim.runtime.config_writer import save_leader_key
 
     try:
-        key_path = save_leader_key(key, ref="lanes.large.remote_api_key_ref")
+        key_path = save_leader_key(key, ref="lanes.large.remote_api_key_ref", leader_url=cfg.url)
     except ConfigurationError as e:
         _print_config_refusal(e)
         return 2
+    except OSError as e:
+        _print_config_write_failed(e)
+        return 1
     mirrored = _mirror_mesh_key_file(key)
     updated = PeerConfig(url=cfg.url, api_key=key, model=cfg.model, is_cloud=cfg.is_cloud)
     peer_path = write_peer_config(updated)

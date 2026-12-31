@@ -2113,7 +2113,7 @@ def _peer_yml_owed(target: Path) -> Any:
         # migration unread.
         raise PeerYmlMigrationUnavailable(
             "peer.yml exists but cannot be read for the peer.yml → config.json migration: "
-            f"{getattr(e, 'strerror', None) or type(e).__name__}"
+            f"{'it is not UTF-8 text' if isinstance(e, UnicodeDecodeError) else e.strerror or type(e).__name__}"
         ) from e
     except Exception as e:
         logger.debug("config: peer.yml read failed during migration check: %s", e)

@@ -1140,7 +1140,7 @@ jobs:
             | grep -vE "^tests/unit/test_leader_report\.py:" \
             || true)
           if [ -n "$CONFIG_WRITER_MATCHES" ]; then
-            echo "ERROR: new caller of config_writer.write_config / write_migration_seed / _commit_locked / mutate_config / set_field / unset_field / save_leader / downgrade_config / restore_preserved detected (config_unification.md IM2)"
+            echo "ERROR: new caller of config_writer.write_config / write_migration_seed / _commit_locked / mutate_config / set_field / unset_field / save_leader / save_leader_key / downgrade_config / restore_preserved detected (config_unification.md IM2)"
             echo "$CONFIG_WRITER_MATCHES"
             exit 1
           fi

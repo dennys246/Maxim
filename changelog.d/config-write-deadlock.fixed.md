@@ -24,6 +24,6 @@
     `peer connect` prints a refusal instead of a traceback.
   - A refused or failed setup no longer changes the stored key. The Console's mesh and cloud setup, `maxim peer
     connect` and `maxim peer key set` write each key to a new key file and point config at it in the same write; the
-    file it replaces is removed only once that write succeeded. `maxim peer key set` goes through the same path, and
-    `maxim peer connect` / `peer key set` exit 2 on a refused config write and 1 (with the fix) when the mesh-key file
-    could not be updated.
+    file it replaces is removed only once that write succeeded. `maxim peer connect` and `peer key set` exit 2 on a
+    refused config write (or, for `key set`, an unreadable peer.yml) and 1, with the fix, when the config write failed
+    or the mesh-key file could not be updated. A peer.yml is read as UTF-8 on every platform.

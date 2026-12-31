@@ -797,6 +797,8 @@ class TestTheMigrationFollowsTheWriterLock:
         legacy.write_text("legacy-key")
         mesh_key = target.parent / "api_key"
         mesh_key.write_text("mesh-key\n")
+        backup = target.parent / "mesh_leader_api_key.bak"  # the user's, not a setup's: never removed
+        backup.write_text("backup-key")
         target.write_text(
             json.dumps(
                 {
@@ -809,7 +811,7 @@ class TestTheMigrationFollowsTheWriterLock:
         assert resolve_api_key_ref(load_config().lanes.large.remote_api_key_ref) == "legacy-key"
 
         secret, _ = cw.apply_mesh_setup("http://leader.example.com", "next-key")
-        assert secret != legacy and not legacy.exists()
+        assert secret != legacy and not legacy.exists() and backup.read_text() == "backup-key"
         assert resolve_api_key_ref(load_config().lanes.large.remote_api_key_ref) == "next-key"
         assert mesh_key.read_text() == "mesh-key\n"
 
@@ -846,7 +848,7 @@ class TestTheMigrationFollowsTheWriterLock:
             elif verb == "mesh":
                 cw.apply_mesh_setup("http://leader.example.com", key)
             else:
-                cw.save_leader_key(key, ref="lanes.large.remote_api_key_ref")
+                cw.save_leader_key(key, ref="lanes.large.remote_api_key_ref", leader_url="http://leader.example.com")
 
         cw.apply_mesh_setup("http://leader.example.com", "first-key")
         if verb == "cloud":
@@ -899,6 +901,97 @@ class TestTheMigrationFollowsTheWriterLock:
         assert "✗ " in capsys.readouterr().err
         assert {f: f.read_bytes() for f in config_path().parent.iterdir() if f.is_file()} == files
         assert (fake_home / "maxim" / "peer.yml").read_text() == peer_yml
+
+    @pytest.mark.parametrize("damage", ["unreadable", "not utf-8"])
+    def test_peer_key_set_refuses_an_unreadable_peer_yml(self, fake_home, capsys, damage):
+        """``peer key set``'s own peer.yml read refuses like the config write does: exit 2, the reason and its fix,
+        nothing written."""
+        from maxim.peer.cli import run_peer_connect_subcommand
+
+        assert (
+            run_peer_connect_subcommand(["connect", "http://leader.example.com/v1", "--key", "a" * 32, "--skip-test"])
+            == 0
+        )
+        peer_yml = fake_home / "maxim" / "peer.yml"
+        if damage == "unreadable":
+            peer_yml.chmod(0)
+        else:
+            peer_yml.write_bytes(b"url: \xff\xfe\n")
+        files = {f: f.read_bytes() for f in config_path().parent.iterdir() if f.is_file() and f != peer_yml}
+        capsys.readouterr()
+        try:
+            assert run_peer_connect_subcommand(["key", "set", "b" * 32]) == 2
+        finally:
+            peer_yml.chmod(0o600)
+        err = capsys.readouterr().err
+        assert "✗ peer.yml exists but cannot be read" in err and "→ " in err
+        assert {f: f.read_bytes() for f in config_path().parent.iterdir() if f.is_file() and f != peer_yml} == files
+
+    def test_peer_key_set_refuses_when_config_names_another_leader(self, fake_home, capsys):
+        """``peer key set`` updates the key of the leader peer.yml names; when config.json's large lane names a
+        different one (a Console setup since), or none, it refuses under the lock and changes nothing."""
+        from maxim.exceptions import PeerConfigMismatch
+        from maxim.peer.cli import run_peer_connect_subcommand
+        from maxim.runtime import config_writer as cw
+
+        assert (
+            run_peer_connect_subcommand(["connect", "http://a.example.com/v1", "--key", "a" * 32, "--skip-test"]) == 0
+        )
+        cw.apply_mesh_setup("http://b.example.com", "b" * 32)
+        files = {f: f.read_bytes() for f in config_path().parent.iterdir() if f.is_file()}
+        capsys.readouterr()
+        assert run_peer_connect_subcommand(["key", "set", "z" * 32]) == 2
+        assert "✗ " in capsys.readouterr().err
+        assert {f: f.read_bytes() for f in config_path().parent.iterdir() if f.is_file()} == files
+
+        cw.unset_field("lanes.large.remote_url")
+        with pytest.raises(PeerConfigMismatch):
+            cw.save_leader_key("z" * 32, ref="lanes.large.remote_api_key_ref", leader_url="http://a.example.com/v1")
+
+    @pytest.mark.parametrize("verb", ["connect", "key set"])
+    def test_a_failed_config_write_is_reported_by_the_cli(self, fake_home, monkeypatch, capsys, verb):
+        """An I/O failure of the config write prints what failed and its fix, exit 1, and changes nothing."""
+        from maxim.peer.cli import run_peer_connect_subcommand
+        from maxim.runtime import config_writer as cw
+
+        assert (
+            run_peer_connect_subcommand(["connect", "http://leader.example.com/v1", "--key", "a" * 32, "--skip-test"])
+            == 0
+        )
+        files = {f: f.read_bytes() for f in config_path().parent.iterdir() if f.is_file()}
+
+        def disk_full(*a, **kw):
+            raise OSError(28, "No space left on device")
+
+        argv = ["key", "set", "b" * 32]
+        if verb == "connect":
+            argv = ["connect", "http://leader.example.com/v1", "--key", "b" * 32, "--skip-test"]
+        capsys.readouterr()
+        with monkeypatch.context() as m:
+            m.setattr(cw, "atomic_write_json", disk_full)
+            assert run_peer_connect_subcommand(argv) == 1
+        err = capsys.readouterr().err
+        assert "nothing was changed" in err and "→ " in err
+        assert {f: f.read_bytes() for f in config_path().parent.iterdir() if f.is_file()} == files
+
+    def test_an_interrupted_config_write_keeps_its_key_file(self, fake_home, monkeypatch):
+        """An interrupt may land after the rename, with the config already naming the new key file: it is kept, and
+        the next setup removes it if nothing names it."""
+        from maxim.runtime import config_writer as cw
+
+        cw.apply_mesh_setup("http://leader.example.com", "first-key")
+
+        def interrupted(*a, **kw):
+            raise KeyboardInterrupt
+
+        with monkeypatch.context() as m:
+            m.setattr(cw, "atomic_write_json", interrupted)
+            with pytest.raises(KeyboardInterrupt):
+                cw.apply_mesh_setup("http://leader.example.com", "second-key")
+        staged = [f for f in config_path().parent.iterdir() if f.read_text().strip() == "second-key"]
+        assert len(staged) == 1
+        cw.apply_mesh_setup("http://leader.example.com", "third-key")
+        assert not staged[0].exists()
 
     def test_a_failed_mesh_key_copy_is_reported(self, fake_home, monkeypatch, capsys):
         """The mesh-key copy runs only after config.json committed, and a failure is reported with its fix and a
@@ -984,9 +1077,28 @@ class TestTheMigrationFollowsTheWriterLock:
         peer_dir = fake_home / "maxim"
         peer_dir.mkdir(parents=True, exist_ok=True)
         (peer_dir / "peer.yml").write_bytes(b"url: \xff\xfe\napi_key: k\n")
-        with pytest.raises(PeerYmlMigrationUnavailable, match="peer.yml exists but cannot be read"):
+        with pytest.raises(PeerYmlMigrationUnavailable, match="it is not UTF-8 text") as raised:
             cw.set_field("llm.n_ctx", "6144")
         assert not config_path().exists()
+        assert "UTF-8" in raised.value.fix_hint
+
+    def test_peer_yml_is_read_as_utf8_whatever_the_locale(self, fake_home, monkeypatch):
+        """peer.yml is decoded as the UTF-8 ``write_peer_config`` writes, never the locale's default (cp1252 on
+        Windows would decode any bytes, and a non-UTF-8 file would migrate as garbage)."""
+        from maxim.peer.config import read_peer_config_or_raise
+
+        _write_peer_yml(fake_home)
+        encodings = []
+        real = Path.read_text
+
+        def spy(self, *a, **kw):
+            if self.name == "peer.yml":
+                encodings.append(kw.get("encoding", a[0] if a else None))
+            return real(self, *a, **kw)
+
+        monkeypatch.setattr(Path, "read_text", spy)
+        read_peer_config_or_raise()
+        assert encodings == ["utf-8"]
 
     def test_an_unreadable_peer_yml_refuses_a_write_and_warns_a_read(self, fake_home, caplog):
         """Owner decision 2026-12-30: a peer.yml that exists but cannot be read is a migration owed and not doable,

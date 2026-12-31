@@ -76,7 +76,7 @@ Tier names (`large`, `medium`, `small`) are FROZEN at 1.0 per the lane-tier-name
 
 `lanes.<tier>.remote_api_key_ref` accepts **two forms**:
 
-- **File path** (starts with `/` or `~`): the file is read at lane backend construction time. Must be mode 0600. `maxim peer connect`, `maxim peer key set` and the Console's setup write each new key to a new file beside `config.json` and point the reference at it in the same write, so a refused or failed setup leaves the stored key as it was; the file it replaces is removed once the write succeeded, unless another field still names it. A reference you set by hand, like the example below, is used as is.
+- **File path** (starts with `/` or `~`): the file is read at lane backend construction time. Must be mode 0600. `maxim peer connect`, `maxim peer key set` and the Console's setup write each new key to a new file beside `config.json` and point the reference at it in the same write, so a refused or failed setup leaves the stored key as it was; the file it replaces is removed once the write succeeded, unless another field still names it (a lane that names it keeps the key it had). A reference you set by hand, like the example below, is used as is until a setup or `maxim peer key set` replaces it.
 - **Keyring URI** (`keyring:<service>:<account>`): resolved via the system keychain (macOS Keychain, Linux Secret Service). Requires `pip install keyring`.
 
 **Inline plaintext keys are rejected** at `config.json` load time. The cross-confirmed cross-confirmed I-3/IM3 fold from the pre-implementation review: `maxim config set lanes.large.remote_api_key_ref sk-abc123` would cheerfully write mode-0644 plaintext keys to disk. Use a file-path reference instead:
@@ -140,7 +140,7 @@ dropping the settings it does not know (#974). An OLDER build without it still d
 
 On first startup when `config.json` is absent **AND** `peer.yml` is present **AND** `~/.cloudflared/config.{yml,yaml}` is absent (preserves the legitimate leader-case), the loader auto-writes a minimal `config.json` populated from peer.yml fields. peer.yml is left in place — never deleted by the shim. Subsequent startups read `config.json` directly. The migration logs INFO once.
 
-If your first config command is a write (`maxim config set`, `maxim config edit`, the Console's setup), that write carries the migration: the leader from peer.yml and your change land in the same `config.json`. If the migration cannot be prepared, because peer.yml exists but cannot be read or because its API key cannot be saved to its key file (`api_key`, beside `config.json`), every config write is refused, the Console's mesh and cloud setup and `maxim peer connect` included, nothing is written (not even the setup's own key file, or peer.yml for `peer connect`), and the command says which (the CLI also prints how to fix it); make peer.yml readable, free disk space or fix the directory's permissions, and run it again. A plain read only warns and tries again next time.
+If your first config command is a write (`maxim config set`, `maxim config edit`, the Console's setup), that write carries the migration: the leader from peer.yml and your change land in the same `config.json`. If the migration cannot be prepared, because peer.yml exists but cannot be read (or is not UTF-8 text) or because its API key cannot be saved to its key file (`api_key`, beside `config.json`), every config write is refused, the Console's mesh and cloud setup and `maxim peer connect` included, nothing is written (not even the setup's own key file, or peer.yml for `peer connect`), and the command says which (the CLI also prints how to fix it); make peer.yml readable UTF-8 text (or move it aside), free disk space or fix the directory's permissions, and run it again. A plain read only warns and tries again next time.
 
 If cloudflared is present (i.e., this machine is provisioned as a tunneled leader), the migration is skipped so a stale peer.yml from a previous peer setup doesn't silently flip the role to peer. This was Mac Mini Trigger #3 from the 2026-06-01 incident that motivated this entire plan.
 
@@ -445,7 +445,9 @@ Cloud dispatch requires `MAXIM_LLM_CLOUD_ENABLED=1`. See the environment variabl
 ```
 ~/.config/maxim/    -- Primary operator config (1.0+)
 ├── config.json     -- Absorbed fields (llm, lanes, cloud, proxy, auto_spawn, data)
-├── api_key         -- Leader API key file (mode 0600, referenced by remote_api_key_ref)
+├── mesh_leader_api_key.<random>  -- Leader key a setup wrote (mode 0600, named by remote_api_key_ref)
+├── cloud_<provider>_api_key.<random>  -- Cloud key a setup wrote (mode 0600, named by api_key_ref)
+├── api_key         -- Mesh key file (mode 0600; `peer connect` / `peer key set` copy the leader key here)
 ├── peer.yml        -- Back-compat peer config (read-only; new setups write config.json)
 ├── mesh.yml        -- Multi-node topology (Plan 4)
 └── profiles.yml    -- Custom LLM profile catalog

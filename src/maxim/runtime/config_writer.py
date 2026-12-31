@@ -9,7 +9,7 @@ the caller gate below.
 The IM2 caller gate in ``.github/workflows/test.yml`` enumerates the
 sanctioned callers of ``write_config`` / ``write_migration_seed`` /
 ``_commit_locked`` / ``mutate_config`` / ``set_field`` / ``unset_field`` /
-``save_leader`` / ``downgrade_config`` / ``restore_preserved``: the operator-explicit config verbs
+``save_leader`` / ``save_leader_key`` / ``downgrade_config`` / ``restore_preserved``: the operator-explicit config verbs
 (``config_cli``, ``peer/cli``), the loader's peer.yml migration
 (``write_migration_seed`` only), plus, test-side, each suite that exercises a real
 ``config set`` → ``load_config`` round trip. Test files are listed
@@ -18,8 +18,8 @@ writer stays visible in review; a section whose round trip is only
 simulated by hand-writing JSON would not catch the failure these
 tests exist for (a value the writer emits and the loader drops). The
 setup verbs (``apply_mesh_setup`` / ``apply_cloud_setup``) have their own
-gate, listed the same way: the console's setup endpoints plus each test
-that drives the real verb (#1411: a Console setup write must reach the
+gate, listed the same way: the console's setup endpoints, ``maxim peer connect``
+(``peer/cli``), plus each test that drives the real verb (#1411: a Console setup write must reach the
 next router build in the same process).
 
 Concurrency safety (I-5 fold from the pre-implementation two-lens
@@ -154,7 +154,7 @@ def _commit_locked(
     staged = before_write() if before_write is not None else None
     try:
         atomic_write_json(str(target), payload)
-    except BaseException:
+    except Exception:  # not BaseException: an interrupt may land after the rename, with the config naming the file
         if staged is not None:
             _discard_staged_key_file(staged)
         raise
@@ -180,7 +180,7 @@ def _staged_key_file(
     successful write the same-stem files the new config no longer names are removed: never another stem, never a file
     any field of the new config still names (another lane may share it).
     """
-    path = directory / f"{stem}.{secrets.token_hex(8)}"
+    path = directory / f"{stem}.{secrets.token_hex(_TOKEN_HEX_DIGITS // 2)}"
 
     def write() -> Path:
         _write_secret_ref(path, content)
@@ -192,9 +192,7 @@ def _staged_key_file(
             superseded = [
                 old
                 for old in directory.iterdir()
-                if (old.name == stem or old.name.startswith(stem + "."))
-                and old != path
-                and os.path.realpath(old) not in named
+                if _is_setup_key_file(old.name, stem) and old != path and os.path.realpath(old) not in named
             ]
         except OSError as e:
             logger.warning("config_writer: could not list %s for superseded key files (%s)", directory, e)
@@ -208,6 +206,19 @@ def _staged_key_file(
                 )
 
     return path, write, remove_superseded
+
+
+LEADER_KEY_STEM = "mesh_leader_api_key"  # the leader key: Console mesh setup, `peer connect`, `peer key set`
+_TOKEN_HEX_DIGITS = 16  # secrets.token_hex(8)
+
+
+def _is_setup_key_file(name: str, stem: str) -> bool:
+    """A key file a setup wrote: the bare ``stem`` (before staged names) or ``<stem>.<16 hex digits>``; never a user's
+    ``<stem>.bak``."""
+    if name == stem:
+        return True
+    suffix = name[len(stem) + 1 :] if name.startswith(stem + ".") else ""
+    return len(suffix) == _TOKEN_HEX_DIGITS and all(c in "0123456789abcdef" for c in suffix)
 
 
 def _key_refs_named(payload: Any) -> set[str]:
@@ -1019,19 +1030,30 @@ def save_leader(
     )[1]
 
 
-LEADER_KEY_STEM = "mesh_leader_api_key"  # the leader key: Console mesh setup, `peer connect`, `peer key set`
-
-
-def save_leader_key(key: str, *, ref: str, path: Path | None = None) -> Path:
+def save_leader_key(key: str, *, ref: str, leader_url: str, path: Path | None = None) -> Path:
     """Point the config field ``ref`` (a dot path) at a NEW key file holding ``key`` (``maxim peer key set``), in one
     atomic write; returns the key file. Staged like the setup verbs (:func:`_staged_key_file`), so a refused or failed
-    write changes nothing.
+    write changes nothing. Refuses with :class:`~maxim.exceptions.PeerConfigMismatch` unless the config read under
+    the lock routes the large lane to ``leader_url``.
     """
+    from maxim.exceptions import PeerConfigMismatch
+    from maxim.peer.config import same_leader_url
+
     target = path if path is not None else config_path()
     target.parent.mkdir(parents=True, exist_ok=True)
     secret_path, write, remove_superseded = _staged_key_file(target.parent, LEADER_KEY_STEM, key.strip())
+
+    def mutator(current: MaximConfig) -> MaximConfig:
+        configured = current.lanes.large.remote_url
+        if not same_leader_url(configured, leader_url):
+            raise PeerConfigMismatch(
+                f"config.json's large lane names {configured or 'no leader'}, peer.yml names {leader_url}; "
+                "nothing was changed."
+            )
+        return _apply_field_to_config(current, ref, str(secret_path))
+
     mutate_config(
-        lambda current: _apply_field_to_config(current, ref, str(secret_path)),
+        mutator,
         path=path,
         assigned=frozenset({ref}),
         before_write=write,

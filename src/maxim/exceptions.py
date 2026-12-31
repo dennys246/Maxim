@@ -850,7 +850,7 @@ class ConfigLockHeld(MaximError, RuntimeError):
 
 class PeerYmlMigrationUnavailable(ConfigurationError):
     """peer.yml is still to be migrated into config.json, but the migration cannot be prepared: peer.yml exists but
-    cannot be read, or its API key cannot be written to its key file beside config.json.
+    cannot be read (not UTF-8 text included), or its API key cannot be written to its key file beside config.json.
 
     A config write refuses on it and writes nothing (owner decision, 2026-12-30): writing config.json without the
     migrated leader would end the migration for good. A config read warns and leaves the migration for the next read
@@ -858,8 +858,17 @@ class PeerYmlMigrationUnavailable(ConfigurationError):
     """
 
     fix_hint = (
-        "Make peer.yml readable and the config directory writable (or free disk space), then run the command again."
+        "Make peer.yml readable UTF-8 text (re-save it as UTF-8, or move it aside) and the config directory writable "
+        "(or free disk space), then run the command again."
     )
+
+
+class PeerConfigMismatch(ConfigurationError):
+    """``maxim peer key set`` refused: config.json's large lane does not name the leader peer.yml names, so which
+    leader the key is for cannot be told. Checked under the config lock; nothing is written.
+    """
+
+    fix_hint = "Run `maxim peer connect <url>` for the leader you want; it writes both files."
 
 
 class UserProfilesInvalid(ConfigurationError):
