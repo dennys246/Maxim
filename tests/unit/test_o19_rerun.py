@@ -1054,7 +1054,7 @@ def test_sigterm_to_the_harness_still_writes_the_row(tmp_path, monkeypatch) -> N
 
     def terminated(exp, index, **kw):
         if index == 1:
-            os.kill(os.getpid(), signal.SIGTERM)  # the operator's `kill`, a closing SSH session
+            os.kill(os.getpid(), signal.SIGTERM)  # the operator's `kill`
         return real(exp, index, **kw)
 
     rows = tmp_path / "rows.jsonl"
@@ -1169,7 +1169,7 @@ def test_the_row_records_the_env_actually_passed(monkeypatch, tmp_path) -> None:
 def test_the_harness_restores_the_signal_handlers(mock_attempt) -> None:
     import signal
 
-    before = {sig: signal.getsignal(sig) for sig in (signal.SIGTERM, signal.SIGHUP)}
+    before = {sig: signal.getsignal(sig) for sig in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP)}
     mock_attempt("09")
     assert {sig: signal.getsignal(sig) for sig in before} == before
 
@@ -3208,7 +3208,8 @@ def test_a_signal_during_the_marker_push_unwinds_cleanly(tmp_path, monkeypatch, 
     def _push(*a, **k):
         # The handlers must already be installed WHEN the push runs (a real SIGTERM here used to kill the harness).
         assert signal.getsignal(signal.SIGTERM) is h._raise_signal
-        assert signal.getsignal(signal.SIGHUP) is h._raise_signal
+        for sig in (signal.SIGINT, signal.SIGHUP):  # one Ctrl-C or a closed terminal must not leave a rowless marker
+            assert signal.getsignal(sig).__qualname__.startswith("operator_signals.")
         raise h.HarnessSignal("signal 15")
 
     monkeypatch.setattr(h, "push_marker", _push)
@@ -3242,7 +3243,7 @@ def test_an_interrupted_push_that_never_landed_declares_nothing(tmp_path, monkey
 
 
 def test_a_row_write_blocks_the_harness_signals(tmp_path, monkeypatch) -> None:
-    """#1031 bullet 2: SIGTERM/SIGHUP are blocked while a row is written, so a phase's row is never lost or torn."""
+    """#1031 bullet 2: the operator's signals are blocked while a row is written, so a phase's row is never lost or torn."""
     import signal
 
     seen = []
@@ -3254,7 +3255,7 @@ def test_a_row_write_blocks_the_harness_signals(tmp_path, monkeypatch) -> None:
 
     monkeypatch.setattr(h.os, "fsync", _fsync)
     h.append_row(tmp_path / "rows.jsonl", {"a": 1})
-    assert signal.SIGTERM in seen[0] and signal.SIGHUP in seen[0]
+    assert {signal.SIGTERM, signal.SIGINT, signal.SIGHUP} <= set(seen[0])
     assert signal.SIGTERM not in signal.pthread_sigmask(signal.SIG_BLOCK, [])
 
 

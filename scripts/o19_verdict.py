@@ -3102,9 +3102,10 @@ def _committed_phase(data_root: Path, row: dict) -> dict:
 def _failed_phase_was_seen(key: str, row: dict) -> bool:
     """Exp 09b (OWNER DECISION 1, 2026-12-30: strict): its one phase leaves an aborted attempt no ``ok`` phase, so the bar
     would never read one. A failed phase whose session files were committed was seen, and is read too; without its
-    report or its log it cannot be judged, which bars. So was one that timed out (owner, 2026-12-30): it commits no files,
-    but its temporary log could be read before a retry."""
-    return experiment_of(key) == "09b" and (bool(_dict(row.get("files"))) or row.get("timed_out") is True)
+    report or its log it cannot be judged, which bars. So was one that timed out, was stopped by hand once its sim
+    ran, or whose run log split (owner, 2026-12-30): it may commit no files, but its temporary log could be read before
+    a retry."""
+    return experiment_of(key) == "09b" and (bool(_dict(row.get("files"))) or bool(row.get("ended_unread")))
 
 
 def _attempt_leak(key: str, label: str, attempt_rows: list[dict], data_root: Path) -> tuple[object, str] | None:

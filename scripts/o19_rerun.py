@@ -50,6 +50,7 @@ Exits: 0 the attempt is complete; 1 the attempt aborted (recorded); 2 refused; 3
 from __future__ import annotations
 
 import argparse
+import contextlib
 import fcntl
 import gzip
 import ipaddress
@@ -60,6 +61,7 @@ import os
 import re
 import shutil
 import socket
+import stat
 import subprocess
 import sys
 import tempfile
@@ -650,11 +652,51 @@ class MarkerUnknown(Refused):
 
 
 class HarnessSignal(BaseException):
-    """SIGTERM/SIGHUP to the harness: raised so the running phase still writes its row and stops its sim."""
+    """The operator stopped the harness (a ``kill``, or Ctrl-C twice): raised so the running phase still writes its row
+    and stops its sim."""
 
 
 def _raise_signal(signum, _frame):
     raise HarnessSignal(f"signal {signum}")
+
+
+STOP_CONFIRM_S = 5.0
+
+
+@contextlib.contextmanager
+def operator_signals():
+    """A run is hard to stop by accident (owner, 2026-12-30: a run stopped by hand can end its campaign). ``kill``
+    (SIGTERM) stops it. Ctrl-C stops it when pressed twice within :data:`STOP_CONFIRM_S`; once only warns, and once it is
+    stopping each press counts. A closed terminal or a lost connection (SIGHUP) stops nothing: the terminal the harness
+    can no longer write to is replaced by ``/dev/null``, since a failed print would stop the run after all. The sim has
+    its own session (:func:`spawn_phase`), so the terminal signals neither reach it."""
+    import signal  # noqa: PLC0415
+
+    pressed = [float("-inf")]
+
+    def confirm(signum, _frame):
+        now = time.monotonic()
+        if now - pressed[0] <= STOP_CONFIRM_S:
+            pressed[0] = float("inf")  # stopping: every later press raises too (stop_sim escalates to SIGKILL)
+            raise HarnessSignal(f"signal {signum}, twice")
+        pressed[0] = now
+        with contextlib.suppress(OSError):  # never print(): it is not re-entrant, and the terminal may be gone
+            os.write(2, b"\nStill running. Ctrl-C again within 5 s stops the run, which can end its campaign.\n")
+
+    def detach(_signum, _frame):
+        for fd in (1, 2):
+            if not stat.S_ISREG(os.fstat(fd).st_mode):
+                null = os.open(os.devnull, os.O_WRONLY)
+                os.dup2(null, fd)
+                os.close(null)
+
+    handlers = {signal.SIGTERM: _raise_signal, signal.SIGINT: confirm, signal.SIGHUP: detach}
+    saved = {sig: signal.signal(sig, handler) for sig, handler in handlers.items()}
+    try:
+        yield
+    finally:
+        for sig, handler in saved.items():
+            signal.signal(sig, handler)  # a test process must get its own back
 
 
 def tree_digests(session_dir: Path) -> dict[str, str]:
@@ -671,9 +713,11 @@ def spawn_phase(
     gguf: str,
     timeout_s: float,
     read_served,
+    live: dict | None = None,
     **_kw,
 ):
-    """Run one phase's sim. Returns ``(session_dir | None, report | None, row_fields, run_log, console, error)``."""
+    """Run one phase's sim. Returns ``(session_dir | None, report | None, row_fields, run_log, console, error)``.
+    ``live["started"]`` is set once the sim runs, for a caller that a signal reaches before this returns."""
     from maxim.runtime.system_metrics import short_hostname  # noqa: PLC0415 -- the interpreter is asserted first
 
     argv = v.phase_argv(exp, index, resume)
@@ -697,7 +741,10 @@ def spawn_phase(
     last_read = 0.0
     with console.open("wb") as out:
         cwd = REPO_ROOT if v.experiment_of(exp) == "63c" else None  # 63c's --sim-script path is repo-relative
-        proc = subprocess.Popen(cmd, env=env, stdout=out, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, cwd=cwd)
+        proc = subprocess.Popen(cmd, env=env, stdout=out, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, cwd=cwd,
+                                start_new_session=True)  # the terminal's signals are the harness's to judge  # fmt: skip
+        if live is not None:
+            live["started"] = True
         deadline = time.monotonic() + timeout_s
         try:
             while proc.poll() is None:
@@ -717,9 +764,10 @@ def spawn_phase(
     fields["returncode"] = proc.returncode
     fields["depends_on"] = _provenance.depends_on(home, before)
     if timed_out:
-        fields["timed_out"] = True  # no session is copied, so the judge of 09b bars on this (_failed_phase_was_seen)
+        fields["ended_unread"] = "timed out"  # no session is copied: the judge of 09b bars on this
         return None, None, fields, run_log, console, f"timed out after {timeout_s:.0f}s"
     if Path(f"{run_log}.1").exists():
+        fields["ended_unread"] = "the run log split"
         return None, None, fields, run_log, console, "the run log rotated (MAXIM_LOG_FILE_MAX_BYTES ignored)"
     try:
         session_dir, report = _provenance.spawn_evidence(home, run_id, before, returncode=proc.returncode)
@@ -1195,13 +1243,13 @@ def exp63_attempt_problems(exp: str, data_root: Path, sessions: list, *, smoke: 
 
 
 def append_row(rows_file: Path, row: dict) -> None:
-    """Append one row, with SIGTERM/SIGHUP blocked for the write (#1031): a signal mid-write used to lose the row or
+    """Append one row, with the operator's signals blocked for the write (#1031): a signal mid-write used to lose the row or
     leave a torn JSON line, which a later attempt's within-campaign check cannot read. A signal that arrives while
     blocked is delivered right after, so the harness still unwinds through its normal path."""
     import signal  # noqa: PLC0415
 
     rows_file.parent.mkdir(parents=True, exist_ok=True)
-    blocked = {signal.SIGTERM, signal.SIGHUP}
+    blocked = {signal.SIGTERM, signal.SIGINT, signal.SIGHUP}
     previous = signal.pthread_sigmask(signal.SIG_BLOCK, blocked) if hasattr(signal, "pthread_sigmask") else None
     try:
         with rows_file.open("a", encoding="utf-8") as f:
@@ -1384,31 +1432,32 @@ def run(args: argparse.Namespace) -> int:
         # Nothing is pushed yet: any failure here is a refusal (2), never "attempt aborted" (1).
         print(f"REFUSED: {type(exc).__name__}: {exc}", file=sys.stderr)
         return 2
-    import signal  # noqa: PLC0415
-
     # Installed BEFORE the marker push (#1031): a signal between the push returning and the attempt starting used to
     # kill the harness outright (no cleanup, the temp home left behind). It now unwinds through the finally below.
-    saved = {sig: signal.signal(sig, _raise_signal) for sig in (signal.SIGTERM, signal.SIGHUP)}
     try:
-        try:
-            if args.command == "preflight":
-                if not mock:
-                    push_marker(exp, k, run_id, dry_run=True)
-                print(f"preflight ok: attempt {k} of Exp {exp} may start (nothing spawned, no marker pushed)")
-                return 0
-            marker = None if mock else push_marker(exp, k, run_id, dry_run=False)
-        except MarkerUnknown as exc:
-            print(f"ABORTED before the first phase: {exc}. If it landed, attempt {k} reads as aborted", file=sys.stderr)
-            return 1
-        except Refused as exc:
-            print(f"REFUSED: {exc}", file=sys.stderr)
-            return 2
-        except HarnessSignal as exc:
-            return _interrupted_at_the_marker(args, exp, k, run_id, mock, exc)
-        return run_attempt(args, exp, mock, rows_file, provenance, run_id, k, home, gguf, read_served, marker, stamps)
+        with operator_signals():
+            try:
+                if args.command == "preflight":
+                    if not mock:
+                        push_marker(exp, k, run_id, dry_run=True)
+                    print(f"preflight ok: attempt {k} of Exp {exp} may start (nothing spawned, no marker pushed)")
+                    return 0
+                marker = None if mock else push_marker(exp, k, run_id, dry_run=False)
+            except MarkerUnknown as exc:
+                print(
+                    f"ABORTED before the first phase: {exc}. If it landed, attempt {k} reads as aborted",
+                    file=sys.stderr,
+                )
+                return 1
+            except Refused as exc:
+                print(f"REFUSED: {exc}", file=sys.stderr)
+                return 2
+            except HarnessSignal as exc:
+                return _interrupted_at_the_marker(args, exp, k, run_id, mock, exc)
+            return run_attempt(
+                args, exp, mock, rows_file, provenance, run_id, k, home, gguf, read_served, marker, stamps
+            )
     finally:
-        for sig, handler in saved.items():
-            signal.signal(sig, handler)
         shutil.rmtree(home, ignore_errors=True)  # every exit path, not only a refusal (#1031's temp-home leak)
         if lock is not None:
             lock.close()
@@ -1438,10 +1487,7 @@ def _interrupted_at_the_marker(args, exp: str, k: int, run_id: str, mock: bool, 
 def run_attempt(
     args, exp, mock, rows_file, provenance, run_id, k, home, gguf, read_served, marker, stamps=None, *, smoke=False
 ) -> int:
-    import signal  # noqa: PLC0415
-
-    saved = {sig: signal.signal(sig, _raise_signal) for sig in (signal.SIGTERM, signal.SIGHUP)}
-    try:
+    with operator_signals():
         return _run_phases(
             args,
             exp,
@@ -1457,9 +1503,6 @@ def run_attempt(
             stamps or {},
             smoke=smoke,
         )
-    finally:
-        for sig, handler in saved.items():
-            signal.signal(sig, handler)  # only while this attempt runs (a test process must get its own back)
 
 
 def _run_phases(
@@ -1475,6 +1518,7 @@ def _run_phases(
         base = {"harness": HARNESS, "exp": exp, "attempt_k": k, "phase_index": index, "marker": marker}
         row: dict = {**base, **stamps, "ts": time.time(), "provenance": provenance}
         problems: list[str] = []
+        live: dict = {}
         try:
             if index == 2 and phase1_session and tree_digests(home / "sim_reports" / phase1_session) != phase1_source:
                 problems.append("phase 1's session changed before phase 3")
@@ -1483,7 +1527,7 @@ def _run_phases(
                 start_host = socket.gethostname()  # a needle for the copy check, never recorded (#1166 S3)
                 sdir, report, fields, run_log, console, error = phase(
                     exp, index, home=home, run_id=run_id, resume=resume, provenance=provenance,
-                    gguf=gguf, timeout_s=args.timeout_s, read_served=read_served,
+                    gguf=gguf, timeout_s=args.timeout_s, read_served=read_served, live=live,
                 )  # fmt: skip
                 row.update(fields)
                 if sdir is not None:
@@ -1512,6 +1556,8 @@ def _run_phases(
             # The attempt counts once its marker is pushed: an interrupted or crashed phase still writes its row.
             reason = f"harness interrupted: {type(exc).__name__}: {exc}"[:500]
             problems.append(reason)
+            if live and isinstance(exc, (HarnessSignal, KeyboardInterrupt)):
+                row["ended_unread"] = "stopped by hand"  # its files, if it got that far, are still read
             row.update({"status": "failed", "reason": reason, "complete_problems": problems})
             append_row(rows_file, _provenance.stamp_harness_row(row, mock=mock))
             raise

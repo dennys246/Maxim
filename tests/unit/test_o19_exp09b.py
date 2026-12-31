@@ -343,29 +343,38 @@ def test_a_failed_attempts_gates_bar_the_next_one(tmp_path, monkeypatch, bad) ->
     assert out["within_campaign_leaks"] == ([] if status is None else [[ordered[0]["run_id"], 1, status]])
 
 
-def test_a_timed_out_attempt_bars_the_next_one(tmp_path, monkeypatch) -> None:
+class _Sim:
+    """A sim that runs until it is stopped, or that has already ended with ``returncode``."""
+
+    def __init__(self, returncode=None):
+        self.returncode = returncode
+
+    def poll(self):
+        return self.returncode
+
+    def terminate(self):
+        self.returncode = -15
+
+    def wait(self, timeout=None):
+        return self.returncode
+
+
+def _split_log(cmd, env=None, **_k):
+    Path(env["MAXIM_LOG_FILE"] + ".1").write_text("{}\n")
+    return _Sim(0)
+
+
+@pytest.mark.parametrize("sim, says", [(lambda *a, **k: _Sim(), "timed out"), (_split_log, "the run log split")])
+def test_an_attempt_that_ended_unread_bars_the_next_one(tmp_path, monkeypatch, sim, says) -> None:
     """Owner, 2026-12-30: it commits no files, but its temporary log could be read before a retry. The row is the
-    harness's own: what ``spawn_phase`` returns when the time limit passes."""
-
-    class Hung:
-        returncode = None
-
-        def poll(self):
-            return self.returncode
-
-        def terminate(self):
-            self.returncode = -15
-
-        def wait(self, timeout=None):
-            return self.returncode
-
+    harness's own: what ``spawn_phase`` returns."""
     with monkeypatch.context() as m:
-        m.setattr(h.subprocess, "Popen", lambda *a, **k: Hung())
+        m.setattr(h.subprocess, "Popen", sim)
         m.setattr(h, "port_accepts", lambda port: False)
         sdir, report, fields, _log, _console, error = h.spawn_phase(
             "09b", 0, home=tmp_path, run_id="r" * 32, resume=None, gguf="g", timeout_s=-1, read_served=None
         )
-    assert sdir is None and report is None and error.startswith("timed out after")
+    assert sdir is None and report is None and error and fields["ended_unread"] == says
 
     def edit(rows, data_dir):
         _fail(error)(rows[0])
@@ -377,6 +386,98 @@ def test_a_timed_out_attempt_bars_the_next_one(tmp_path, monkeypatch) -> None:
     out = v.judge("09b", ordered, d)
     assert out["deciding_attempt"] == ordered[1]["run_id"]
     assert out["within_campaign_leaks"] == [[ordered[0]["run_id"], 1, "unjudgeable"]]
+
+
+@pytest.mark.parametrize("started, stop, bars", [
+    (True, h.HarnessSignal("signal 15"), True),
+    (False, h.HarnessSignal("signal 15"), False),  # nothing ran, so nothing was seen
+    (True, OSError("disk full"), False),  # a crash of the harness is not a stop by hand (the prereg says so)
+])  # fmt: skip
+def test_a_run_stopped_by_hand_bars_once_its_sim_ran(tmp_path, monkeypatch, started, stop, bars) -> None:
+    def phase(exp, index, *, live, **_kw):
+        if started:
+            live["started"] = True
+        raise stop
+
+    monkeypatch.setattr(h, "mock_phase", phase)
+    monkeypatch.setattr(h._provenance, "evidence_out_path", lambda *a, **k: tmp_path / "rows.jsonl")
+    with pytest.raises(type(stop)):
+        h.main(["run", "--exp", "09b", "--mock"])
+    row = json.loads((tmp_path / "rows.jsonl").read_text())
+    assert row["status"] == "failed" and "files" not in row
+    v.exp09b_failed_row_problems("09b", row, tmp_path)  # an aborted attempt, not a refused campaign
+    leak = v._attempt_leak("09b", "x", [row], tmp_path)
+    assert (leak is not None and leak[0] == "unjudgeable") is bars
+
+
+_ON_A_TERMINAL = """
+import json, subprocess, sys
+sys.path.insert(0, sys.argv[1])
+import o19_rerun as h
+real = subprocess.Popen
+def sim(cmd, **kw):
+    kw.pop("env")
+    proc = real([sys.executable, "-c", "import time; print('sim', flush=True); time.sleep(60)"], **kw)
+    print("RUNNING", flush=True)
+    return proc
+h.subprocess.Popen = sim
+h.port_accepts = lambda port: False
+h.POLL_S = 0.02
+live, got = {}, "returned"
+try:
+    with h.operator_signals():
+        *_rest, got = h.spawn_phase("09b", 0, home=h.Path(sys.argv[2]), run_id="r" * 32, resume=None, gguf="g",
+                                    timeout_s=2.0, read_served=None, live=live)
+        print("still able to print", flush=True)
+except h.HarnessSignal as exc:
+    got = f"stopped: {exc}"
+h.Path(sys.argv[3]).write_text(json.dumps({"got": got, "live": live}))
+"""
+
+
+@pytest.mark.parametrize("act, got", [
+    ("ctrl-c once", "timed out after 2s"),
+    ("close the terminal", "timed out after 2s"),
+    ("ctrl-c twice", "stopped: signal 2, twice"),
+])  # fmt: skip
+def test_a_run_on_a_real_terminal_is_not_stopped_by_accident(tmp_path, act, got) -> None:
+    """The harness and its sim on a real pty, as an operator has them. A sim that a terminal signal reached would have
+    ended before the time limit, and the harness would report that instead of the timeout."""
+    import fcntl
+    import os
+    import pty
+    import subprocess
+    import termios
+
+    master, slave = pty.openpty()
+    result = tmp_path / "result.json"
+    proc = subprocess.Popen(
+        [sys.executable, "-c", _ON_A_TERMINAL, str(REPO / "scripts"), str(tmp_path), str(result)],
+        stdin=slave, stdout=slave, stderr=slave, start_new_session=True,
+        preexec_fn=lambda: fcntl.ioctl(0, termios.TIOCSCTTY, 0),
+    )  # fmt: skip
+    os.close(slave)
+    try:
+        seen = b""
+        while b"RUNNING" not in seen:
+            seen += os.read(master, 1024)
+        if act == "close the terminal":
+            os.close(master)
+            master = None
+        else:
+            os.write(master, b"\x03")
+            while b"Ctrl-C again" not in seen:
+                seen += os.read(master, 1024)
+            if act == "ctrl-c twice":
+                os.write(master, b"\x03")
+        proc.wait(timeout=30)
+    finally:
+        if master is not None:
+            os.close(master)
+        if proc.poll() is None:
+            proc.kill()
+            proc.wait()
+    assert json.loads(result.read_text()) == {"got": got, "live": {"started": True}}
 
 
 def test_exp_09s_bar_is_unchanged(tmp_path, monkeypatch) -> None:

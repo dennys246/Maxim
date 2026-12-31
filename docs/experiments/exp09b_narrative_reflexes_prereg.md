@@ -72,9 +72,12 @@ The model file and the resolved chat format are also checked before the start ma
 **OWNER DECISION 1 (2026-12-30: strict).** When an aborted attempt committed its session files, H1, H2 and H4–H7 are still
 read, and one that did not pass, or cannot be judged, bars every later attempt from supporting T3-9. Without this rule an operator could see a
 bad result in an aborted attempt and simply run again. Session files without the report or the run log cannot be judged,
-so they bar too: a run that dies after its files were copied can end the campaign. An attempt that hits the
-harness's time limit commits no files, but its temporary log can be read, so it bars as well (**owner, 2026-12-30**): one
-hung run ends the campaign. An aborted attempt that names no files
+so they bar too: a run that dies after its files were copied can end the campaign. An attempt can also end with no files
+committed although its temporary log can be read. It bars as well when it hit the harness's time limit, was stopped by
+hand once the sim had started, or split its run log (**owner, 2026-12-30**): one hung or stopped run ends the campaign. So
+that this does not happen by accident, a closed terminal or a lost connection does not stop the run, and Ctrl-C must be
+pressed twice within 5 seconds. Not covered: a sim that crashes before its session is saved, and a finished session the
+harness refuses to copy because it names the machine. Those abort the attempt and bar nothing. An aborted attempt that names no files
 must record an error of the harness's own; otherwise the judge refuses the campaign.
 
 ## Known before the run
