@@ -88,8 +88,8 @@ class TestAutoMigration:
         assert any("auto-migrated peer.yml" in r.getMessage() for r in caplog.records)
 
     def test_the_first_get_config_survives_its_own_migration(self, fake_home):
-        """The router build's first config read runs the peer.yml migration, whose write_config invalidates the config
-        cache from INSIDE get_config's lock. With a plain
+        """The router build's first config read runs the peer.yml migration, whose write (now write_migration_seed) invalidates the
+        config cache from INSIDE get_config's lock. With a plain
         Lock that re-entry hung the process forever (a peer.yml-only peer's first run); the existing tests called
         load_config, which takes no lock. A child process, so a regression fails on the timeout instead of hanging
         the suite (the stuck thread would hold the lock the fixture's teardown needs). The projection then stamps the
@@ -233,7 +233,7 @@ class TestTheMigrationFollowsTheWriterLock:
     """The peer.yml migration as part of the config writer's lock discipline.
 
     It hung a config write whose first config access was the write: ``mutate_config`` held the config file lock and
-    read through ``load_config``, whose migration wrote through ``write_config``, a second lock on the same path. And
+    read through ``load_config``, whose migration then wrote through ``write_config``, a second lock on the same path. And
     its write was a check-then-overwrite outside the lock, so a migration could wipe a config another writer had just
     committed. Now a write starts from the migration's seed under its own lock (one file), a read writes the migration
     create-only under the lock, and a nested take of the lock raises ``ConfigLockHeld``."""
@@ -562,6 +562,121 @@ class TestTheMigrationFollowsTheWriterLock:
         assert b.returncode == 0, err
         done = _run_child(fake_home, self._WRITE, "read")
         assert done.stdout.split()[-3:] == ["peer", "http://leader.example.com/v1", "6144"], done.stdout
+
+    def test_config_lock_held_is_not_a_configuration_error(self):
+        """A fall-past handler for a malformed config (``except ConfigurationError``) must not turn a lock defect
+        into a default; only the two known sites re-raise it explicitly, so the hierarchy is the guard for the rest."""
+        from maxim.exceptions import ConfigLockHeld, ConfigurationError
+
+        assert not issubclass(ConfigLockHeld, ConfigurationError)
+
+    def test_a_swallowed_refusal_still_refuses_the_write(self, fake_home):
+        """A mutator whose code swallows the refusal (a broad ``except Exception`` around a config read) built its
+        result on a defaulted read; the write refuses to commit it, and the lock's record is cleared for the next
+        write."""
+        from dataclasses import replace
+
+        from maxim.exceptions import ConfigLockHeld
+        from maxim.runtime import config_writer as cw
+        from maxim.runtime.config_loader import get_config
+
+        cw.set_field("llm.n_ctx", "4096")
+        before = config_path().read_text()
+        for inner in (load_config, get_config, lambda: cw.set_field("llm.n_ctx", "2048")):
+
+            def mutator(c, inner=inner):
+                try:
+                    inner()
+                except Exception:  # the swallow under test
+                    pass
+                return replace(c, llm=replace(c.llm, n_ctx=6144))
+
+            with pytest.raises(ConfigLockHeld, match="refused under the lock"):
+                cw.mutate_config(mutator, assigned=frozenset({"llm.n_ctx"}))
+            assert config_path().read_text() == before
+        cw.set_field("llm.n_ctx", "1024")
+        assert load_config().llm.n_ctx == 1024
+
+    def test_get_config_refuses_under_the_lock_with_a_warm_cache(self, fake_home):
+        """A warm cache would answer without ``load_config``'s guard; the refusal does not depend on cache state."""
+        from dataclasses import replace
+
+        from maxim.exceptions import ConfigLockHeld
+        from maxim.runtime import config_writer as cw
+        from maxim.runtime.config_loader import get_config, resolve_setting
+
+        cw.set_field("llm.n_ctx", "4096")
+        for inner in (get_config, lambda: resolve_setting("llm.n_ctx")):
+            assert get_config().llm.n_ctx == 4096  # warm
+
+            def mutator(c, inner=inner):
+                inner()
+                return replace(c, llm=replace(c.llm, n_ctx=6144))
+
+            with pytest.raises(ConfigLockHeld):
+                cw.mutate_config(mutator, assigned=frozenset({"llm.n_ctx"}))
+        assert load_config().llm.n_ctx == 4096
+
+    def test_restore_preserved_refuses_to_create_the_file_while_the_migration_is_owed(self, fake_home):
+        """``restore_preserved`` commits through the same helper, so it cannot end the migration either."""
+        import json
+
+        from maxim.exceptions import ConfigurationError
+        from maxim.runtime import config_writer as cw
+
+        _write_peer_yml(fake_home)
+        target = config_path()
+        target.parent.mkdir(parents=True, exist_ok=True)
+        entry = {"value": 6144, "source_format_version": "9.9", "preserved_at": "2026-09-28T00:00:00Z"}
+        cw.preserved_path(target).write_text(json.dumps({"_format_version": "1.0", "entries": {"llm.n_ctx": entry}}))
+        with pytest.raises(ConfigurationError, match="peer.yml is still to be migrated"):
+            cw.restore_preserved(confirm=lambda plan: True)
+        assert not target.exists()
+
+    def test_a_symlinked_config_file_shares_one_lock_file(self, fake_home):
+        """The lock file and the held-lock key are both built from the real path, so a symlinked ``config.json``
+        takes the same lock as the file it names."""
+        from maxim.runtime import config_writer as cw
+
+        cw.set_field("llm.n_ctx", "4096")
+        link = fake_home / "linked-config.json"
+        os.symlink(config_path(), link)
+        assert cw._lock_path_for(link) == cw._lock_path_for(config_path())
+
+    def test_writing_another_existing_file_leaves_the_migration_owed(self, fake_home, tmp_path):
+        """The create check asks about the migration only for an absent file: a write to some other config file
+        must not remember "does not apply" for the canonical one."""
+        from maxim.runtime import config_writer as cw
+
+        other = tmp_path / "elsewhere" / "config.json"
+        other.parent.mkdir()
+        other.write_text('{"_format_version": "1.0"}')
+        cw.write_config(MaximConfig(), explicit=frozenset(), path=other)
+        _write_peer_yml(fake_home)
+        cfg = load_config()
+        assert cfg.role == "peer" and cfg.lanes.large.remote_url == "http://leader.example.com/v1"
+
+    def test_the_cli_refusal_prints_its_fix_and_no_host_path(self, fake_home, monkeypatch, capsys):
+        """``maxim config set``/``edit`` print the reason and the fix line, exit 2 and write nothing; the reason
+        names the key file without its path (the Console returns the same text in a 400)."""
+        import maxim.utils.atomic_io as atomic_io
+        from maxim.exceptions import PeerYmlMigrationUnavailable
+        from maxim.runtime.config_cli import run_config_subcommand
+
+        _write_peer_yml(fake_home)
+
+        def no_disk(*a, **kw):
+            raise OSError(28, "No space left on device")
+
+        monkeypatch.setattr(atomic_io, "atomic_write_secret", no_disk)
+        monkeypatch.setenv("EDITOR", "true")
+        monkeypatch.delenv("VISUAL", raising=False)
+        for argv in (["set", "llm.n_ctx", "6144"], ["edit"]):
+            assert run_config_subcommand(argv) == 2, argv
+            err = capsys.readouterr().err
+            assert "✗ " in err and f"→ {PeerYmlMigrationUnavailable.fix_hint}" in err, err
+            assert str(fake_home) not in err, err
+            assert not config_path().exists()
 
     def test_a_write_refuses_when_the_owed_migration_cannot_be_prepared(self, fake_home, monkeypatch, caplog):
         """Owner decision 2026-12-30: the peer.yml key cannot be written, so the migration cannot be prepared; a

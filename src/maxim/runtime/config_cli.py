@@ -329,6 +329,9 @@ def _cmd_edit(argv: list[str]) -> int:
         except ConfigurationError as e:
             _print_refusal(e)
             return 2
+        except OSError as e:
+            print(f"✗ failed to write config: {e}", file=sys.stderr)
+            return 1
 
     editor = os.environ.get("VISUAL") or os.environ.get("EDITOR") or "vi"
 

@@ -47,7 +47,7 @@ import os
 import threading
 from dataclasses import dataclass, field, fields
 from pathlib import Path
-from typing import Any, Literal
+from typing import Any, Literal, NoReturn
 
 from maxim.exceptions import ConfigDirUnreadable, ConfigLockHeld, ConfigurationError, PeerYmlMigrationUnavailable
 from maxim.utils.paths import maxim_config_dir
@@ -2048,7 +2048,7 @@ _loaded_config: MaximConfig | None = None
 # Bumped by every invalidate_config_cache(): a consumer that derived state from config.json (the lane env
 # projection, lane_backends._apply_lane_config_to_env) re-derives it when the generation it used has moved (#1411).
 _config_generation: int = 0
-# Re-entrant: get_config's first load can run the peer.yml migration, whose write_config calls
+# Re-entrant: get_config's first load can run the peer.yml migration, whose write (write_migration_seed) calls
 # invalidate_config_cache on this same thread; a plain Lock hung that process forever.
 _loaded_config_lock = threading.RLock()
 _loaded_config_path: Path | None = None
@@ -2310,10 +2310,10 @@ def load_config(path: Path | None = None) -> MaximConfig:
     # the shim sets _migration_attempted and short-circuits on
     # subsequent calls.
     if _config_lock_held(effective_path):
-        raise ConfigLockHeld(
+        _refuse_under_config_lock(
+            effective_path,
             f"load_config({effective_path}) was called while this thread holds that config file's lock: its peer.yml "
-            "migration may write, and that write's lock would wait on this one forever. Read with "
-            "_read_config_without_migration under the lock."
+            "migration may write, and that write's lock would wait on this one forever",
         )
     _maybe_migrate_from_peer_yml(effective_path)
     return _read_config_without_migration(effective_path)
@@ -2325,13 +2325,24 @@ _config_locks_held = threading.local()
 
 
 def _config_lock_key(target: Path) -> str:
-    """One key per FILE: two spellings of it (a symlinked ``~/.config``) share one lock, so they share one key."""
+    """One key per FILE: two spellings of it (a symlinked ``~/.config`` or ``config.json``) share one lock file
+    (``config_writer._lock_path_for`` is built from this key), so they share one key."""
     return os.path.realpath(str(target))
 
 
 def _config_lock_held(target: Path) -> bool:
     """Whether the current thread holds ``target``'s config file lock."""
     return _config_lock_key(target) in getattr(_config_locks_held, "paths", ())
+
+
+def _refuse_under_config_lock(target: Path, message: str) -> NoReturn:
+    """Raise :class:`ConfigLockHeld` for a config read or write reached under ``target``'s lock, and remember it for
+    that lock: a broad handler may swallow the raise, so the held write refuses to commit afterwards
+    (``config_writer._commit_locked``) instead of writing a config built on a defaulted read."""
+    refused: set[str] = getattr(_config_locks_held, "refused", None) or set()
+    _config_locks_held.refused = refused
+    refused.add(_config_lock_key(target))
+    raise ConfigLockHeld(message)
 
 
 def _read_config_without_migration(path: Path) -> MaximConfig:
@@ -2362,6 +2373,11 @@ def get_config(path: Path | None = None) -> MaximConfig:
     global _loaded_config, _loaded_config_path
     with _loaded_config_lock:
         target = path if path is not None else config_path()
+        if _config_lock_held(target):
+            # A warm cache would answer without load_config's guard: the refusal must not depend on cache state.
+            _refuse_under_config_lock(
+                target, f"get_config({target}) was called while this thread holds that config file's lock"
+            )
         if _loaded_config is None or _loaded_config_path != target:
             _loaded_config = load_config(target)
             _loaded_config_path = target

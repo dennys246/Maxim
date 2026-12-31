@@ -854,7 +854,7 @@ class PeerYmlMigrationUnavailable(ConfigurationError):
 
     A config write refuses on it and writes nothing (owner decision, 2026-12-30): writing config.json without the
     migrated leader would end the migration for good. A config read warns and leaves the migration for the next read
-    or write. The message names the file and the error.
+    or write. The message names the key file by name, not by path (the Console returns it in a 400), and the error.
     """
 
     fix_hint = "Make the config directory writable (or free disk space), then run the command again."

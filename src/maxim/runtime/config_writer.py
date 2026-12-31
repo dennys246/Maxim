@@ -68,6 +68,7 @@ from maxim.runtime.config_loader import (
     _config_lock_held,
     _config_lock_key,
     _config_locks_held,
+    _refuse_under_config_lock,
     _mark_peer_yml_migrated,
     _peer_yml_migration_seed,
     _peer_yml_owed,
@@ -76,13 +77,15 @@ from maxim.runtime.config_loader import (
 )
 from maxim.utils.atomic_io import atomic_write_json, atomic_write_secret
 from maxim.utils.format_version import with_format_version
+from maxim.utils.paths import config_file_present
 
 logger = logging.getLogger(__name__)
 
 
 def _lock_path_for(target: Path) -> str:
-    """Return the FileLock path co-located with the config file."""
-    return str(target) + ".lock"
+    """Return the FileLock path co-located with the config file: beside its REAL path, so every spelling of the file
+    (a symlinked dir or file) shares one lock file and one held-lock key (``config_loader._config_lock_key``)."""
+    return _config_lock_key(target) + ".lock"
 
 
 @contextmanager
@@ -95,9 +98,10 @@ def _config_file_lock(target: Path) -> Iterator[None]:
     (``config_loader._config_lock_held``): its migration may write. Another thread or process waits as usual.
     """
     if _config_lock_held(target):
-        raise ConfigLockHeld(
+        _refuse_under_config_lock(
+            target,
             f"config_writer: this thread already holds the lock on {target}; a second lock on it would wait on "
-            "the first forever (a config write reached inside another config write)"
+            "the first forever (a config write reached inside another config write)",
         )
     try:
         from filelock import FileLock
@@ -115,6 +119,30 @@ def _config_file_lock(target: Path) -> Iterator[None]:
             yield
         finally:
             held.discard(key)
+            getattr(_config_locks_held, "refused", set()).discard(key)
+
+
+def _commit_locked(target: Path, payload: dict[str, Any], *, carries_migration: bool) -> None:
+    """The one write of ``config.json`` under its held lock (every writer here goes through it).
+
+    Refuses (:class:`ConfigLockHeld`) when a config read or write was refused under this lock: a broad handler may
+    have swallowed that refusal and built this payload on a defaulted read. Refuses to CREATE the file while the
+    peer.yml migration is owed unless the payload carries it (``carries_migration``): a write without the migrated
+    leader would end the migration for good.
+    """
+    if _config_lock_key(target) in getattr(_config_locks_held, "refused", ()):
+        raise ConfigLockHeld(
+            f"config_writer: a config read or write was refused under the lock on {target} during this write; "
+            "not writing a config that may have been built on its defaulted result"
+        )
+    # Only an absent file is a create: asking _peer_yml_owed about a present one would remember "does not apply" for
+    # the process even when ``target`` is not the canonical config.json.
+    if not carries_migration and not config_file_present(target) and _peer_yml_owed(target) is not None:
+        raise ConfigurationError(
+            f"config_writer: {target} does not exist yet and peer.yml is still to be migrated into it; "
+            "write through mutate_config (`maxim config set`), which carries the migration"
+        )
+    atomic_write_json(str(target), payload)
 
 
 def _serialize_for_json(config: MaximConfig) -> dict[str, Any]:
@@ -205,13 +233,7 @@ def write_config(
     target.parent.mkdir(parents=True, exist_ok=True)
     payload = _write_payload(config, explicit)
     with _config_file_lock(target):
-        if _peer_yml_owed(target) is not None:
-            # Creating config.json without the migrated leader would end the peer.yml migration for good.
-            raise ConfigurationError(
-                f"config_writer: {target} does not exist yet and peer.yml is still to be migrated into it; "
-                "write through mutate_config (`maxim config set`), which carries the migration"
-            )
-        atomic_write_json(str(target), payload)
+        _commit_locked(target, payload, carries_migration=False)
 
     # Long-lived processes (maxim serve) re-read config after setup writes —
     # without this the get_config singleton serves stale config to the next
@@ -263,7 +285,7 @@ def write_migration_seed(target: Path) -> Path | None:
         if peer is None:
             return None
         config, explicit = _peer_yml_migration_seed(peer)
-        atomic_write_json(str(target), _write_payload(config, explicit))
+        _commit_locked(target, _write_payload(config, explicit), carries_migration=True)
     from maxim.runtime.config_loader import invalidate_config_cache
 
     invalidate_config_cache()
@@ -334,7 +356,7 @@ def mutate_config(
             )
         explicit = frozenset(p for p in (before | assigned) - dropped if _walk_dot_path(new, p) is not None)
         payload = with_format_version(_serialize_sparse(new, explicit), CONFIG_FORMAT_VERSION)
-        atomic_write_json(str(target), payload)
+        _commit_locked(target, payload, carries_migration=True)
         # The returned config resolves exactly as the file just written (replace() inside the mutator dropped it).
         new = _with_explicit(new, explicit)
     if migrated:
@@ -526,7 +548,7 @@ def downgrade_config(path: Path | None = None) -> DowngradeResult:
         kept = _read_config_without_migration(target)
         # A newer file is >= 1.2 (it is newer than this build), so its keys are the operator's choices.
         payload = with_format_version(_serialize_sparse(kept, explicit_paths_of(raw, kept)), CONFIG_FORMAT_VERSION)
-        atomic_write_json(str(target), payload)
+        _commit_locked(target, payload, carries_migration=False)
 
     from maxim.runtime.config_loader import invalidate_config_cache
 
@@ -704,7 +726,7 @@ def restore_preserved(path: Path | None = None, *, confirm: Callable[[list[Resto
         payload = with_format_version(
             _serialize_sparse(parsed, current_explicit | frozenset(restorable)), CONFIG_FORMAT_VERSION
         )
-        atomic_write_json(str(target), payload)
+        _commit_locked(target, payload, carries_migration=False)
         # An original entry leaves the sidecar only when EVERY field it holds was restored or is already
         # in effect; otherwise it stays in its original form, so no value is discarded unseen (an older
         # value of a field this build does not know included). Fields it holds that are now in effect
