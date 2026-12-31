@@ -365,6 +365,31 @@ def _split_log(cmd, env=None, **_k):
     return _Sim(0)
 
 
+def test_the_marker_push_survives_a_dead_reader(tmp_path) -> None:
+    """The marker landed although its push reported a failure, and ``2>&1 | tee`` is gone: the attempt must still run,
+    and the interpreter's own last flush must not change the exit code."""
+    import subprocess
+
+    code = """
+import subprocess, sys
+sys.path.insert(0, sys.argv[1])
+import o19_rerun as h
+h.subprocess.run = lambda cmd, **k: subprocess.CompletedProcess(cmd, int("push" in cmd), "", "")
+h._marker_landed = lambda ref: True
+sys.stdin.read()
+h.push_marker("09b", 1, "r" * 32, dry_run=False)
+h.say("running")
+sys.exit(3)
+"""
+    proc = subprocess.Popen(
+        [sys.executable, "-c", code, str(REPO / "scripts")],
+        stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+    )  # fmt: skip
+    proc.stdout.close()
+    proc.stdin.close()
+    assert proc.wait(timeout=30) == 3
+
+
 @pytest.mark.parametrize("sim, says", [
     (lambda *a, **k: _Sim(), "timed out"),
     (_split_log, "the run log split"),
@@ -437,6 +462,7 @@ def test_a_closed_output_pipe_does_not_end_an_attempt(tmp_path, monkeypatch) -> 
 
         flush = write
 
+    monkeypatch.setattr(h, "_drop_output", lambda: None)  # this process keeps its own output
     monkeypatch.setattr(h._provenance, "evidence_out_path", lambda *a, **k: tmp_path / "rows.jsonl")
     with monkeypatch.context() as m:
         m.setattr(sys, "stdout", Closed())
@@ -483,7 +509,7 @@ live, got = {}, "returned"
 try:
     with h.operator_signals():
         *_rest, got = h.spawn_phase("09b", 0, home=h.Path(sys.argv[2]), run_id="r" * 32, resume=None, gguf="g",
-                                    timeout_s=4.0, read_served=None, live=live)
+                                    timeout_s=6.0, read_served=None, live=live)
         print("still able to print", flush=True)
 except h.HarnessSignal as exc:
     got = f"stopped: {exc}"
@@ -492,11 +518,11 @@ h.Path(sys.argv[3]).write_text(json.dumps({"got": got, "live": live}))
 
 
 @pytest.mark.parametrize("act, got", [
-    ("ctrl-c once", "timed out after 4s"),
-    ("ctrl-c held down", "timed out after 4s"),
-    ("ctrl-backslash", "timed out after 4s"),
-    ("ctrl-z", "timed out after 4s"),
-    ("close the terminal", "timed out after 4s"),
+    ("ctrl-c once", "timed out after 6s"),
+    ("ctrl-c held down", "timed out after 6s"),
+    ("ctrl-backslash", "timed out after 6s"),
+    ("ctrl-z", "timed out after 6s"),
+    ("close the terminal", "timed out after 6s"),
     ("ctrl-c twice", "stopped: signal 2, twice"),
 ])  # fmt: skip
 def test_a_run_on_a_real_terminal_is_not_stopped_by_accident(tmp_path, act, got) -> None:
@@ -527,10 +553,10 @@ def test_a_run_on_a_real_terminal_is_not_stopped_by_accident(tmp_path, act, got)
             os.write(master, b"\x1a")
         else:
             os.write(master, b"\x1c" if act == "ctrl-backslash" else b"\x03")
-            while b"Press again" not in seen:
+            while b"press again" not in seen:
                 seen += os.read(master, 1024)
-            for _ in range(40 if act == "ctrl-c held down" else 0):  # a key repeat lasting longer than the gap
-                time.sleep(0.04)
+            for n in range(40 if act == "ctrl-c held down" else 0):  # a held key: a long first delay, then repeats
+                time.sleep(1.2 if n == 0 else 0.04)
                 os.write(master, b"\x03")
             if act == "ctrl-c twice":
                 time.sleep(h.STOP_GAP_S + 0.2)

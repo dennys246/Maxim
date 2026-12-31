@@ -1166,12 +1166,15 @@ def test_the_row_records_the_env_actually_passed(monkeypatch, tmp_path) -> None:
     assert fields["sim_env"]["MAXIM_ROLE"] == "solo"  # C4 then refuses it: not the protocol's env
 
 
+_OPERATOR_SIGNALS = ("SIGTERM", "SIGINT", "SIGQUIT", "SIGHUP", "SIGTSTP")
+
+
 def test_the_harness_restores_the_signal_handlers(mock_attempt) -> None:
     import signal
 
-    before = {sig: signal.getsignal(sig) for sig in h._operator_signal_set()}
+    before = {sig: signal.getsignal(getattr(signal, sig)) for sig in _OPERATOR_SIGNALS}
     mock_attempt("09")
-    assert {sig: signal.getsignal(sig) for sig in before} == before
+    assert {sig: signal.getsignal(getattr(signal, sig)) for sig in before} == before
 
 
 # ── campaigns (owner decisions 2026-10-02: a successor only after a pinned ABORT; campaign 2 is the last) ─────
@@ -3207,8 +3210,8 @@ def test_a_signal_during_the_marker_push_unwinds_cleanly(tmp_path, monkeypatch, 
 
     def _push(*a, **k):
         # The handlers must already be installed WHEN the push runs (a real SIGTERM here used to kill the harness).
-        for sig in h._operator_signal_set():  # one Ctrl-C or a closed terminal must not leave a rowless marker
-            assert signal.getsignal(sig).__qualname__.startswith("operator_signals.")
+        for sig in _OPERATOR_SIGNALS:  # one Ctrl-C or a closed terminal must not leave a rowless marker
+            assert signal.getsignal(getattr(signal, sig)).__qualname__.startswith("operator_signals.")
         raise h.HarnessSignal("signal 15")
 
     monkeypatch.setattr(h, "push_marker", _push)
@@ -3242,28 +3245,29 @@ def test_an_interrupted_push_that_never_landed_declares_nothing(tmp_path, monkey
 
 
 def test_a_row_write_holds_the_operators_signals(tmp_path, monkeypatch) -> None:
-    """#1031 bullet 2: a signal during a row's write waits for it, whichever thread takes it (another thread here, as
-    ``pthread_sigmask`` on this one would not have stopped its handler), so the row is never lost or torn."""
+    """#1031 bullet 2: a stop during a row's write waits for it, whichever thread takes the signal (another thread here,
+    as ``pthread_sigmask`` on this one would not have stopped its handler), so the row is never lost or torn."""
     import signal
     import threading
 
-    real_fsync, came = h.os.fsync, []
+    real_fsync, written = h.os.fsync, []
 
     def _fsync(fd):
         taker = threading.Thread(target=signal.raise_signal, args=(signal.SIGTERM,))
         taker.start()
         taker.join()
-        assert came == []
-        return real_fsync(fd)
+        real_fsync(fd)
+        written.append(fd)
 
     monkeypatch.setattr(h.os, "fsync", _fsync)
-    before = signal.signal(signal.SIGTERM, lambda signum, _frame: came.append(signum))
-    try:
-        h.append_row(tmp_path / "rows.jsonl", {"a": 1})
-    finally:
-        signal.signal(signal.SIGTERM, before)
-    assert json.loads((tmp_path / "rows.jsonl").read_text()) == {"a": 1} and came == [signal.SIGTERM]
-    assert {signal.SIGTERM, signal.SIGINT, signal.SIGQUIT, signal.SIGHUP} <= h._operator_signal_set()
+    with h.operator_signals():
+        with pytest.raises(h.HarnessSignal), h.operator_signals_held():  # nested: the outer hold delivers
+            h.append_row(tmp_path / "rows.jsonl", {"a": 1})
+            assert written
+        with pytest.raises(h.HarnessSignal):
+            h.append_row(tmp_path / "rows.jsonl", {"a": 2})
+    assert [json.loads(x) for x in (tmp_path / "rows.jsonl").read_text().splitlines()] == [{"a": 1}, {"a": 2}]
+    assert h._held is None
 
 
 # ── Exp 63b (docs/experiments/exp63b_carried_recall_prereg.md): the mock runs the REAL seams, only the LLM stubbed ──

@@ -299,7 +299,7 @@ def push_marker(exp: str, k: int, run_id: str, *, dry_run: bool) -> str:
         if not landed:
             subprocess.run(["git", "tag", "-d", name], cwd=REPO_ROOT, capture_output=True)
             raise Refused(f"marker push failed (not an attempt): {out.stderr.strip()[-400:]}")
-        print(f"the marker push reported a failure, but {ref} is on origin: the attempt runs", file=sys.stderr)
+        say(f"the marker push reported a failure, but {ref} is on origin: the attempt runs", sys.stderr)
     return ref
 
 
@@ -656,15 +656,9 @@ class HarnessSignal(BaseException):
     and stops its sim."""
 
 
-STOP_GAP_S = 1.0
-STOP_CONFIRM_S = 5.0
+STOP_GAP_S = 2.0  # longer than a held key waits before it repeats
+STOP_CONFIRM_S = 10.0
 SIM_KILLED = frozenset(n for sig in (1, 2, 3, 9, 15) for n in (-sig, 128 + sig))  # HUP, INT, QUIT, KILL, TERM
-
-
-def _operator_signal_set() -> set:
-    import signal  # noqa: PLC0415
-
-    return {signal.SIGTERM, signal.SIGINT, signal.SIGQUIT, signal.SIGHUP, signal.SIGTSTP}
 
 
 @contextlib.contextmanager
@@ -686,11 +680,15 @@ def operator_signals():
 
     def stop(signum, _frame):
         nonlocal stopping
+        if _deferred(signum):
+            return
         stopping = True
         raise HarnessSignal(f"signal {signum}")
 
     def confirm(signum, _frame):
         nonlocal last, stopping
+        if _deferred(signum):
+            return
         now = time.monotonic()
         gap, last = now - last, now
         if gap < STOP_GAP_S:
@@ -699,18 +697,17 @@ def operator_signals():
             stopping = True
             raise HarnessSignal(f"signal {signum}, twice")
         with contextlib.suppress(OSError):  # never print(): it is not re-entrant, and the terminal may be gone
-            os.write(2, b"\nStill running. Press again after 1 to 5 s to stop the run, which can end its campaign.\n")
+            os.write(
+                2,
+                b"\nStill running. Wait 2 s, then press again within 10 s to stop the run, which can end its campaign.\n",
+            )
 
     def detach(_signum, _frame):
-        for fd in (1, 2):
-            with contextlib.suppress(OSError):  # a closed fd: say() bears what cannot be written
-                if not stat.S_ISREG(os.fstat(fd).st_mode):
-                    null = os.open(os.devnull, os.O_WRONLY)
-                    os.dup2(null, fd)
-                    os.close(null)
+        _drop_output()
 
     def stay(_signum, _frame):
-        """Not SIG_IGN, which the sim would inherit."""
+        """Not SIG_IGN, which the sim would inherit. A ``git push`` child shares the terminal and did stop: resume it."""
+        os.kill(0, signal.SIGCONT)
 
     handlers = {
         signal.SIGTERM: stop,
@@ -727,28 +724,52 @@ def operator_signals():
             signal.signal(sig, handler)  # a test process must get its own back
 
 
+_held: list[int] | None = None  # the stops waiting for operator_signals_held to end; None when none need to
+
+
+def _deferred(signum: int) -> bool:
+    if _held is None:
+        return False
+    _held.append(signum)
+    return True
+
+
 @contextlib.contextmanager
 def operator_signals_held():
-    """The operator's signals wait until this ends, then arrive, so a row is never lost or torn (#1031). Held by the
-    handlers, not by ``pthread_sigmask``: that blocks one thread, and a signal any other thread takes still runs its
-    Python handler in this one."""
+    """A stop waits until this ends, then arrives, so a row is never lost or torn (#1031). Held by the handlers of
+    :func:`operator_signals`, not by ``pthread_sigmask``: that blocks one thread, and a signal any other thread takes
+    still runs its Python handler in this one. One assignment turns it on, so no signal falls between two steps."""
     import signal  # noqa: PLC0415
 
-    held: list[int] = []
-    saved = {sig: signal.signal(sig, lambda signum, _frame: held.append(signum)) for sig in _operator_signal_set()}
+    global _held
+    if _held is not None:  # nested: the outer one delivers
+        yield
+        return
+    _held = []
     try:
         yield
     finally:
-        for sig, handler in saved.items():
-            signal.signal(sig, handler)
-        for sig in dict.fromkeys(held):
+        waiting, _held = _held, None
+        for sig in dict.fromkeys(waiting):
             signal.raise_signal(sig)
 
 
-def say(text: str) -> None:
-    """Print a line of a running attempt. A reader that is gone (a closed pipe) must not end the attempt."""
-    with contextlib.suppress(OSError):
-        print(text, flush=True)
+def _drop_output() -> None:
+    """``/dev/null`` in place of a terminal or pipe that may be gone; a regular file (``nohup``, ``>``) is kept."""
+    for fd in (1, 2):
+        with contextlib.suppress(OSError):  # a closed fd has nothing to replace
+            if not stat.S_ISREG(os.fstat(fd).st_mode):
+                null = os.open(os.devnull, os.O_WRONLY)
+                os.dup2(null, fd)
+                os.close(null)
+
+
+def say(text: str, stream=None) -> None:
+    """Print a line of a declared attempt. A reader that is gone (a closed pipe) must not end the attempt."""
+    try:
+        print(text, file=stream or sys.stdout, flush=True)
+    except OSError:
+        _drop_output()  # and the interpreter's last flush has somewhere to go
 
 
 def tree_digests(session_dir: Path) -> dict[str, str]:
