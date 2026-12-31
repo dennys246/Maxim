@@ -2344,8 +2344,10 @@ def _config_lock_key(target: Path) -> str:
 
 def _config_lock_held(target: Path) -> bool:
     """Whether the current thread holds ``target``'s config file lock."""
-    held = getattr(_config_locks_held, "paths", None)
-    return bool(held) and _config_lock_key(target) in held  # no realpath on the hot read path when nothing is held
+    held: set[str] | None = getattr(_config_locks_held, "paths", None)
+    if not held:  # no realpath on the hot read path when nothing is held
+        return False
+    return _config_lock_key(target) in held
 
 
 def _refuse_under_config_lock(target: Path, message: str) -> NoReturn:
