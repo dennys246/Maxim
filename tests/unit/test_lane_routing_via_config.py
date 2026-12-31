@@ -735,7 +735,8 @@ class TestTheMigrationFollowsTheWriterLock:
         assert cfg.role == "peer" and cfg.lanes.large.remote_url == "http://leader.example.com/v1"
 
     def test_a_refused_peer_connect_writes_nothing(self, fake_home):
-        """``maxim peer connect`` writes its key file only once the config write passes every refusal."""
+        """``maxim peer connect`` stages its key file with the config write: a refused write leaves the key file the
+        config names as it was; an accepted one names a NEW key file holding the new key."""
         import json
 
         from maxim.exceptions import ConfigurationError
@@ -746,16 +747,17 @@ class TestTheMigrationFollowsTheWriterLock:
         target.parent.mkdir(parents=True, exist_ok=True)
         major, minor = (int(p) for p in CONFIG_FORMAT_VERSION.split(".")[:2])
         target.write_text(json.dumps({"_format_version": f"{major}.{minor + 1}", "role": "solo"}))  # refused: newer
-        key_file = target.parent / "api_key"
-        key_file.write_text("existing-key\n")
+        lock = target.parent / "config.json.lock"  # the write takes the lock before it refuses
+        before = set(target.parent.iterdir()) | {lock}
         with pytest.raises(ConfigurationError):
             _write_lane_to_config_json("http://leader.example.com/v1", "new-key", None, False)
-        assert key_file.read_text() == "existing-key\n"
+        assert set(target.parent.iterdir()) | {lock} == before
 
         target.unlink()
         _write_lane_to_config_json("http://leader.example.com/v1", "new-key", None, False)
-        assert key_file.read_text() == "new-key\n"
-        assert load_config().lanes.large.remote_api_key_ref == str(key_file)
+        ref = Path(load_config().lanes.large.remote_api_key_ref)
+        assert ref.parent == target.parent and ref.name.startswith("mesh_leader_api_key.")
+        assert ref.read_text().strip() == "new-key"
 
     def test_a_refused_peer_connect_command_changes_nothing(self, fake_home, capsys):
         """``maxim peer connect`` writes config.json first: a refused write prints the refusal, exits 2 and leaves
@@ -779,6 +781,147 @@ class TestTheMigrationFollowsTheWriterLock:
         assert "✗ " in capsys.readouterr().err
         assert peer_yml.read_text() == before
         assert key_file.read_text() == "existing-key\n"
+
+    def test_an_install_that_names_a_fixed_key_file_keeps_working_until_its_next_setup(self, fake_home):
+        """Upgrade path: a config written before key files were staged names the fixed ``api_key`` or
+        ``mesh_leader_api_key``; it resolves untouched. The next setup names a new file, removes the superseded
+        same-stem file, and never touches another stem (``api_key`` is the mesh-key file)."""
+        import json
+
+        from maxim.runtime import config_writer as cw
+        from maxim.runtime.config_loader import CONFIG_FORMAT_VERSION, resolve_api_key_ref
+
+        target = config_path()
+        target.parent.mkdir(parents=True, exist_ok=True)
+        legacy = target.parent / "mesh_leader_api_key"
+        legacy.write_text("legacy-key")
+        mesh_key = target.parent / "api_key"
+        mesh_key.write_text("mesh-key\n")
+        target.write_text(
+            json.dumps(
+                {
+                    "_format_version": CONFIG_FORMAT_VERSION,
+                    "role": "peer",
+                    "lanes": {"large": {"remote_url": "http://leader.example.com", "remote_api_key_ref": str(legacy)}},
+                }
+            )
+        )
+        assert resolve_api_key_ref(load_config().lanes.large.remote_api_key_ref) == "legacy-key"
+
+        secret, _ = cw.apply_mesh_setup("http://leader.example.com", "next-key")
+        assert secret != legacy and not legacy.exists()
+        assert resolve_api_key_ref(load_config().lanes.large.remote_api_key_ref) == "next-key"
+        assert mesh_key.read_text() == "mesh-key\n"
+
+    def test_a_superseded_key_file_another_lane_names_is_kept(self, fake_home):
+        """Cleanup removes a superseded same-stem key file only when nothing in the new config names it."""
+        from maxim.runtime import config_writer as cw
+
+        first, _ = cw.apply_mesh_setup("http://leader.example.com", "first-key")
+        cw.set_field("lanes.medium.remote_api_key_ref", str(first))
+        second, _ = cw.apply_mesh_setup("http://leader.example.com", "second-key")
+        assert first.exists() and second.exists()
+        third, _ = cw.apply_mesh_setup("http://leader.example.com", "third-key")
+        assert first.exists() and not second.exists() and third.exists()
+
+    @pytest.mark.parametrize("verb", ["mesh", "cloud", "key set"])
+    def test_a_failed_config_write_leaves_the_stored_key_as_it_was(self, fake_home, monkeypatch, verb):
+        """An I/O failure of the config write itself, after the new key file was written: the config still resolves
+        to the key it named before, that file is unchanged, the unused new file is gone, and the mesh-key file is
+        untouched."""
+        from maxim.runtime import config_writer as cw
+        from maxim.runtime.config_loader import resolve_api_key_ref
+
+        def current_key() -> str | None:
+            reset_config_cache()
+            cfg = load_config()
+            ref = cfg.lanes.large.remote_api_key_ref
+            if verb == "cloud":
+                ref = cfg.lanes.large.placement[0].api_key_ref
+            return resolve_api_key_ref(ref)
+
+        def setup(key: str) -> None:
+            if verb == "cloud":
+                cw.apply_cloud_setup("anthropic", "claude-sonnet", key)
+            elif verb == "mesh":
+                cw.apply_mesh_setup("http://leader.example.com", key)
+            else:
+                cw.save_leader_key(key, ref="lanes.large.remote_api_key_ref")
+
+        cw.apply_mesh_setup("http://leader.example.com", "first-key")
+        if verb == "cloud":
+            cw.apply_cloud_setup("anthropic", "claude-sonnet", "first-key")
+        mesh_key = config_path().parent / "api_key"
+        mesh_key.write_text("mesh-key\n")
+        files = set(config_path().parent.iterdir())
+
+        def disk_full(*a, **kw):
+            raise OSError(28, "No space left on device")
+
+        with monkeypatch.context() as m:
+            m.setattr(cw, "atomic_write_json", disk_full)
+            with pytest.raises(OSError):
+                setup("second-key")
+        assert current_key() == "first-key"
+        assert set(config_path().parent.iterdir()) == files
+        assert mesh_key.read_text() == "mesh-key\n"
+
+    def test_peer_key_set_points_the_config_at_a_new_key_file(self, fake_home, capsys):
+        """``maxim peer key set`` writes a new key file and points config at it through the same commit path, then
+        copies the key into the mesh-key file; a refused write changes nothing."""
+        import json
+
+        from maxim.peer.cli import run_peer_connect_subcommand
+        from maxim.runtime.config_loader import CONFIG_FORMAT_VERSION, resolve_api_key_ref
+
+        leader = "http://leader.example.com/v1"
+        assert run_peer_connect_subcommand(["connect", leader, "--key", "a" * 32, "--skip-test"]) == 0
+        first = Path(load_config().lanes.large.remote_api_key_ref)
+        mesh_key = config_path().parent / "api_key"
+        assert mesh_key.read_text().strip() == "a" * 32
+
+        assert run_peer_connect_subcommand(["key", "set", "b" * 32]) == 0
+        reset_config_cache()
+        second = Path(load_config().lanes.large.remote_api_key_ref)
+        assert second != first and not first.exists()
+        assert resolve_api_key_ref(str(second)) == "b" * 32
+        assert mesh_key.read_text().strip() == "b" * 32
+        assert load_config().lanes.large.remote_url == leader
+
+        major, minor = (int(p) for p in CONFIG_FORMAT_VERSION.split(".")[:2])
+        data = json.loads(config_path().read_text())
+        data["_format_version"] = f"{major}.{minor + 1}"  # refused: newer
+        config_path().write_text(json.dumps(data))
+        peer_yml = (fake_home / "maxim" / "peer.yml").read_text()
+        files = {f: f.read_bytes() for f in config_path().parent.iterdir() if f.is_file()}
+        capsys.readouterr()
+        assert run_peer_connect_subcommand(["key", "set", "c" * 32]) == 2
+        assert "✗ " in capsys.readouterr().err
+        assert {f: f.read_bytes() for f in config_path().parent.iterdir() if f.is_file()} == files
+        assert (fake_home / "maxim" / "peer.yml").read_text() == peer_yml
+
+    def test_a_failed_mesh_key_copy_is_reported(self, fake_home, monkeypatch, capsys):
+        """The mesh-key copy runs only after config.json committed, and a failure is reported with its fix and a
+        non-zero exit, never swallowed."""
+        import maxim.utils.atomic_io as atomic_io
+        from maxim.peer.cli import run_peer_connect_subcommand
+
+        from maxim.tunnel.keys import key_file_path
+
+        real = atomic_io.atomic_write_secret
+
+        def mesh_key_read_only(path, *a, **kw):
+            if str(path) == str(key_file_path()):
+                raise PermissionError(13, "Permission denied")
+            return real(path, *a, **kw)
+
+        monkeypatch.setattr(atomic_io, "atomic_write_secret", mesh_key_read_only)
+        leader = "http://leader.example.com/v1"
+        assert run_peer_connect_subcommand(["connect", leader, "--key", "a" * 32, "--skip-test"]) == 1
+        err = capsys.readouterr().err
+        assert "mesh-key file" in err and "→ " in err
+        assert load_config().lanes.large.remote_url == leader
+        assert not (config_path().parent / "api_key").exists()
 
     def test_before_write_runs_after_the_commits_own_refusals(self, fake_home):
         """``before_write`` (a setup verb's key file) never runs when ``_commit_locked`` itself refuses: after a

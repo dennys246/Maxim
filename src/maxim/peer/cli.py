@@ -296,11 +296,9 @@ def _cmd_connect(argv: list[str]) -> int:
     try:
         config_json_path = _write_lane_to_config_json(url, key, model, is_cloud)
     except ConfigurationError as e:
-        print(f"✗ {e}", file=sys.stderr)
-        fix = getattr(e, "fix_hint", None)
-        if fix:
-            print(f"  → {fix}", file=sys.stderr)
+        _print_config_refusal(e)
         return 2
+    mirrored = _mirror_mesh_key_file(key)
     peer_path = write_peer_config(cfg)
 
     # New URL: drop any cached probe outcomes so the next startup re-probes
@@ -322,32 +320,56 @@ def _cmd_connect(argv: list[str]) -> int:
     print("unreachable when maxim starts, the large lane runs locally instead.")
     print("You can now run `maxim` — it will auto-route to this leader.")
     print("A Maxim that is already running (`maxim serve` too) keeps its old model until you restart it.")
-    return 0
+    return 0 if mirrored else 1
+
+
+def _print_config_refusal(e: ConfigurationError) -> None:
+    """Print a refused config write: the reason, then its fix when the error carries one."""
+    print(f"✗ {e}", file=sys.stderr)
+    fix = getattr(e, "fix_hint", None)
+    if fix:
+        print(f"  → {fix}", file=sys.stderr)
+
+
+def _mirror_mesh_key_file(key: str) -> bool:
+    """Copy the leader key into this machine's mesh-key file, once config.json has committed; False if that failed.
+
+    Routed calls read the key file config.json names (written with the config, so a refused or failed write changes
+    nothing). This copy is today's behaviour kept on purpose: the mesh-key file is shared by design (see owner note),
+    and its own readers (``tunnel/keys.py``: doctor, ``maxim tunnel key show``, role detection) read it by name. A
+    failure is reported with its fix, never swallowed.
+    """
+    from maxim.tunnel.keys import key_file_path
+    from maxim.utils.atomic_io import atomic_write_secret
+
+    path = key_file_path()
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        atomic_write_secret(str(path), key.strip() + "\n")
+    except OSError as e:
+        print(
+            f"⚠ config.json was saved, but the mesh-key file {path} could not be updated: {e.strerror or e}",
+            file=sys.stderr,
+        )
+        print("  → Make the config directory writable, then run `maxim peer key set` again.", file=sys.stderr)
+        return False
+    return True
 
 
 def _write_lane_to_config_json(url: str, key: str, model: str | None, is_cloud: bool):
     """Mirror peer.yml's data into ``config.json::lanes.large.*``.
 
-    Writes the API key to ``~/.config/maxim/api_key`` mode-0600 (via
-    :func:`maxim.utils.atomic_io.atomic_write_secret`) and stores the
-    file-path reference in ``config.json``. The cross-confirmed
-    I-3/IM3 fold forbids inline plaintext keys in config.json.
+    Writes the API key to a new mode-0600 key file beside config.json and stores its path in ``config.json``
+    (:func:`maxim.runtime.config_writer.apply_mesh_setup`). The cross-confirmed I-3/IM3 fold forbids inline
+    plaintext keys in config.json.
 
     Returns the path to ``config.json``.
     """
-    from maxim.runtime.config_loader import config_path
-    from maxim.runtime.config_writer import save_leader
-    from maxim.utils.atomic_io import atomic_write_secret
+    from maxim.runtime.config_writer import apply_mesh_setup
 
-    # The API key goes to a mode-0600 file alongside config.json, written only once every refusal of the config
-    # write has passed (``before_write``): a refused connect writes nothing.
-    api_key_path = config_path().parent / "api_key"
-    api_key_path.parent.mkdir(parents=True, exist_ok=True)
-
-    # Write the lane fields via the canonical writer module, which also clears an earlier cloud choice
-    written = save_leader(
-        url, str(api_key_path), model, before_write=lambda: atomic_write_secret(str(api_key_path), key.strip() + "\n")
-    )
+    # The same write as the Console's mesh setup: a NEW mode-0600 key file named by config.json, written only once
+    # every refusal has passed, so a refused or failed connect changes nothing; it also clears an earlier cloud choice.
+    _, written = apply_mesh_setup(url, key.strip(), remote_model=model)
     # Post-implementation Executor I5 fold: do NOT flip cloud.enabled
     # based on the peer-connect ``--cloud`` flag.
     #
@@ -555,26 +577,22 @@ def _cmd_key_set(argv: list[str]) -> int:
         )
         return 1
 
-    # Update peer.yml (compat) — preserves url/model/is_cloud
+    # config.json first: the large lane points at a NEW key file written with it, so a refused or failed write
+    # changes nothing; then the mesh-key file and peer.yml (compat — preserves url/model/is_cloud).
+    from maxim.runtime.config_writer import save_leader_key
+
+    try:
+        key_path = save_leader_key(key, ref="lanes.large.remote_api_key_ref")
+    except ConfigurationError as e:
+        _print_config_refusal(e)
+        return 2
+    mirrored = _mirror_mesh_key_file(key)
     updated = PeerConfig(url=cfg.url, api_key=key, model=cfg.model, is_cloud=cfg.is_cloud)
     peer_path = write_peer_config(updated)
-
-    # C4 fold: also update the canonical ~/.config/maxim/api_key file
-    # referenced by config.json::lanes.large.remote_api_key_ref.
-    try:
-        from maxim.runtime.config_loader import config_path
-        from maxim.utils.atomic_io import atomic_write_secret
-
-        api_key_path = config_path().parent / "api_key"
-        api_key_path.parent.mkdir(parents=True, exist_ok=True)
-        atomic_write_secret(str(api_key_path), key.strip() + "\n")
-        print(f"✓ API key updated in {api_key_path} (canonical)")
-        print(f"  (also wrote {peer_path} for 1.x back-compat)")
-    except Exception as e:
-        print(f"⚠ Could not update canonical key file: {e}")
-        print(f"✓ API key updated in {peer_path}")
+    print(f"✓ API key updated in {key_path} (named by config.json)")
+    print(f"  (also wrote {peer_path} for 1.x back-compat)")
     print(f"  key: {truncate_key(key)}")
-    return 0
+    return 0 if mirrored else 1
 
 
 # ─── helpers ──────────────────────────────────────────────────────────────

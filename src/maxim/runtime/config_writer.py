@@ -46,6 +46,7 @@ from __future__ import annotations
 import logging
 import os
 import json
+import secrets
 from contextlib import contextmanager
 from dataclasses import asdict, dataclass
 from pathlib import Path
@@ -128,7 +129,8 @@ def _commit_locked(
     payload: dict[str, Any],
     *,
     carries_migration: bool,
-    before_write: Callable[[], object] | None = None,
+    before_write: Callable[[], Path | None] | None = None,
+    after_write: Callable[[dict[str, Any]], None] | None = None,
 ) -> None:
     """The one write of ``config.json`` under its held lock (every writer here goes through it).
 
@@ -138,7 +140,9 @@ def _commit_locked(
     leader would end the migration for good.
 
     ``before_write`` (a setup verb's key file) runs after every refusal, immediately before the config write, so a
-    refused write writes nothing at all (validate before mutate).
+    refused write writes nothing at all (validate before mutate). The file it returns is removed again when the config
+    write itself fails, so a failed write changes nothing either. ``after_write`` runs once the write succeeded, still
+    under the lock, with the payload written (the superseded key files, :func:`_staged_key_file`).
     """
     if _config_lock_key(target) in getattr(_config_locks_held, "refused", ()):
         raise ConfigLockHeld(
@@ -147,9 +151,78 @@ def _commit_locked(
         )
     if not carries_migration:
         _refuse_create_while_migration_owed(target)
-    if before_write is not None:
-        before_write()
-    atomic_write_json(str(target), payload)
+    staged = before_write() if before_write is not None else None
+    try:
+        atomic_write_json(str(target), payload)
+    except BaseException:
+        if staged is not None:
+            _discard_staged_key_file(staged)
+        raise
+    if after_write is not None:
+        after_write(payload)
+
+
+def _discard_staged_key_file(staged: Path) -> None:
+    """Remove a key file staged for a config write that then failed: nothing names it."""
+    try:
+        staged.unlink(missing_ok=True)
+    except OSError as e:
+        logger.warning("config_writer: could not remove the unused key file %s (%s); remove it by hand", staged, e)
+
+
+def _staged_key_file(
+    directory: Path, stem: str, content: str
+) -> tuple[Path, Callable[[], Path], Callable[[dict[str, Any]], None]]:
+    """A NEW key file for a setup: ``(path, write, remove_superseded)``, for ``before_write`` / ``after_write``.
+
+    Each setup writes its key to a name no earlier setup used (``<stem>.<random>``) and the config write points at it,
+    so a refused or failed config write leaves the stored key, and the config that names it, as they were. After a
+    successful write the same-stem files the new config no longer names are removed: never another stem, never a file
+    any field of the new config still names (another lane may share it).
+    """
+    path = directory / f"{stem}.{secrets.token_hex(8)}"
+
+    def write() -> Path:
+        _write_secret_ref(path, content)
+        return path
+
+    def remove_superseded(payload: dict[str, Any]) -> None:
+        named = _key_refs_named(payload)
+        try:
+            superseded = [
+                old
+                for old in directory.iterdir()
+                if (old.name == stem or old.name.startswith(stem + "."))
+                and old != path
+                and os.path.realpath(old) not in named
+            ]
+        except OSError as e:
+            logger.warning("config_writer: could not list %s for superseded key files (%s)", directory, e)
+            return
+        for old in superseded:
+            try:
+                old.unlink()
+            except OSError as e:
+                logger.warning(
+                    "config_writer: could not remove the superseded key file %s (%s); remove it by hand", old, e
+                )
+
+    return path, write, remove_superseded
+
+
+def _key_refs_named(payload: Any) -> set[str]:
+    """The real paths of every key file a config payload names (any ``*_ref`` string field, at any depth)."""
+    named: set[str] = set()
+    if isinstance(payload, dict):
+        for k, v in payload.items():
+            if k.endswith("_ref") and isinstance(v, str):
+                named.add(os.path.realpath(os.path.expanduser(v)))
+            else:
+                named |= _key_refs_named(v)
+    elif isinstance(payload, (list, tuple)):
+        for item in payload:
+            named |= _key_refs_named(item)
+    return named
 
 
 def _refuse_create_while_migration_owed(target: Path) -> None:
@@ -331,7 +404,8 @@ def mutate_config(
     *,
     assigned: frozenset[str],
     removed: frozenset[str] | Callable[[MaximConfig], frozenset[str]] = frozenset(),
-    before_write: Callable[[], object] | None = None,
+    before_write: Callable[[], Path | None] | None = None,
+    after_write: Callable[[dict[str, Any]], None] | None = None,
 ) -> tuple[MaximConfig, Path]:
     """Safely apply a mutation to ``config.json`` under the file lock.
 
@@ -353,7 +427,8 @@ def mutate_config(
     set is the file's own explicit set (read by its version) plus ``assigned`` minus ``removed``. A mutator
     that changes a field it did not declare is refused: the change would be silently left out of the file.
     ``removed`` may be a function of the config read under the lock, for a caller whose removals depend on it.
-    ``before_write`` runs once every refusal has passed, right before the write (:func:`_commit_locked`).
+    ``before_write`` runs once every refusal has passed, right before the write; ``after_write`` once it
+    succeeded (:func:`_commit_locked`).
     """
     target = path if path is not None else config_path()
     target.parent.mkdir(parents=True, exist_ok=True)
@@ -375,7 +450,7 @@ def mutate_config(
             )
         explicit = frozenset(p for p in (before | assigned) - dropped if _walk_dot_path(new, p) is not None)
         payload = with_format_version(_serialize_sparse(new, explicit), CONFIG_FORMAT_VERSION)
-        _commit_locked(target, payload, carries_migration=True, before_write=before_write)
+        _commit_locked(target, payload, carries_migration=True, before_write=before_write, after_write=after_write)
         # The returned config resolves exactly as the file just written (replace() inside the mutator dropped it).
         new = _with_explicit(new, explicit)
     if migrated:
@@ -870,13 +945,9 @@ def apply_mesh_setup(
 
     target = path if path is not None else config_path()
     target.parent.mkdir(parents=True, exist_ok=True)
-    secret_path = target.parent / "mesh_leader_api_key"
+    secret_path, write, remove_superseded = _staged_key_file(target.parent, LEADER_KEY_STEM, api_key)
     written = save_leader(
-        leader_url,
-        str(secret_path),
-        remote_model,
-        path=path,
-        before_write=lambda: _write_secret_ref(secret_path, api_key),
+        leader_url, str(secret_path), remote_model, path=path, before_write=write, after_write=remove_superseded
     )
     return secret_path, written
 
@@ -904,7 +975,8 @@ def save_leader(
     remote_model: str | None = None,
     *,
     path: Path | None = None,
-    before_write: Callable[[], object] | None = None,
+    before_write: Callable[[], Path | None] | None = None,
+    after_write: Callable[[dict[str, Any]], None] | None = None,
 ) -> Path:
     """Point the large lane at a leader, in one atomic write; returns the config path.
 
@@ -912,8 +984,8 @@ def save_leader(
     ``remote_url``, so a leader chosen after a cloud setup was ignored and text kept going to the cloud provider: the
     same write clears what outranks it (:func:`_choices_a_leader_replaces`). With no ``remote_model``, a model saved
     for another leader is cleared too: calls to the new one asked for the old one's model (#2078). The same leader
-    chosen again, to paste a new key, keeps its model. ``before_write`` writes the key file only once the write is
-    certain to be attempted (:func:`_commit_locked`)."""
+    chosen again, to paste a new key, keeps its model. ``before_write`` / ``after_write`` stage the key file
+    (:func:`_staged_key_file`)."""
 
     def replaced(current: MaximConfig) -> frozenset[str]:
         from maxim.peer.config import same_leader_url
@@ -937,9 +1009,35 @@ def save_leader(
     assigned = {"role", "lanes.large.remote_url", "lanes.large.remote_api_key_ref"}
     if remote_model:
         assigned.add("lanes.large.remote_model")
-    return mutate_config(mutator, path=path, assigned=frozenset(assigned), removed=replaced, before_write=before_write)[
-        1
-    ]
+    return mutate_config(
+        mutator,
+        path=path,
+        assigned=frozenset(assigned),
+        removed=replaced,
+        before_write=before_write,
+        after_write=after_write,
+    )[1]
+
+
+LEADER_KEY_STEM = "mesh_leader_api_key"  # the leader key: Console mesh setup, `peer connect`, `peer key set`
+
+
+def save_leader_key(key: str, *, ref: str, path: Path | None = None) -> Path:
+    """Point the config field ``ref`` (a dot path) at a NEW key file holding ``key`` (``maxim peer key set``), in one
+    atomic write; returns the key file. Staged like the setup verbs (:func:`_staged_key_file`), so a refused or failed
+    write changes nothing.
+    """
+    target = path if path is not None else config_path()
+    target.parent.mkdir(parents=True, exist_ok=True)
+    secret_path, write, remove_superseded = _staged_key_file(target.parent, LEADER_KEY_STEM, key.strip())
+    mutate_config(
+        lambda current: _apply_field_to_config(current, ref, str(secret_path)),
+        path=path,
+        assigned=frozenset({ref}),
+        before_write=write,
+        after_write=remove_superseded,
+    )
+    return secret_path
 
 
 def _write_secret_ref(secret_path: Path, key: str) -> Path:
@@ -1009,7 +1107,7 @@ def apply_cloud_setup(
     target.parent.mkdir(parents=True, exist_ok=True)
     # Sanitize the provider label for the filename (never trust it as a path).
     safe_provider = "".join(c for c in provider if c.isalnum() or c in ("-", "_")) or "cloud"
-    secret_path = target.parent / f"cloud_{safe_provider}_api_key"
+    secret_path, write, remove_superseded = _staged_key_file(target.parent, f"cloud_{safe_provider}_api_key", api_key)
 
     def mutator(current: MaximConfig) -> MaximConfig:
         placement = LaneTierPlacement(origin="cloud", model=profile, api_key_ref=str(secret_path))
@@ -1033,7 +1131,8 @@ def apply_cloud_setup(
         path=path,
         assigned=frozenset(assigned),
         removed=_choices_a_cloud_setup_replaces,
-        before_write=lambda: _write_secret_ref(secret_path, api_key),
+        before_write=write,
+        after_write=remove_superseded,
     )
     return secret_path, written
 

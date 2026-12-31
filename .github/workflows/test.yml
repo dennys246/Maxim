@@ -1118,10 +1118,10 @@ jobs:
           # write_mesh_config / mesh_setup.py pattern: operator-
           # explicit one-shot setup verbs only — automatic runtime /
           # admin-API writes to declarative config files are forbidden.
-          CONFIG_WRITER_MATCHES=$(grep -rn --include="*.py" -E "\b(write_config|write_migration_seed|_commit_locked|mutate_config|set_field|unset_field|save_leader|downgrade_config|restore_preserved)\(" src/maxim/ tests/ \
+          CONFIG_WRITER_MATCHES=$(grep -rn --include="*.py" -E "\b(write_config|write_migration_seed|_commit_locked|mutate_config|set_field|unset_field|save_leader|save_leader_key|downgrade_config|restore_preserved)\(" src/maxim/ tests/ \
             | grep -vE "^src/maxim/runtime/config_writer\.py:" \
             | grep -vE "^src/maxim/runtime/config_cli\.py:" \
-            | grep -vE "^src/maxim/runtime/config_loader\.py:.*write_migration_seed\(target\)" \
+            | grep -vE "^src/maxim/runtime/config_loader\.py:[0-9]+: +write_migration_seed\(target\)$" \
             | grep -vE "^src/maxim/peer/cli\.py:" \
             | grep -vE "^tests/unit/test_config_writer\.py:" \
             | grep -vE "^tests/unit/test_config_cli\.py:" \
@@ -1153,6 +1153,7 @@ jobs:
           SETUP_VERB_MATCHES=$(grep -rn --include="*.py" -E "\bapply_(mesh|cloud)_setup\(" src/maxim/ tests/ \
             | grep -vE "^src/maxim/runtime/config_writer\.py:" \
             | grep -vE "^src/maxim/console/server\.py:" \
+            | grep -vE "^src/maxim/peer/cli\.py:" \
             | grep -vE "^tests/unit/test_config_writer\.py:" \
             | grep -vE "^tests/unit/test_console_server\.py:" \
             | grep -vE "^tests/unit/test_console_launcher_seams\.py:" \
@@ -1164,6 +1165,7 @@ jobs:
             | grep -vE "^tests/unit/test_cpu_default_keeps_leader\.py:" \
             | grep -vE "^tests/unit/test_leader_report\.py:" \
             | grep -vE "^tests/unit/test_save_leader_model_2078\.py:" \
+            | grep -vE "^tests/unit/test_lane_routing_via_config\.py:" \
             || true)
           if [ -n "$SETUP_VERB_MATCHES" ]; then
             echo "ERROR: new caller of apply_mesh_setup / apply_cloud_setup detected (single-writer boundary, post-merge round 2026-07-26)"

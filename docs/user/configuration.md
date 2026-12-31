@@ -76,7 +76,7 @@ Tier names (`large`, `medium`, `small`) are FROZEN at 1.0 per the lane-tier-name
 
 `lanes.<tier>.remote_api_key_ref` accepts **two forms**:
 
-- **File path** (starts with `/` or `~`): the file is read at lane backend construction time. Must be mode 0600. The canonical leader-key file lives at `~/.config/maxim/api_key`.
+- **File path** (starts with `/` or `~`): the file is read at lane backend construction time. Must be mode 0600. `maxim peer connect`, `maxim peer key set` and the Console's setup write each new key to a new file beside `config.json` and point the reference at it in the same write, so a refused or failed setup leaves the stored key as it was; the file it replaces is removed once the write succeeded, unless another field still names it. A reference you set by hand, like the example below, is used as is.
 - **Keyring URI** (`keyring:<service>:<account>`): resolved via the system keychain (macOS Keychain, Linux Secret Service). Requires `pip install keyring`.
 
 **Inline plaintext keys are rejected** at `config.json` load time. The cross-confirmed cross-confirmed I-3/IM3 fold from the pre-implementation review: `maxim config set lanes.large.remote_api_key_ref sk-abc123` would cheerfully write mode-0644 plaintext keys to disk. Use a file-path reference instead:
