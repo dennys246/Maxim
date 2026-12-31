@@ -232,16 +232,21 @@ def _enable_llm_for_run() -> dict[str, str | None]:
     return saved
 
 
-def _build_run_router(model: str) -> Any:
+def _build_run_router(model: str | None) -> Any:
     """``run()``'s router, built on its ``model`` over the session's ``MAXIM_LLM_PROFILE``, which stays as it was
-    (#1586); a build with no backend raises ``ConfigurationError``."""
+    (#1586), or on the saved large lane when ``model`` is None (#2087); a build with no backend raises ``ConfigurationError``."""
     from maxim.runtime.lane_backends import build_primary_router
 
     router, _lane_manager = build_primary_router(profile=model)
     if router is None:
         from maxim.exceptions import ConfigurationError
 
-        raise ConfigurationError(f"No LLM backend available for model={model!r}: check its profile and backend.")
+        what = (
+            f"model={model!r}: check its profile and backend"
+            if model
+            else "the saved model or leader: run `maxim doctor`"
+        )
+        raise ConfigurationError(f"No LLM backend available for {what}.")
     return router
 
 
@@ -389,12 +394,15 @@ def _connect_robot_for_run(robot_type: str) -> _RunRobotLease:
     )
 
 
-def _resolve_model(model: str) -> str:
-    """Return the effective model, checking persisted choice when caller
-    passed the default.  Allows ``maxim.run()`` (no explicit model) to
-    reuse the last ``--llm`` / ``maxim.run(model=...)`` selection.
+def _resolve_model(model: str | None) -> str | None:
+    """The model an entry point hands its router build, or None: the build serves the saved large lane.
+
+    A ``model`` the caller passed wins for the run and is remembered. With none, a large-lane placement or a leader
+    the user set up answers, as it does for the CLI (#2087, owner decision 2026-12-30): a remembered or default model
+    handed to the build would go before it. With neither, the remembered model answers, else ``_API_DEFAULT_MODEL``.
+    A saved cloud model that cannot be reached raises ``ConfigurationError``, as the same model passed by name does.
     """
-    if model != _API_DEFAULT_MODEL:
+    if model is not None:
         # User explicitly chose — persist for next session
         try:
             from maxim.runtime.lane_backends import _write_persisted_model
@@ -405,7 +413,15 @@ def _resolve_model(model: str) -> str:
         except Exception as e:
             logger.debug("Could not persist model preference: %s", e)
         return model
-    # Default was used — check for a persisted preference
+    from maxim.runtime.lane_backends import large_lane_is_set_up, saved_cloud_model_refusal
+
+    if large_lane_is_set_up():
+        refusal = saved_cloud_model_refusal()
+        if refusal is not None:
+            from maxim.exceptions import ConfigurationError
+
+            raise ConfigurationError(refusal)
+        return None
     try:
         from maxim.runtime.lane_backends import _read_persisted_model
 
@@ -414,15 +430,18 @@ def _resolve_model(model: str) -> str:
             return persisted
     except Exception as e:
         logger.debug("Could not read persisted model preference: %s", e)
-    return model
+    return _API_DEFAULT_MODEL
 
 
-def _validate_model(model: str) -> None:
+def _validate_model(model: str | None) -> None:
     """Validate that a model profile is available, with actionable errors.
 
     Raises ``ConfigurationError`` with install/export instructions if the
     model is unknown, the required SDK is missing, or the API key is unset.
+    ``None`` (the saved large lane serves) names no profile; :func:`_resolve_model` has checked that lane.
     """
+    if model is None:
+        return
     from maxim.exceptions import ConfigurationError
     from maxim.models.language.config import get_profile, normalize_llm_profile
 
@@ -777,14 +796,14 @@ def _start_run_worker(router: Any) -> Any:
     return llm_worker
 
 
-def _build_run_agent(model: str, effective_home: str, router: Any) -> Any:
+def _build_run_agent(model: str | None, effective_home: str, router: Any) -> Any:
     """``run()``'s agent, its user event subscriptions bridged to its bus (moved verbatim out of ``run``, #1264
     rule T). Its ExecAgent is handed ``run()``'s own router (#1228): it used to build a second, private one."""
     from maxim.agents.maxim_agent import MaximAgent
     from maxim.utils.call_identity import CallRole
 
     agent = MaximAgent(
-        llm_profile=model,
+        llm_profile=model or _API_DEFAULT_MODEL,  # read only by an agent that builds its own router
         memory_persistence_path=os.path.join(effective_home, "memory"),
         data_folder=os.path.join(effective_home, "data"),
         shared_router=router,
@@ -812,7 +831,7 @@ def _run_autonomy(tool_registry: Any) -> Any:
 
 
 def run(
-    model: str = _API_DEFAULT_MODEL,
+    model: str | None = None,
     *,
     goal: str | None = None,
     headless: bool = True,
@@ -837,7 +856,9 @@ def run(
     ``recall(agent_id="api_agent")`` (``home_dir`` there names the agent home itself).  Pass ``learning=False`` to disable.
 
     Args:
-        model: LLM profile name (e.g. ``"mistral-7b"``, ``"claude-sonnet"``).
+        model: LLM profile name (e.g. ``"mistral-7b"``, ``"claude-sonnet"``), which wins for this run. With none, the cloud model
+            or leader you set up answers (a local ``MAXIM_LLM_PROFILE`` or ``llm.profile`` goes before it, as on the command
+            line); with neither, the last model chosen with ``--llm`` or ``model=``, else ``mistral-7b``.
         goal: Optional initial goal string delivered through the canonical
             runtime input path. If ``None``, the loop starts idle; this Python
             facade does not install a terminal-input reader.
@@ -1021,7 +1042,7 @@ def imagine(
     mode: str = "generative",
     persona: str | None = None,
     scenario: str | None = None,
-    model: str = _API_DEFAULT_MODEL,
+    model: str | None = None,
     sandbox: str = "tmpdir",
     max_turns: int = 50,
     verbosity: int = 1,
@@ -1048,7 +1069,7 @@ def imagine(
             resolve against the current working directory — pass an
             absolute path from async / pip-install / arbitrary-CWD
             callers (CC10, see ``docs/user/stable_api.md``).
-        model: LLM profile for both AUT and orchestrator.
+        model: LLM profile for both AUT and orchestrator. None: as for :func:`run`.
         sandbox: Sandbox backend (``"tmpdir"`` or ``"docker"``).
         max_turns: Maximum simulation turns before auto-finish.
         verbosity: Logging verbosity (0-3).
@@ -1114,11 +1135,12 @@ def imagine(
             ) from exc
 
     from maxim.simulation.orchestrator import start_simulation_mode
+    from maxim.runtime.lane_backends import refuse_without_a_model
     from maxim.simulation.sim_teardown import unattended_run
 
     _saved_env = _enable_llm_for_run()
     try:
-        with unattended_run():  # no human to stop a run whose AUT never exits (#1866 PR 1a)
+        with unattended_run(), refuse_without_a_model():  # no human to stop a run whose AUT never exits (#1866 PR 1a)
             sim_result = start_simulation_mode(
                 goal=goal,
                 mode=mode,
@@ -1130,7 +1152,7 @@ def imagine(
                 resume_session=resume,
             )
 
-        return Session.from_result(sim_result, model=model)
+        return Session.from_result(sim_result, model=model or sim_result.language_model)
     finally:
         _restore_env(_saved_env)
 
@@ -1554,7 +1576,7 @@ class CampaignResult:
 def campaign(
     path: str,
     *,
-    model: str = _API_DEFAULT_MODEL,
+    model: str | None = None,
     party_mode: bool | None = None,
     npc_model: str | None = None,
     interactive: bool | None = None,
@@ -1576,7 +1598,7 @@ def campaign(
             the current working directory — pass an absolute path from
             async / pip-install / arbitrary-CWD callers (CC10, see
             ``docs/user/stable_api.md``).
-        model: LLM profile for the PC agent / orchestrator.
+        model: LLM profile for the PC agent / orchestrator. None: as for :func:`run`.
         party_mode: Override campaign's party_mode setting.  If ``None``,
             uses the value from the campaign YAML.  **Does nothing** — it is
             stored on the ``CampaignDef`` and read by nothing; ``True`` logs a
@@ -1682,11 +1704,12 @@ def campaign(
             )
         set_interactive_mode(InteractiveMode.ON if interactive else InteractiveMode.OFF)
 
+    from maxim.runtime.lane_backends import refuse_without_a_model
     from maxim.simulation.sim_teardown import unattended_run
 
     _saved_env = _enable_llm_for_run()
     try:
-        with unattended_run():  # no human to stop a run whose AUT never exits (#1866 PR 1a)
+        with unattended_run(), refuse_without_a_model():  # no human to stop a run whose AUT never exits (#1866 PR 1a)
             sim_result = start_simulation_mode(
                 goal=campaign_def.goal or f"Complete the {campaign_def.name} campaign",
                 mode="dm",
@@ -1875,7 +1898,7 @@ def research(
     goal: str,
     *,
     campaign: str | None = None,
-    model: str = _API_DEFAULT_MODEL,
+    model: str | None = None,
     aut_model: str | None = None,
     verbosity: int = 1,
 ) -> ResearchResult:
@@ -1896,7 +1919,7 @@ def research(
             A campaign that cannot be loaded or yields no turn raises
             :class:`~maxim.exceptions.CampaignUnloadable` (a ``ValueError``)
             before any run starts (#1621).
-        model: LLM profile for the research orchestrator.
+        model: LLM profile for the research orchestrator. None: as for :func:`run`.
         aut_model: LLM profile for the agent under test (defaults to model).
         verbosity: Logging verbosity (0-3).
 
@@ -1917,14 +1940,16 @@ def research(
     model = _resolve_model(model)
     configure(verbosity=verbosity)
 
+    from maxim.runtime.lane_backends import refuse_without_a_model
     from maxim.simulation.research_orchestrator import start_research_mode
 
-    orch_result = start_research_mode(
-        goal=goal,
-        campaign=campaign,
-        language_model=model,
-        aut_model=aut_model,
-    )
+    with refuse_without_a_model():
+        orch_result = start_research_mode(
+            goal=goal,
+            campaign=campaign,
+            language_model=model,
+            aut_model=aut_model,
+        )
 
     # Read the paper draft if it was written
     paper_text = ""

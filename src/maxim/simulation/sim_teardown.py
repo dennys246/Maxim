@@ -1969,6 +1969,7 @@ def build_simulation_result(
         summary=report.llm_summary,
         session_id=report.session_id,
         session_dir=_session_dir,
+        language_model=report.language_model,
         campaign_analysis=campaign_analysis
         if pre_campaign_turns
         else (dm_rollup or ({} if aut_running else _build_basic_analysis(aut_introspector))),
