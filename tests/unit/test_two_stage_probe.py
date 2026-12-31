@@ -90,6 +90,29 @@ def test_stage2_names_the_leaders_config_refusal_in_its_detail():
     assert "HTTPServerError" not in r.detail
 
 
+@pytest.mark.parametrize(
+    ("status", "body_type"),
+    [(503, "some_other_type"), (500, "config_json_unloadable"), (502, "config_json_unloadable")],
+    ids=["other-typed-503", "config-type-on-500", "config-type-on-502"],
+)
+def test_stage2_reads_the_config_refusal_only_from_a_503_with_its_type(status, body_type):
+    """D1: the refusal is the 503 AND the type together; anything else keeps the generic stage-2 detail."""
+    import json
+
+    from maxim.utils.http import Response
+
+    err = _http.HTTPServerError("peer", status=status, fix_hint="upstream crashed")
+    body = json.dumps({"error": "x", "type": body_type})
+    err.response = Response(
+        status=status, headers={}, content=body.encode(), elapsed_ms=1.0, endpoint="p", request_id="r"
+    )
+    with patch.object(_http, "fetch_url", side_effect=err):
+        r = _probe_stage2_readiness("http://127.0.0.1:8080/v1", None, "mistral-7b")
+    assert r.outcome == "inference_broken"
+    assert "config.json does not load" not in r.detail
+    assert "HTTPServerError" in r.detail
+
+
 def test_stage2_http_500_returns_inference_broken():
     err = _http.HTTPServerError("peer", status=500, fix_hint="upstream crashed")
     with patch.object(_http, "fetch_url", side_effect=err):

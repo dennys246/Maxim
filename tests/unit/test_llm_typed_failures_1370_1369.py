@@ -540,6 +540,37 @@ def test_the_leaders_config_refusal_is_its_fix_not_a_down_peer(stream: bool) -> 
     assert log.call_args_list[0].args[1] is excinfo.value  # the log carries the refusal's fix, not "restarting"
 
 
+@pytest.mark.parametrize("stream", [False, True], ids=["buffered", "streamed"])
+@pytest.mark.parametrize(
+    ("status", "body_type"),
+    [(503, "models_unread"), (500, "config_json_unloadable"), (502, "config_json_unloadable")],
+    ids=["other-typed-503", "config-type-on-500", "config-type-on-502"],
+)
+def test_only_a_503_with_the_config_type_reads_as_the_leaders_config_refusal(
+    status: int, body_type: str, stream: bool
+) -> None:
+    """D1: the refusal is the 503 AND the type together; another typed 503 or the type on another status stays a
+    down peer, so a loading leader is never reported as one whose config.json does not load."""
+    from maxim.utils.http import HTTPServerError
+
+    err = HTTPServerError("e", status=status)
+    err.response = Response(
+        status=status,
+        headers={},
+        content=json.dumps({"error": "x", "type": body_type}).encode(),
+        elapsed_ms=1.0,
+        endpoint="peer-test-peer",
+        request_id="r",
+    )
+    backend = _make_backend()
+    with patch.object(backend, "_log_failure") as log:
+        with patch.object(_http, "stream_post" if stream else "post", side_effect=err):
+            with pytest.raises(BackendError) as excinfo:
+                _call(backend, stream=stream)
+    assert type(excinfo.value) is BackendDown
+    assert log.call_args_list[0].args[0] == "down"
+
+
 def test_a_bool_or_negative_count_reads_as_unknown_not_as_a_number() -> None:
     body = {"error": {"code": "context_overflow", "estimated_prompt_tokens": True, "context_window": -1}}
     err = _client_error(413, json.dumps(body).encode())
