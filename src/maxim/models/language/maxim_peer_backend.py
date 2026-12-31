@@ -353,6 +353,14 @@ def _probe_stage2_readiness(
         return ProbeResult(url, "other", f"stage2 HTTP {e.status} (rate limited)", round(latency_ms, 1))
     except (_http.HTTPServerError, _http.HTTPClientError) as e:
         latency_ms = (time.monotonic() - start) * 1000
+        from maxim.runtime.llm_server import CONFIG_JSON_UNLOADABLE_TYPE
+
+        body = _json_body(e.response)
+        if e.status == 503 and isinstance(body, dict) and body.get("type") == CONFIG_JSON_UNLOADABLE_TYPE:
+            # The leader answered but refuses: its config.json does not load (D1). The detail carries its fix to every
+            # reader of the probe (doctor's node row, `maxim peer test`, the lane log).
+            detail = "stage2: the leader's config.json does not load; run `maxim doctor` on the leader"
+            return ProbeResult(url, "inference_broken", detail, round(latency_ms, 1))
         return ProbeResult(
             url, "inference_broken", f"stage2: {type(e).__name__} {getattr(e, 'status', '')}", round(latency_ms, 1)
         )
@@ -1420,12 +1428,13 @@ class _MaximPeerBackend:
             body = _json_body(e.response)
             if e.status == 503 and isinstance(body, dict) and body.get("type") == CONFIG_JSON_UNLOADABLE_TYPE:
                 # The leader answers but refuses: its config.json does not load (D1). Not "not responding".
-                self._log_failure("leader_config_unloadable", e, context, start)
-                return BackendError(
+                refused = BackendError(
                     key,
                     status=e.status,
                     fix_hint="The leader's config.json does not load: run `maxim doctor` on the leader and fix it.",
                 )
+                self._log_failure("leader_config_unloadable", refused, context, start)  # its fix, not the 503's
+                return refused
             self._log_failure("down", e, context, start)
             return BackendDown(key, status=e.status)
         if isinstance(e, HTTPTimeout):

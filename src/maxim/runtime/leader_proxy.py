@@ -1683,8 +1683,9 @@ class _ProxyHandler(BaseHTTPRequestHandler):
         both required: the proxy authenticates with a bearer key (an insecure
         proxy never exposes admin), and the operator opted in
         (:func:`_remote_update_allowed`). While config.json does not load, the
-        answer is the 503 every inference request gets (D1): the opt-in cannot be
-        read, and advice to opt in would be wrong.
+        answer is the 503 every inference request gets (D1): remote admin fails
+        closed then, even with the env opt-in set, and advice to opt in would be
+        wrong.
         """
         if self.auth is None or not self.auth.is_bearer:
             self._send_json(403, {"error": f"Remote {action} needs a bearer-authenticated proxy."})
@@ -1694,7 +1695,7 @@ class _ProxyHandler(BaseHTTPRequestHandler):
         try:
             _require_config_json_loads()
         except CONFIG_JSON_UNLOADABLE as exc:
-            self._send_config_refusal(f"admin-{action}", self.client_address[0], exc)
+            self._send_config_refusal("admin", self.client_address[0], exc)
             return True
         if not _remote_update_allowed():
             self._send_json(403, {"error": _REMOTE_UPDATE_DISABLED})

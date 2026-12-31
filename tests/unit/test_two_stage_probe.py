@@ -72,6 +72,23 @@ def test_stage2_ok_returns_ok():
     assert r.outcome == "ok"
 
 
+def test_stage2_names_the_leaders_config_refusal_in_its_detail():
+    """D1: a leader whose config.json does not load answers stage 2 with a typed 503; the probe's detail names the
+    leader-side fix, so doctor's node row and `maxim peer test` show it instead of only "chat endpoint broken"."""
+    import json
+
+    from maxim.runtime.llm_server import CONFIG_JSON_UNLOADABLE_TYPE
+    from maxim.utils.http import Response
+
+    err = _http.HTTPServerError("peer", status=503, fix_hint="upstream may be restarting")
+    body = json.dumps({"error": "config.json on this leader does not load", "type": CONFIG_JSON_UNLOADABLE_TYPE})
+    err.response = Response(status=503, headers={}, content=body.encode(), elapsed_ms=1.0, endpoint="p", request_id="r")
+    with patch.object(_http, "fetch_url", side_effect=err):
+        r = _probe_stage2_readiness("http://127.0.0.1:8080/v1", None, "mistral-7b")
+    assert r.outcome == "inference_broken"
+    assert "config.json does not load" in r.detail and "maxim doctor` on the leader" in r.detail
+
+
 def test_stage2_http_500_returns_inference_broken():
     err = _http.HTTPServerError("peer", status=500, fix_hint="upstream crashed")
     with patch.object(_http, "fetch_url", side_effect=err):
