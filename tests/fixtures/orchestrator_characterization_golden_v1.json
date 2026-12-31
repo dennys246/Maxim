@@ -828,6 +828,7 @@
     },
     "finish_reason": "completed",
     "goal": "check how the agent answers two short questions",
+    "language_model": "orch-golden-fake",
     "mode": "generative",
     "router_stats": {
      "json_compliance_rate": 1.0,
@@ -1880,6 +1881,7 @@
     },
     "finish_reason": "completed",
     "goal": "check how the agent answers two short questions",
+    "language_model": "orch-golden-fake",
     "mode": "generative",
     "router_stats": {
      "json_compliance_rate": 1.0,
@@ -2924,6 +2926,7 @@
     },
     "finish_reason": "completed",
     "goal": "check how the agent answers two short questions",
+    "language_model": "orch-golden-fake",
     "mode": "generative",
     "router_stats": {
      "json_compliance_rate": 1.0,
@@ -4040,6 +4043,7 @@
     },
     "finish_reason": "completed",
     "goal": "check what the agent says next",
+    "language_model": "orch-golden-fake",
     "mode": "generative",
     "router_stats": {
      "json_compliance_rate": 1.0,
@@ -5024,6 +5028,7 @@
     },
     "finish_reason": "completed",
     "goal": "check how the agent answers two short questions",
+    "language_model": "orch-golden-fake",
     "mode": "generative",
     "router_stats": {
      "json_compliance_rate": 1.0,
@@ -6094,6 +6099,7 @@
     },
     "finish_reason": "completed",
     "goal": "check how the agent answers two short questions",
+    "language_model": "orch-golden-fake",
     "mode": "generative",
     "router_stats": {
      "json_compliance_rate": 1.0,
@@ -7341,6 +7347,7 @@
     },
     "finish_reason": "completed",
     "goal": "check how the agent answers two short questions",
+    "language_model": "orch-golden-fake",
     "mode": "generative",
     "router_stats": {
      "json_compliance_rate": 1.0,
@@ -8504,6 +8511,7 @@
     },
     "finish_reason": "cancel",
     "goal": "check how the agent answers two short questions",
+    "language_model": "orch-golden-fake",
     "mode": "generative",
     "router_stats": {
      "json_compliance_rate": 1.0,
@@ -8751,5 +8759,5 @@
    "unsorted_prompts": []
   }
  },
- "generated_at_commit": "0dee6f17bd88"
+ "generated_at_commit": "c29108598d88"
 }
