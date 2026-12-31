@@ -658,7 +658,6 @@ class HarnessSignal(BaseException):
 
 STOP_GAP_S = 2.0  # longer than a held key waits before it repeats
 STOP_CONFIRM_S = 10.0
-SIM_KILLED = frozenset(n for sig in (1, 2, 3, 9, 15) for n in (-sig, 128 + sig))  # HUP, INT, QUIT, KILL, TERM
 
 
 @contextlib.contextmanager
@@ -790,7 +789,7 @@ def spawn_phase(
     **_kw,
 ):
     """Run one phase's sim. Returns ``(session_dir | None, report | None, row_fields, run_log, console, error)``.
-    ``live["started"]`` is set once the sim runs, for a caller that a signal reaches before this returns."""
+    ``live["started"]`` is set when the sim starts, for a caller that a signal or an error reaches before this returns."""
     from maxim.runtime.system_metrics import short_hostname  # noqa: PLC0415 -- the interpreter is asserted first
 
     argv = v.phase_argv(exp, index, resume)
@@ -814,10 +813,17 @@ def spawn_phase(
     last_read = 0.0
     with console.open("wb") as out:
         cwd = REPO_ROOT if v.experiment_of(exp) == "63c" else None  # 63c's --sim-script path is repo-relative
-        proc = subprocess.Popen(cmd, env=env, stdout=out, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, cwd=cwd,
-                                start_new_session=True)  # the terminal's signals are the harness's to judge  # fmt: skip
         if live is not None:
-            live["started"] = True
+            live["started"] = True  # before the spawn: a signal inside it leaves no gap
+        try:
+            proc = subprocess.Popen(
+                cmd, env=env, stdout=out, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, cwd=cwd,
+                start_new_session=True,  # the terminal's signals are the harness's to judge
+            )  # fmt: skip
+        except OSError:
+            if live is not None:
+                live.clear()  # nothing ran
+            raise
         deadline = time.monotonic() + timeout_s
         try:
             while proc.poll() is None:
@@ -837,13 +843,9 @@ def spawn_phase(
     fields["returncode"] = proc.returncode
     fields["depends_on"] = _provenance.depends_on(home, before)
     if timed_out:
-        fields["ended_unread"] = "timed out"  # no session is copied: the judge of 09b bars on this
         return None, None, fields, run_log, console, f"timed out after {timeout_s:.0f}s"
     if Path(f"{run_log}.1").exists():
-        fields["ended_unread"] = "the run log split"
         return None, None, fields, run_log, console, "the run log rotated (MAXIM_LOG_FILE_MAX_BYTES ignored)"
-    if proc.returncode in SIM_KILLED:
-        fields["ended_unread"] = "the sim was killed"  # by hand like the harness, or by the machine: not told apart
     try:
         session_dir, report = _provenance.spawn_evidence(home, run_id, before, returncode=proc.returncode)
     except _provenance.SimRunFailed as exc:
@@ -858,10 +860,13 @@ def spawn_phase(
 # ── mock (offline end to end) ────────────────────────────────────────────────────────────────────────────
 
 
-def mock_phase(exp: str, index: int, *, home: Path, run_id: str, resume: str | None, provenance: dict, **_kw):
+def mock_phase(
+    exp: str, index: int, *, home: Path, run_id: str, resume: str | None, provenance: dict, live: dict, **_kw
+):
     """A fabricated phase that satisfies the protocol, written where a sim would write it, so the copy, hash,
     complete-attempt and verdict paths run end to end without an LLM. Rows from it are stamped mock."""
     name, goal, cap, resumes, _extra, _env = v.PROTOCOL[exp]["phases"][index]
+    live["started"] = True
     session = f"mock_{run_id[:8]}_{index}"
     sdir = home / "sim_reports" / session
     sdir.mkdir(parents=True)
@@ -1625,10 +1630,13 @@ def _run_phases(
                 reason = f"harness interrupted: {type(exc).__name__}: {exc}"[:500]
                 problems.append(reason)
                 if live and isinstance(exc, (HarnessSignal, KeyboardInterrupt)):
-                    row["ended_unread"] = "stopped by hand"
-                row.update({"status": "failed", "reason": reason, "complete_problems": problems})
+                    row["stopped_by_hand"] = True
+                row.update(
+                    {"sim_started": bool(live), "status": "failed", "reason": reason, "complete_problems": problems}
+                )
                 append_row(rows_file, _provenance.stamp_harness_row(row, mock=mock))
             raise
+        row["sim_started"] = bool(live)  # Exp 09b: a started attempt without its report bars every later one
         if problems:
             row["status"] = "failed"
             row["reason"] = row.get("reason") or problems[0]

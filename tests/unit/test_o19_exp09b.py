@@ -5,6 +5,7 @@ complete attempt needs since #2096, the strict bar on a failed attempt and the F
 from __future__ import annotations
 
 import ast
+import contextlib
 import gzip
 import inspect
 import json
@@ -292,9 +293,14 @@ def test_a_failed_rows_files_are_hashed(tmp_path, monkeypatch) -> None:
 
 
 def test_a_failed_attempt_with_no_files_needs_a_harness_error(tmp_path, monkeypatch) -> None:
-    rows, d = _campaign(tmp_path, monkeypatch, row=lambda r: (_fail("no report")(r), r.pop("files")))
+    def strip(r):
+        _fail("no report")(r)
+        del r["files"], r["sim_started"]  # a row that does not say whether its sim started counts as started
+
+    rows, d = _campaign(tmp_path, monkeypatch, row=strip)
     out = _judged(rows, d)
-    assert out["verdict"] == "ABORT" and out["within_campaign_leaks"] == []
+    assert out["verdict"] == "ABORT"
+    assert [x[1:] for x in out["within_campaign_leaks"]] == [[1, "unjudgeable"]]
     for i, problems in enumerate([("C1 session: turns 3 < 8",), ("09b session: x", "S2' session: y"), ()]):
         rows, d = _campaign(tmp_path / str(i), monkeypatch, row=lambda r, p=problems: (_fail(*p)(r), r.pop("files")))
         with pytest.raises(v.Refusal, match="names no files"):
@@ -390,34 +396,46 @@ sys.exit(3)
     assert proc.wait(timeout=30) == 3
 
 
-@pytest.mark.parametrize("sim, says", [
-    (lambda *a, **k: _Sim(), "timed out"),
-    (_split_log, "the run log split"),
-    (lambda *a, **k: _Sim(-9), "the sim was killed"),
-    (lambda *a, **k: _Sim(143), "the sim was killed"),
-    (lambda *a, **k: _Sim(1), None),  # a crash of the sim's own bars nothing (the prereg says so)
+def _no_spawn(*_a, **_k):
+    raise OSError("too many open files")
+
+
+@pytest.mark.parametrize("sim, started", [
+    (lambda *a, **k: _Sim(), True),  # timed out
+    (_split_log, True),
+    (lambda *a, **k: _Sim(-9), True),
+    (lambda *a, **k: _Sim(1), True),  # a crash cannot be told from a stop
+    (_no_spawn, False),
 ])  # fmt: skip
-def test_an_attempt_that_ended_unread_bars_the_next_one(tmp_path, monkeypatch, sim, says) -> None:
-    """Owner, 2026-12-30: it commits no files, but its temporary log could be read before a retry. The row is the
-    harness's own: what ``spawn_phase`` returns."""
+def test_a_started_attempt_without_a_report_bars_the_next_one(tmp_path, monkeypatch, sim, started) -> None:
+    """Owner, 2026-12-30: whatever ended it, its temporary log could be read before a retry. The row is the harness's
+    own, from ``main`` through the real ``spawn_phase``."""
+
+    def phase(exp, index, **kw):
+        kw.update(gguf="g", timeout_s=-1, read_served=None)
+        with monkeypatch.context() as only_here:
+            only_here.setattr(h.subprocess, "Popen", sim)
+            return h.spawn_phase(exp, index, **kw)
+
     with monkeypatch.context() as m:
-        m.setattr(h.subprocess, "Popen", sim)
+        m.setattr(h, "mock_phase", phase)
+        m.setattr(h._provenance, "evidence_out_path", lambda *a, **k: tmp_path / "rows.jsonl")
         m.setattr(h, "port_accepts", lambda port: False)
-        sdir, report, fields, _log, _console, error = h.spawn_phase(
-            "09b", 0, home=tmp_path, run_id="r" * 32, resume=None, gguf="g", timeout_s=-1, read_served=None
-        )
-    assert sdir is None and report is None and error and fields.get("ended_unread") == says
+        with contextlib.suppress(OSError):
+            h.main(["run", "--exp", "09b", "--mock"])
+    row = json.loads((tmp_path / "rows.jsonl").read_text())
+    assert row["status"] == "failed" and "files" not in row and row["sim_started"] is started
 
     def edit(rows, data_dir):
-        _fail(error)(rows[0])
+        _fail(row["reason"])(rows[0])
         for gone in ("files", "session_id", "sims"):
             rows[0].pop(gone)
-        rows[0].update(fields)
+        rows[0]["sim_started"] = row["sim_started"]
 
     ordered, d = _two_attempts(tmp_path, monkeypatch, "09b", edit=edit)
     out = v.judge("09b", ordered, d)
     assert out["deciding_attempt"] == ordered[1]["run_id"]
-    assert out["within_campaign_leaks"] == ([[ordered[0]["run_id"], 1, "unjudgeable"]] if says else [])
+    assert out["within_campaign_leaks"] == ([[ordered[0]["run_id"], 1, "unjudgeable"]] if started else [])
 
 
 def test_a_run_stopped_after_its_files_were_copied_bars_too(tmp_path, monkeypatch) -> None:
@@ -425,7 +443,7 @@ def test_a_run_stopped_after_its_files_were_copied_bars_too(tmp_path, monkeypatc
 
     def edit(rows, _data_dir):
         _fail("harness interrupted: HarnessSignal: signal 15")(rows[0])
-        rows[0]["ended_unread"] = "stopped by hand"
+        rows[0]["stopped_by_hand"] = True
 
     ordered, d = _two_attempts(tmp_path, monkeypatch, "09b", edit=edit)
     assert v.judge("09b", ordered, d)["within_campaign_leaks"] == [[ordered[0]["run_id"], 1, "unjudgeable"]]
@@ -450,7 +468,8 @@ def test_one_more_press_while_the_row_is_built_does_not_lose_it(tmp_path, monkey
     monkeypatch.setattr(h._provenance, "evidence_out_path", lambda *a, **k: tmp_path / "rows.jsonl")
     with pytest.raises(h.HarnessSignal):
         h.main(["run", "--exp", "09b", "--mock"])
-    assert json.loads((tmp_path / "rows.jsonl").read_text())["ended_unread"] == "stopped by hand"
+    row = json.loads((tmp_path / "rows.jsonl").read_text())
+    assert row["stopped_by_hand"] is True and row["sim_started"] is True
 
 
 def test_a_closed_output_pipe_does_not_end_an_attempt(tmp_path, monkeypatch) -> None:
@@ -473,9 +492,9 @@ def test_a_closed_output_pipe_does_not_end_an_attempt(tmp_path, monkeypatch) -> 
 @pytest.mark.parametrize("started, stop, bars", [
     (True, h.HarnessSignal("signal 15"), True),
     (False, h.HarnessSignal("signal 15"), False),  # nothing ran, so nothing was seen
-    (True, OSError("disk full"), False),  # a crash of the harness is not a stop by hand (the prereg says so)
+    (True, OSError("disk full"), True),  # not a stop by hand, but no report either
 ])  # fmt: skip
-def test_a_run_stopped_by_hand_bars_once_its_sim_ran(tmp_path, monkeypatch, started, stop, bars) -> None:
+def test_a_run_the_harness_did_not_finish_bars_once_its_sim_ran(tmp_path, monkeypatch, started, stop, bars) -> None:
     def phase(exp, index, *, live, **_kw):
         if started:
             live["started"] = True
@@ -486,7 +505,8 @@ def test_a_run_stopped_by_hand_bars_once_its_sim_ran(tmp_path, monkeypatch, star
     with pytest.raises(type(stop)):
         h.main(["run", "--exp", "09b", "--mock"])
     row = json.loads((tmp_path / "rows.jsonl").read_text())
-    assert row["status"] == "failed" and "files" not in row
+    assert row["status"] == "failed" and "files" not in row and row["sim_started"] is started
+    assert row.get("stopped_by_hand", False) is (started and isinstance(stop, h.HarnessSignal))
     v.exp09b_failed_row_problems("09b", row, tmp_path)  # an aborted attempt, not a refused campaign
     leak = v._attempt_leak("09b", "x", [row], tmp_path)
     assert (leak is not None and leak[0] == "unjudgeable") is bars

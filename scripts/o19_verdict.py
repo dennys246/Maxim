@@ -3101,17 +3101,16 @@ def _committed_phase(data_root: Path, row: dict) -> dict:
 
 def _failed_phase_was_seen(key: str, row: dict) -> bool:
     """Exp 09b (OWNER DECISION 1, 2026-12-30: strict): its one phase leaves an aborted attempt no ``ok`` phase, so the bar
-    would never read one. A failed phase whose session files were committed was seen, and is read too; without its
-    report or its log it cannot be judged, which bars. So was one the harness stamped ``ended_unread`` (it timed out,
-    was stopped by hand once its sim ran, or its run log split: owner, 2026-12-30): its temporary log could be read
-    before a retry, so it bars whatever it committed (:func:`_attempt_leak`)."""
-    return experiment_of(key) == "09b" and (bool(_dict(row.get("files"))) or bool(row.get("ended_unread")))
+    would never read one. A failed phase was seen once its sim started, whatever ended it: its temporary log could be
+    read before a retry. Only a row that says no sim started was not; one that does not say counts as seen.
+    Without its report or its log it cannot be judged, which bars (:func:`_attempt_leak`)."""
+    return experiment_of(key) == "09b" and (bool(_dict(row.get("files"))) or row.get("sim_started") is not False)
 
 
 def _attempt_leak(key: str, label: str, attempt_rows: list[dict], data_root: Path) -> tuple[object, str] | None:
     """One attempt's leaked-gate reading, shared by both bars (#1059 between campaigns, #1079 within one): over the
-    attempt's leading ``ok`` phases, and for Exp 09b a failed one that was seen (:func:`_failed_phase_was_seen`) (``data_root`` = its campaign's data directory), every gate :data:`LEAK_GATES`
-    says they decide must pass. Returns None (no committed ``ok`` prefix, or every decided gate passed), else
+    attempt's leading ``ok`` phases, and for Exp 09b a failed one that was seen (:func:`_failed_phase_was_seen`), every
+    gate :data:`LEAK_GATES` says they decide must pass (``data_root`` = its campaign's data directory). Returns None (no committed ``ok`` prefix, or every decided gate passed), else
     ``(status, prose)``: ``status`` is the SORTED failed gate names or ``"unjudgeable"`` (a prefix that cannot be
     judged bars too), the structured form #1079's verdict field carries; ``prose`` (``label`` first) is for humans
     and may embed exception text, so it is never compared."""
@@ -3122,10 +3121,8 @@ def _attempt_leak(key: str, label: str, attempt_rows: list[dict], data_root: Pat
         prefix.append(row)
     if not prefix:
         return None
-    if experiment_of(key) == "09b" and (
-        ended := next((r["ended_unread"] for r in prefix if r.get("ended_unread")), None)
-    ):
-        return "unjudgeable", f"{label}: ended before it could be judged ({ended})"
+    if experiment_of(key) == "09b" and any(r.get("stopped_by_hand") for r in prefix):
+        return "unjudgeable", f"{label}: it was stopped by hand"  # whatever it committed (owner, 2026-12-30)
     names = LEAK_GATES[experiment_of(key)].get(len(prefix))
     if names is None:
         return "unjudgeable", f"{label}: {len(prefix)} committed phases decide no known gate set (cannot be judged)"
