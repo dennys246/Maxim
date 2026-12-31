@@ -20,6 +20,7 @@ Supersedes debug_status_server.py (which only served /v1/debug/status).
 from __future__ import annotations
 
 import collections
+import copy
 import io
 import json
 import logging
@@ -109,7 +110,8 @@ def _remote_update_allowed() -> bool:
     ``resolve_setting("proxy.allow_remote_update")``: env
     ``MAXIM_PROXY_ALLOW_REMOTE_UPDATE`` (read per request) > ``config.json``
     (read through the cached config, so a change there needs a restart) >
-    ``False``. Nothing sets it by default; until 2026-10-14 every leader
+    ``False``. While config.json on disk does not load, it is ``False``
+    (:func:`_require_config_json_loads`). Nothing sets it by default; until 2026-10-14 every leader
     ``setdefault``-ed the legacy ``MAXIM_ALLOW_REMOTE_UPDATE``, which is now
     ignored (:func:`_warn_legacy_remote_update_env`). A malformed value fails closed.
     """
@@ -117,6 +119,7 @@ def _remote_update_allowed() -> bool:
     from maxim.runtime.config_loader import ConfigurationError, resolve_setting
 
     try:
+        _require_config_json_loads()  # a file edited so it no longer loads refuses, whatever was cached (D1)
         value, _source = resolve_setting("proxy.allow_remote_update")
     except CONFIG_JSON_UNLOADABLE as e:  # the whole file, not this setting (D1)
         logger.warning("remote update refused: config.json does not load (%s)", e)
@@ -671,39 +674,45 @@ def _get_proxy_context_window() -> int | None:
         return value
 
 
-_config_json_check: tuple[tuple[int, int, int] | None, BaseException | None] | None = None
+_config_json_check: tuple[tuple[int, int, int, int] | None, BaseException | None] | None = None
 _config_json_check_lock = threading.Lock()
 
 
 def _require_config_json_loads() -> None:
     """Raise config.json's own refusal (``CONFIG_JSON_UNLOADABLE``) when the file on disk does not load now (D1).
 
-    The admission gate asks before each inference request, so a hand edit that leaves the file invalid after the
-    leader started fails the next request closed instead of serving on a window the file no longer states. The file
-    is validated again only when its mtime, size or inode moves: an unchanged file costs one ``stat``. Nothing else
-    is cached from the read: the window keeps its own resolution (:func:`_get_proxy_context_window`).
+    Asked before every inference request (``_ProxyHandler._refused_config``, whatever the context-admission
+    settings) and by :func:`_remote_update_allowed`, so a hand edit that leaves the file invalid after the leader
+    started fails the next one closed instead of serving on a file that no longer loads. The file is validated
+    again only when its mtime, ctime, size or inode moves (every time while it cannot be statted): an unchanged file
+    costs one ``stat``. Nothing else is cached from the read: the window keeps its own resolution
+    (:func:`_get_proxy_context_window`).
     """
     global _config_json_check
     from maxim.exceptions import CONFIG_JSON_UNLOADABLE
     from maxim.runtime.config_loader import config_path, load_config
 
     path = config_path()
+    key: tuple[int, int, int, int] | None
+    statted = True
     try:
         st = path.stat()
-        key: tuple[int, int, int] | None = (st.st_mtime_ns, st.st_size, st.st_ino)
+        key = (st.st_mtime_ns, st.st_ctime_ns, st.st_size, st.st_ino)
+    except FileNotFoundError:
+        key = None  # absent: load_config answers with the defaults, as at startup
     except OSError:
-        key = None  # absent or unstatable: load_config answers (defaults for an absent file, its typed error else)
+        key, statted = None, False  # cannot be statted: never reuse an earlier verdict, validate on every request
     with _config_json_check_lock:
-        if _config_json_check is None or _config_json_check[0] != key:
+        if not statted or _config_json_check is None or _config_json_check[0] != key:
             error: BaseException | None = None
             try:
                 load_config(path)
             except CONFIG_JSON_UNLOADABLE as e:
-                error = e  # recorded, and raised below on every request until the file changes
+                error = e.with_traceback(None)  # recorded, and raised below until the file changes
             _config_json_check = (key, error)
         error = _config_json_check[1]
     if error is not None:
-        raise error.with_traceback(None)
+        raise copy.copy(error)  # a fresh object per request: no thread shares one, nor pins another's frames
 
 
 def _reset_proxy_context_window_cache_for_test() -> None:
@@ -2112,6 +2121,8 @@ class _ProxyHandler(BaseHTTPRequestHandler):
             return None
         content_length = int(self.headers.get("Content-Length", 0))
         body = self.rfile.read(content_length) if content_length > 0 else None
+        if self._refused_config(target, request_id, peer_ip):
+            return None
         if self._refused_oversize(body, target, request_id, peer_ip, t0):
             return None
         upstream = _upstream_url_for(self.upstream_url, target)
@@ -2120,6 +2131,30 @@ class _ProxyHandler(BaseHTTPRequestHandler):
             self._send_json(400, {"error": "Malformed request target"})
             return None
         return target, body, upstream
+
+    def _refused_config(self, target: _RequestTarget, request_id: str, peer_ip: str) -> bool:
+        """Send a 503 and return True when config.json on this leader does not load (D1, owner decision): checked
+        on every inference path, whatever the context-admission settings, so a hand edit after start that leaves
+        the file invalid fails each request closed until it loads again (:func:`_require_config_json_loads`)."""
+        if target.path not in _PROXY_INFERENCE_PATHS:
+            return False
+        from maxim.exceptions import CONFIG_JSON_UNLOADABLE
+
+        try:
+            _require_config_json_loads()
+        except CONFIG_JSON_UNLOADABLE as exc:
+            self._send_config_refusal(request_id, peer_ip, exc)
+            return True
+        return False
+
+    def _send_config_refusal(self, request_id: str, peer_ip: str, exc: BaseException) -> None:
+        logger.error(
+            "Refused request: req=%s peer=%s config.json does not load: %s",
+            request_id[:8] if request_id else "none",
+            peer_ip,
+            exc,
+        )
+        self._send_json(503, {"error": "config.json on this leader does not load; run `maxim doctor` on it"})
 
     def _refused_oversize(
         self, body: bytes | None, target: _RequestTarget, request_id: str, peer_ip: str, t0: float
@@ -2141,17 +2176,10 @@ class _ProxyHandler(BaseHTTPRequestHandler):
         from maxim.exceptions import CONFIG_JSON_UNLOADABLE
 
         try:
-            _require_config_json_loads()
             n_ctx = _get_proxy_context_window()
         except CONFIG_JSON_UNLOADABLE as exc:
             # Not "no context window configured": the gate cannot know it, so the request fails closed (D1).
-            logger.error(
-                "Refused request: req=%s peer=%s config.json does not load: %s",
-                request_id[:8] if request_id else "none",
-                peer_ip,
-                exc,
-            )
-            self._send_json(503, {"error": "config.json on this leader does not load; run `maxim doctor` on it"})
+            self._send_config_refusal(request_id, peer_ip, exc)
             return True
         if n_ctx is None:
             return False

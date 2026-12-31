@@ -1373,16 +1373,12 @@ def enable_llm_config(
 
 def main() -> int:
     """CLI entry point."""
-    from maxim.exceptions import ConfigurationError
-    from maxim.runtime.config_loader import engage_offline_and_require_loadable_config
+    from maxim.runtime.config_loader import module_main_config_refusal
 
-    try:
-        # First, before any subprocess or socket (#1315 item 10b); a config.json that does not load refuses (V20, D1).
-        engage_offline_and_require_loadable_config()
-    except ConfigurationError as e:
-        fix = getattr(e, "fix_hint", None)
-        print(f"✗ {e}" + (f"\n  → {fix}" if fix else ""), file=sys.stderr)
-        return 2
+    # First, before any subprocess or socket (#1315 item 10b); a config.json that does not load refuses (V20, D1).
+    refused = module_main_config_refusal()
+    if refused is not None:
+        return refused
     parser = argparse.ArgumentParser(
         description="Download models for Maxim (LLM, TTS, and Vision)",
         formatter_class=argparse.RawDescriptionHelpFormatter,

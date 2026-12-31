@@ -333,8 +333,7 @@ def _read_raw_config(target: Path) -> dict[str, Any] | None:
     ``ConfigJsonUnreadable``, with its fix, as every other reader of it (D1)."""
     from maxim.runtime.config_loader import _read_config_json
 
-    data = _read_config_json(target)
-    return data if isinstance(data, dict) else None
+    return _read_config_json(target)
 
 
 def _is_newer(raw: dict[str, Any] | None) -> bool:

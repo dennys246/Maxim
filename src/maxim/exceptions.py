@@ -1015,11 +1015,10 @@ class ConfigJsonInvalid(InvalidConfigError):
 
     Raised by ``runtime/config_loader.py::load_config`` for every failure of the validation step, so every reader
     sees it: before this class a run that read config through a fallback (``resolve_setting`` without a config, the
-    lane projection) silently ran on the built-in defaults, settings the operator never chose. A root that is not a
-    JSON object raises it too. A file that cannot be read or parsed raises :class:`ConfigJsonUnreadable`, and a newer
-    major format :class:`ConfigJsonTooNew`. In :data:`CONFIG_REFUSALS`, so every run mode refuses it with exit 2.
-    ``maxim config edit`` and ``maxim doctor`` still run against a file whose root is an object; ``cli.main`` refuses
-    any other root first (V20), as it does a file that cannot be parsed.
+    lane projection) silently ran on the built-in defaults, settings the operator never chose. A file that cannot be
+    read or parsed, or whose root is not an object, raises :class:`ConfigJsonUnreadable`, and a newer major format
+    :class:`ConfigJsonTooNew`. In :data:`CONFIG_REFUSALS`, so every run mode refuses it with exit 2.
+    ``maxim config edit`` and ``maxim doctor`` still run against such a file.
     """
 
     fix_hint = "Run `maxim config edit` to fix the setting named above, then `maxim doctor` to check it."
@@ -1038,8 +1037,8 @@ class ConfigJsonTooNew(ConfigurationError):
 
 
 class ConfigJsonUnreadable(ConfigurationError):
-    """config.json exists but cannot be read or parsed: not UTF-8, unreadable, not JSON, a bare ``null`` root, or an
-    integer literal past Python's digit limit.
+    """config.json exists but cannot be read or parsed: not UTF-8, unreadable, not JSON, a root that is not an object
+    (a bare ``null`` included), an integer literal past Python's digit limit or nesting past the recursion limit.
 
     Raised by ``runtime/config_loader.py::_read_config_json``. ``cli.main`` refuses it before any command (V20, it may
     mean offline); in :data:`CONFIG_REFUSALS` so a library caller's run refuses it too, never runs on the defaults.

@@ -342,7 +342,7 @@ def test_selfy_engages_before_building_maxim() -> None:
     source = (Path(__file__).resolve().parents[2] / "src" / "maxim" / "embodied_runtime" / "selfy.py").read_text()
     main_block = source[source.index('if __name__ == "__main__":') :]
     # The shared startup step engages the latch, then refuses a config.json that does not load (D1).
-    assert main_block.index("engage_offline_and_require_loadable_config()") < main_block.index("Maxim()")
+    assert main_block.index("module_main_config_refusal()") < main_block.index("Maxim()")
 
 
 # ── the 10b review's folds ────────────────────────────────────────────────

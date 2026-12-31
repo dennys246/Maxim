@@ -16,7 +16,13 @@ from pathlib import Path
 
 import pytest
 
-from maxim.exceptions import CONFIG_REFUSALS, ConfigJsonInvalid, ConfigJsonTooNew, ConfigurationError
+from maxim.exceptions import (
+    CONFIG_REFUSALS,
+    ConfigJsonInvalid,
+    ConfigJsonTooNew,
+    ConfigJsonUnreadable,
+    ConfigurationError,
+)
 from maxim.runtime.config_loader import config_path, load_config, reset_config_cache, resolve_setting
 
 # Parses as JSON, fails validation: a value of the wrong type.
@@ -60,7 +66,6 @@ def _isolated_cli_process_state(monkeypatch: pytest.MonkeyPatch, tmp_path: Path)
         pytest.param({"_format_version": "1.2", "llm": {"n_ctxx": 4096}}, id="unknown key in a section"),
         pytest.param({"_format_version": "1.2", "lmm": {}}, id="unknown top-level key"),
         pytest.param({"_format_version": "one"}, id="bad format string"),
-        pytest.param([1, 2], id="root not an object"),
     ],
 )
 def test_a_config_json_that_fails_validation_raises_the_typed_refusal(payload: object) -> None:
@@ -86,6 +91,7 @@ def test_a_newer_major_format_keeps_its_own_refusal_and_fix() -> None:
     [
         pytest.param("{not json", id="bad JSON"),
         pytest.param("null", id="null root"),
+        pytest.param("[1, 2]", id="root not an object"),
         pytest.param('{"llm": {"n_ctx": ' + "9" * 5000 + "}}", id="integer past the digit limit"),
         pytest.param("[" * 200_000 + "]" * 200_000, id="nesting past the recursion limit"),
     ],
@@ -455,9 +461,13 @@ def test_proxy_admission_fails_closed_when_config_json_stops_loading(monkeypatch
         def _send_json(self, status: int, payload: object) -> None:
             sent.append((status, payload))
 
+        _send_config_refusal = lp._ProxyHandler._send_config_refusal
+
     def request() -> bool:
-        return lp._ProxyHandler._refused_oversize(
-            _Handler(), b'{"prompt": "x"}', lp._RequestTarget("/v1/completions", ""), "req-1", "127.0.0.1", 0.0
+        handler, target = _Handler(), lp._RequestTarget("/v1/completions", "")
+        body = b'{"prompt": "x"}'
+        return lp._ProxyHandler._refused_config(handler, target, "req-1", "127.0.0.1") or (
+            lp._ProxyHandler._refused_oversize(handler, body, target, "req-1", "127.0.0.1", 0.0)
         )
 
     assert request() is False  # a valid file: admitted
@@ -476,15 +486,84 @@ def test_proxy_admission_fails_closed_when_config_json_stops_loading(monkeypatch
     assert request() is False
 
 
+@pytest.mark.parametrize("body", [b'{"prompt": "x"}', b""], ids=["with-body", "bodyless"])
+def test_a_proxied_inference_request_fails_closed_with_context_admission_off(
+    body: bytes, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The refusal is about the file, not the context window: the operator's admission opt-out does not skip it."""
+    import io
+
+    from maxim.runtime import leader_proxy as lp
+
+    monkeypatch.setenv("MAXIM_PROXY_CONTEXT_ADMISSION", "0")
+    _write(_INVALID)
+    sent: list[int] = []
+
+    class _Handler:
+        _request_target = lp._RequestTarget("/v1/chat/completions", "")
+        headers = {"Content-Length": str(len(body))}
+        rfile = io.BytesIO(body)
+        upstream_url = "http://127.0.0.1:9"
+
+        def _send_json(self, status: int, payload: object) -> None:
+            sent.append(status)
+
+        _refused_config = lp._ProxyHandler._refused_config
+        _send_config_refusal = lp._ProxyHandler._send_config_refusal
+        _refused_oversize = lp._ProxyHandler._refused_oversize
+
+    assert lp._ProxyHandler._prepare_forward(_Handler(), "req-1", "127.0.0.1", 0.0) is None
+    assert sent == [503]
+
+
+def test_the_proxy_check_sees_a_same_size_edit_whose_mtime_was_put_back() -> None:
+    """mtime, size and inode can all match an earlier check (an in-place writer, a coarse-mtime filesystem): ctime
+    still moves on any write, so the check validates again, and each refusal is its own object."""
+    from maxim.exceptions import CONFIG_JSON_UNLOADABLE
+    from maxim.runtime import leader_proxy as lp
+
+    good = json.dumps({"_format_version": "1.2", "llm": {"n_ctx": 8192}})
+    bad = json.dumps({"_format_version": "1.2", "llm": {"n_ctx": "8192"}})
+    assert len(good) == len(bad) - 2
+    good = good.replace("8192", "819200")  # the same size as the invalid edit
+    assert len(good) == len(bad)
+    path = _write(json.loads(good))
+    path.write_text(good, encoding="utf-8")
+    lp._require_config_json_loads()  # loads: recorded
+    st = path.stat()
+    with path.open("r+", encoding="utf-8") as f:  # in place: same inode, same size
+        f.write(bad)
+    os.utime(path, ns=(st.st_atime_ns, st.st_mtime_ns))  # the mtime put back
+    raised = []
+    for _ in range(2):
+        with pytest.raises(CONFIG_JSON_UNLOADABLE) as info:
+            lp._require_config_json_loads()
+        raised.append(info.value)
+    assert raised[0] is not raised[1]  # no object shared between requests
+
+
+def test_remote_admin_is_refused_once_config_json_stops_loading(monkeypatch: pytest.MonkeyPatch) -> None:
+    from maxim.runtime import leader_proxy as lp
+    from maxim.runtime.config_loader import get_config
+
+    monkeypatch.delenv("MAXIM_PROXY_ALLOW_REMOTE_UPDATE", raising=False)
+    path = _write({"_format_version": "1.2", "proxy": {"allow_remote_update": True}})
+    get_config()  # the startup gate's load: the cached config says yes
+    assert lp._remote_update_allowed() is True
+    path.write_text(json.dumps(_INVALID), encoding="utf-8")  # the hand edit; nothing resets any cache
+    assert lp._remote_update_allowed() is False
+
+
 @pytest.mark.parametrize("root", ["[]", "42", '"x"'])
-def test_a_root_that_is_not_an_object_is_the_same_refusal_at_every_entry(root: str) -> None:
+def test_a_root_that_is_not_an_object_is_one_unreadable_file_at_every_entry(root: str) -> None:
     from maxim.runtime.config_loader import engage_offline_and_require_loadable_config
 
     _write(root)
     for step in (load_config, engage_offline_and_require_loadable_config):
-        with pytest.raises(ConfigJsonInvalid) as raised:
+        with pytest.raises(ConfigJsonUnreadable) as raised:  # V20 refuses it first: its fix is not `config edit`
             step()
         assert isinstance(raised.value, CONFIG_REFUSALS)
+        assert "maxim config edit" not in (raised.value.fix_hint or "")
 
 
 # ─── module entry points ────────────────────────────────────────────────────
@@ -514,9 +593,20 @@ def test_the_robot_module_entry_runs_the_shared_startup_step() -> None:
 
     source = inspect.getsource(selfy)
     main_block = source[source.index('if __name__ == "__main__":') :]
-    first_call = main_block.index("engage_offline_and_require_loadable_config()")
-    assert first_call < main_block.index("except ConfigurationError") < main_block.index("sys.exit(2)")
-    assert main_block.index("sys.exit(2)") < main_block.index("Maxim()")  # the error and its fix, never a traceback
+    first_call = main_block.index("module_main_config_refusal()")  # prints the error and fix, returns 2
+    assert first_call < main_block.index("sys.exit(refused)") < main_block.index("Maxim()")
+
+
+def test_the_shared_module_main_step_prints_the_fix_and_returns_2(capsys: pytest.CaptureFixture[str]) -> None:
+    from maxim.runtime.config_loader import module_main_config_refusal
+
+    _write(_INVALID)
+    assert module_main_config_refusal() == 2
+    err = capsys.readouterr().err
+    assert "llm.n_ctx" in err and "maxim config edit" in err and "Traceback" not in err
+    _write({"_format_version": "1.2"})
+    reset_config_cache()
+    assert module_main_config_refusal() is None
 
 
 # ─── readers that used to fall back on a file that does not load ─────────────

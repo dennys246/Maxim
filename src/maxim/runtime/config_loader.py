@@ -713,11 +713,7 @@ def engage_offline_if_configured() -> bool:
     whether it means offline is unknowable (owner decision V20, 2026-11-03). Returns whether the latch is up."""
     from maxim import _offline
 
-    from maxim.exceptions import ConfigJsonInvalid
-
-    data = _read_config_json(config_path())
-    if data is not None and not isinstance(data, dict):  # load_config's own refusal, made here before anything runs
-        raise ConfigJsonInvalid(f"config.json: root must be a JSON object, got {type(data).__name__}")
+    data = _read_config_json(config_path())  # a root that is not an object raises there (V20)
     llm = data.get("llm") if data is not None else None
     if isinstance(llm, dict) and llm.get("offline") is True:
         _offline.engage("llm.offline")
@@ -2256,10 +2252,11 @@ def _peer_api_key_ref_for_migration(api_key: str) -> str | None:
         return None
 
 
-def _read_config_json(path: Path) -> Any | None:
-    """config.json's parsed JSON, or None when the file is absent or empty: the one read :func:`load_config` and
-    :func:`engage_offline_if_configured` share. Raises :class:`ConfigurationError` on an unreadable file or invalid
-    JSON."""
+def _read_config_json(path: Path) -> dict[str, Any] | None:
+    """config.json's parsed JSON object, or None when the file is absent or empty: the one read :func:`load_config`,
+    :func:`engage_offline_if_configured` and the config writer share. Raises
+    :class:`~maxim.exceptions.ConfigJsonUnreadable` on an unreadable file, invalid JSON or a root that is not an
+    object (V20 refuses all three before any command: whether such a file means offline is unknowable)."""
     from maxim.utils.paths import config_file_present
 
     if not config_file_present(path):
@@ -2284,8 +2281,9 @@ def _read_config_json(path: Path) -> Any | None:
         ) from e
     except (ValueError, RecursionError) as e:  # an integer past the digit limit, or nesting past the recursion limit
         raise ConfigJsonUnreadable(f"config.json: invalid JSON at {path}: {e}") from e
-    if data is None:  # a literal `null` is a file, not an absent one: never the defaults
-        raise ConfigJsonUnreadable(f"config.json: root must be a JSON object, got null at {path}")
+    if not isinstance(data, dict):  # a literal `null`, a list, a number: a file, never the defaults, never a setting
+        got = "null" if data is None else type(data).__name__
+        raise ConfigJsonUnreadable(f"config.json: root must be a JSON object, got {got} at {path}")
     return data
 
 
@@ -2294,7 +2292,7 @@ def load_config(path: Path | None = None) -> MaximConfig:
 
     Returns a defaults-only :class:`MaximConfig` when the file is
     missing or empty. Raises :class:`~maxim.exceptions.ConfigJsonUnreadable`
-    when the file cannot be read or parsed (a ``null`` root included),
+    when the file cannot be read or parsed (a root that is not an object included),
     :class:`~maxim.exceptions.ConfigJsonInvalid` when it fails validation,
     and :class:`~maxim.exceptions.ConfigJsonTooNew` on a future-major version.
 
@@ -2369,6 +2367,22 @@ def engage_offline_and_require_loadable_config() -> MaximConfig:
     ``lane_backends._router_build_preflight``, ``python -m maxim.models.download`` and ``selfy``'s ``__main__``."""
     engage_offline_if_configured()
     return require_loadable_config()
+
+
+def module_main_config_refusal() -> int | None:
+    """The startup step of a ``python -m`` entry that does not go through ``cli.main`` (``maxim.models.download``,
+    ``selfy``): runs :func:`engage_offline_and_require_loadable_config`. On a refusal it prints the error and its fix
+    to stderr, as ``maxim`` does, and returns exit code 2; otherwise None. One renderer, so no module main repeats it
+    (D1, owner decision Q6)."""
+    import sys
+
+    try:
+        engage_offline_and_require_loadable_config()
+    except ConfigurationError as e:
+        fix = getattr(e, "fix_hint", None)
+        print(f"✗ {e}" + (f"\n  → {fix}" if fix else ""), file=sys.stderr)
+        return 2
+    return None
 
 
 def invalidate_config_cache() -> None:
