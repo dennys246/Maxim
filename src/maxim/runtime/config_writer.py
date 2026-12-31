@@ -762,15 +762,16 @@ def apply_mesh_setup(
 
 
 def _choices_a_leader_replaces(current: MaximConfig) -> frozenset[str]:
-    """The saved settings that would keep text away from a leader chosen now: the large lane's placement, a cloud
-    ``llm.profile``, and with either of those cloud models the ``cloud.enabled=true`` that opened them. An explicit
-    ``cloud.enabled=false`` is the operator's off-switch and stays."""
+    """The saved settings that would keep text away from a leader chosen now: the large lane's placement, any
+    ``llm.profile`` (a cloud one outranks ``remote_url``, and ``lane_backends._apply_local_llm_override`` puts a local
+    one first, #2075, owner decision 2026-12-30), and with a cloud model the ``cloud.enabled=true`` that opened it. An
+    explicit ``cloud.enabled=false`` is the operator's off-switch and stays."""
     from maxim.models.language.config import profile_cloud_flag
 
     paths = {"lanes.large.placement"}
     profile = current.llm.profile
     cloud_profile = profile is not None and profile != "" and profile_cloud_flag(profile) is True
-    if cloud_profile:
+    if profile:
         paths.add("llm.profile")
     if current.cloud.enabled and (cloud_profile or any(p.origin == "cloud" for p in current.lanes.large.placement)):
         paths.add("cloud.enabled")
@@ -782,11 +783,22 @@ def save_leader(leader_url: str, key_ref: str, remote_model: str | None = None, 
 
     The one writer behind the console's mesh setup and ``maxim peer connect``. A saved placement outranks
     ``remote_url``, so a leader chosen after a cloud setup was ignored and text kept going to the cloud provider: the
-    same write clears what outranks it (:func:`_choices_a_leader_replaces`)."""
+    same write clears what outranks it (:func:`_choices_a_leader_replaces`). With no ``remote_model``, a model saved
+    for another leader is cleared too: calls to the new one asked for the old one's model (#2078). The same leader
+    chosen again, to paste a new key, keeps its model."""
+
+    def replaced(current: MaximConfig) -> frozenset[str]:
+        from maxim.peer.config import same_leader_url
+
+        paths = set(_choices_a_leader_replaces(current))
+        # The leader, not the spelling: ``peer connect`` saves ``<url>/v1``, the Console the URL as typed (review).
+        if not remote_model and not same_leader_url(current.lanes.large.remote_url, leader_url):
+            paths.add("lanes.large.remote_model")
+        return frozenset(paths)
 
     def mutator(current: MaximConfig) -> MaximConfig:
         new = _apply_field_to_config(current, "role", "peer")
-        for field_path in _choices_a_leader_replaces(current):
+        for field_path in replaced(current):
             new = _apply_field_to_config(new, field_path, _walk_dot_path(MaximConfig(), field_path))
         new = _apply_field_to_config(new, "lanes.large.remote_url", leader_url)
         new = _apply_field_to_config(new, "lanes.large.remote_api_key_ref", key_ref)
@@ -797,7 +809,7 @@ def save_leader(leader_url: str, key_ref: str, remote_model: str | None = None, 
     assigned = {"role", "lanes.large.remote_url", "lanes.large.remote_api_key_ref"}
     if remote_model:
         assigned.add("lanes.large.remote_model")
-    return mutate_config(mutator, path=path, assigned=frozenset(assigned), removed=_choices_a_leader_replaces)[1]
+    return mutate_config(mutator, path=path, assigned=frozenset(assigned), removed=replaced)[1]
 
 
 def _write_secret_ref(secret_path: Path, key: str) -> Path:
@@ -878,13 +890,29 @@ def apply_cloud_setup(
             cloud_kwargs["session_budget_usd"] = float(session_budget_usd)
         cloud = replace(current.cloud, **cloud_kwargs)
         # Setting up a model is the choice to run one: the llm.json template's ``enabled: false`` must not undo it.
-        return replace(current, lanes=lanes, cloud=cloud, llm=replace(current.llm, enabled=True))
+        new = replace(current, lanes=lanes, cloud=cloud, llm=replace(current.llm, enabled=True))
+        for field_path in _choices_a_cloud_setup_replaces(current):
+            new = _apply_field_to_config(new, field_path, _walk_dot_path(MaximConfig(), field_path))
+        return new
 
     assigned = {"lanes.large.placement", "cloud.enabled", "cloud.max_lanes", "llm.enabled"}
     if session_budget_usd is not None:
         assigned.add("cloud.session_budget_usd")
-    _, written = mutate_config(mutator, path=path, assigned=frozenset(assigned))
+    _, written = mutate_config(
+        mutator, path=path, assigned=frozenset(assigned), removed=_choices_a_cloud_setup_replaces
+    )
     return secret_path, written
+
+
+def _choices_a_cloud_setup_replaces(current: MaximConfig) -> frozenset[str]:
+    """A local ``llm.profile``: ``lane_backends._apply_local_llm_override`` puts it in front of the cloud placement, so
+    the model set up last did not answer (#2075). A cloud one stays: it never replaces a placement. A remembered
+    ``--llm`` model is not cleared: like a leader's, a saved placement outranks it
+    (``lane_backends._restore_persisted_profile``)."""
+    from maxim.models.language.config import profile_cloud_flag
+
+    profile = current.llm.profile
+    return frozenset({"llm.profile"}) if profile and profile_cloud_flag(profile) is not True else frozenset()
 
 
 def placement_resolvable(tier: str = "large") -> tuple[bool, str, str]:
@@ -919,32 +947,12 @@ def placement_resolvable(tier: str = "large") -> tuple[bool, str, str]:
     if lane is None:
         return False, "none", f"unknown tier {tier!r} (expected large/medium/small)"
 
-    # 1. Explicit placement wins (the authoritative carrier).
-    placement = getattr(lane, "placement", ()) or ()
-    if placement:
-        primary = placement[0]
-        origin = str(getattr(primary, "origin", "") or "")
-        model = getattr(primary, "model", None)
-        url = getattr(primary, "remote_url", None) or getattr(primary, "url", None)
-        if origin == "peer":
-            return (bool(url), "mesh", f"peer placement → {url}" if url else "peer placement missing a url")
-        if origin == "cloud":
-            from maxim.models.language.config import cloud_switch
+    from maxim.models.language.config import cloud_switch, profile_cloud_flag
 
-            if cloud_switch() is False:
-                return False, "cloud", "cloud placement saved, but cloud.enabled is off"
-            ok = bool(model or url)
-            return ok, "cloud", f"cloud placement → {model or url}" if ok else "cloud placement missing model/url"
-        if origin == "local":
-            return (bool(model), "local", f"local placement → {model}" if model else "local placement missing a model")
-        return False, "none", f"placement has an unrecognized origin {origin!r}"
-
-    # 2. Legacy fields — resolved through `resolve_setting` so the ENV layer of
-    # the canonical CLI > env > config.json > default chain counts. Reading
-    # config.json alone would answer "none" on a box configured via
-    # MAXIM_LANE_LARGE_REMOTE_URL / MAXIM_LLM_PROFILE (the peer-migration and
-    # every documented env setup), pushing a working operator back through the
-    # setup wizard (review finding).
+    # Fields resolved through `resolve_setting` so the ENV layer of the canonical CLI > env > config.json > default
+    # chain counts. Reading config.json alone would answer "none" on a box configured via
+    # MAXIM_LANE_LARGE_REMOTE_URL / MAXIM_LLM_PROFILE (the peer-migration and every documented env setup), pushing a
+    # working operator back through the setup wizard (review finding).
     def _resolved(field_path: str, fallback: Any = None) -> Any:
         try:
             from maxim.runtime.config_loader import resolve_setting
@@ -954,13 +962,42 @@ def placement_resolvable(tier: str = "large") -> tuple[bool, str, str]:
         except Exception:
             return fallback
 
+    placement = getattr(lane, "placement", ()) or ()
     remote_url = _resolved(f"lanes.{tier}.remote_url", getattr(lane, "remote_url", None))
+    profile = _resolved("llm.profile", getattr(cfg.llm, "profile", None))
+    cloud_profile = bool(profile) and profile_cloud_flag(profile) is True
+
+    # 0. A local profile (--llm, MAXIM_LLM_PROFILE, llm.profile) goes before the large lane's saved placement or
+    # leader: `lane_backends._apply_local_llm_override`. Answering from the saved lane named a model that does not run
+    # (#2075).
+    if tier == "large" and profile and not cloud_profile and (placement or remote_url):
+        return True, "local", f"local profile {profile}, chosen over the saved large lane"
+
+    # 1. Explicit placement wins (the authoritative carrier).
+    if placement:
+        primary = placement[0]
+        origin = str(getattr(primary, "origin", "") or "")
+        model = getattr(primary, "model", None)
+        url = getattr(primary, "remote_url", None) or getattr(primary, "url", None)
+        if origin == "peer":
+            return (bool(url), "mesh", f"peer placement → {url}" if url else "peer placement missing a url")
+        if origin == "cloud":
+            if cloud_switch() is False:
+                return False, "cloud", "cloud placement saved, but cloud.enabled is off"
+            ok = bool(model or url)
+            return ok, "cloud", f"cloud placement → {model or url}" if ok else "cloud placement missing model/url"
+        if origin == "local":
+            return (bool(model), "local", f"local placement → {model}" if model else "local placement missing a model")
+        return False, "none", f"placement has an unrecognized origin {origin!r}"
+
+    # 2. Legacy fields. A cloud profile is classed by its backend, not by the switch: with the switch off it cannot
+    # run, as the placement branch answers (#2046).
     if remote_url:
         return True, "mesh", f"remote lane → {remote_url}"
-    profile = _resolved("llm.profile", getattr(cfg.llm, "profile", None))
-    cloud_enabled = _resolved("cloud.enabled", getattr(cfg.cloud, "enabled", False))
-    if cloud_enabled and profile:
-        return True, "cloud", f"cloud enabled with profile {profile}"
+    if cloud_profile:
+        if cloud_switch() is False:
+            return False, "cloud", f"cloud profile {profile} saved, but cloud.enabled is off"
+        return True, "cloud", f"cloud profile {profile}"
     if profile:
         return True, "local", f"local profile {profile}"
     return False, "none", "no placement, remote_url, or llm.profile configured"

@@ -1305,11 +1305,10 @@ class AgenticRuntimeMixin:
             self.log.warning("No GPU available - agentic runtime will use CPU (slower)")
 
         os.environ.setdefault("MAXIM_LLM_N_GPU_LAYERS", "0")
-        from maxim.runtime.lane_backends import CPU_DEFAULT_PROFILE, apply_llm_profile_pin, export_cpu_default_profile
+        from maxim.runtime.lane_backends import CPU_DEFAULT_PROFILE, choose_cpu_default
 
-        if apply_llm_profile_pin():  # the operator's profile (environment or maxim config) stands; nothing to announce
+        if not choose_cpu_default():  # the operator's profile (environment or maxim config) stands; nothing to announce
             return
-        export_cpu_default_profile()
         self.log.info("Local model defaults to the CPU-friendly %s", CPU_DEFAULT_PROFILE)
 
     def _close_robot_default_network(self, default_network: Any) -> None:

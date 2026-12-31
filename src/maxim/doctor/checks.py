@@ -324,14 +324,14 @@ def check_llm_model_active() -> CheckResult:
         # model name, never the live one.
         import maxim.runtime.llm_server as _server_mod
         from maxim.runtime.config_loader import resolve_setting
-        from maxim.runtime.lane_backends import _read_persisted_model
+        from maxim.runtime.lane_backends import persisted_model_in_use
 
         active = _server_mod._active_model
         try:
             configured, configured_source = resolve_setting("llm.profile")
         except Exception:
             configured, configured_source = None, "default"
-        persisted = _read_persisted_model()
+        persisted = persisted_model_in_use()  # not one a saved placement or leader outranks (#2075)
 
         if active:
             return CheckResult(
@@ -1277,6 +1277,30 @@ def _check_peer_yml_deprecation() -> list["CheckResult"]:
     ]
 
 
+def _llm_profile_unset_row() -> "CheckResult":
+    """``check_env_config``'s ``llm.profile`` row when no profile is set: the remembered model a build would serve."""
+    # Fallback: check persisted-model file (legacy state)
+    try:
+        from maxim.runtime.lane_backends import persisted_model_in_use
+
+        persisted = persisted_model_in_use()  # not one a saved placement or leader outranks (#2075)
+    except Exception:
+        persisted = None
+    if persisted:
+        return CheckResult(
+            name="llm.profile",
+            status="info",
+            message=f"not set — using persisted model '{persisted}'",
+            fix=f"maxim config set llm.profile {persisted}  # makes it explicit",
+        )
+    return CheckResult(
+        name="llm.profile",
+        status="warn",
+        message="not set and no persisted model — LLM will not start",
+        fix="maxim config set llm.profile qwen2.5-14b  # or your model name",
+    )
+
+
 def check_env_config(info: PlatformInfo, role: str | None = None) -> list["CheckResult"]:
     """Validate critical Maxim environment variables.
 
@@ -1383,31 +1407,7 @@ def check_env_config(info: PlatformInfo, role: str | None = None) -> list["Check
                 )
             )
         else:
-            # Fallback: check persisted-model file (legacy state)
-            try:
-                from maxim.runtime.lane_backends import _read_persisted_model
-
-                persisted = _read_persisted_model()
-            except Exception:
-                persisted = None
-            if persisted:
-                results.append(
-                    CheckResult(
-                        name="llm.profile",
-                        status="info",
-                        message=f"not set — using persisted model '{persisted}'",
-                        fix=f"maxim config set llm.profile {persisted}  # makes it explicit",
-                    )
-                )
-            else:
-                results.append(
-                    CheckResult(
-                        name="llm.profile",
-                        status="warn",
-                        message="not set and no persisted model — LLM will not start",
-                        fix="maxim config set llm.profile qwen2.5-14b  # or your model name",
-                    )
-                )
+            results.append(_llm_profile_unset_row())
 
         # ── llm.n_ctx ────────────────────────────────────────────────────────
         if _rs is not None:

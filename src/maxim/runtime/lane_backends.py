@@ -150,10 +150,9 @@ def _safe_float_env(
 # ─── Pre-upgrade tier snapshot (peer_leader_flexibility_plan F0.3) ──────
 #
 # Frozen snapshot of `_INFER_VRAM_TIERS` as of the commit that introduced
-# the pinning-migration logic. Used ONLY by `_maybe_pin_pre_upgrade_profile`
-# to compute what an existing leader would have picked before the tier
-# table expanded — so we can pin it to that choice and prevent silent
-# model swaps on upgrade.
+# the pinning-migration logic. `_maybe_pin_pre_upgrade_profile` used it to
+# compute what an existing leader would have picked before the tier table
+# expanded, and pinned it to that choice (dormant since 2026-12-30: below).
 #
 # When `_INFER_VRAM_TIERS` changes (e.g., P4a adds a qwen2.5-14b row),
 # THIS snapshot stays frozen. That's the whole point of the migration
@@ -162,6 +161,8 @@ def _safe_float_env(
 #
 # DO NOT update this table when adding new profiles to
 # `_INFER_VRAM_TIERS`. This is a historical record.
+#
+# Dormant since 2026-12-30, with the pin (see `_maybe_pin_pre_upgrade_profile`): nothing reads it.
 _PRE_P4A_INFER_VRAM_TIERS: tuple[tuple[float, str], ...] = (
     (14.0, "llama-2-13b-chat"),
     (8.0, "llama-3-8b-instruct"),
@@ -171,10 +172,10 @@ _PRE_P4A_INFER_VRAM_TIERS: tuple[tuple[float, str], ...] = (
 
 
 def _pick_pre_upgrade_infer_profile(vram_gb: float) -> str:
-    """Walk the frozen pre-P4a tier table for a given VRAM budget.
+    """Walk the frozen pre-P4a tier table for a given VRAM budget. Dormant since 2026-12-30, with the pin.
 
     Returns the profile a pre-P4a leader would have picked for its
-    large/infer tier. Used only by the pinning migration path.
+    large/infer tier. The pinning migration used it; dormant, unread.
     """
     for min_vram, profile in _PRE_P4A_INFER_VRAM_TIERS:
         if vram_gb >= min_vram:
@@ -212,6 +213,9 @@ def classify_self_hosted_lane(remote_url: str | None, source: str) -> bool:
 # get the original result without re-running the side-effect path.
 _lane_env_applied: bool = False
 _lane_env_has_remote: bool = False
+# The config.json the last projection read (None: it read none), so the persisted-profile restore in the same lock
+# hold decides on that config, not a second read (#2075 review).
+_lane_env_cfg: Any = None
 # #1411: which config.json generation the projection ran against, and every env var it wrote, with the value that
 # was there before (None = unset) and the value it wrote. A config write moves the generation; the next projection
 # first restores exactly these (only where the value is still the one it wrote), then projects the new config.
@@ -229,6 +233,9 @@ _auto_detect_env: dict[str, str] = {}
 # ``mark_env_derived`` means a copy of config.json's own setting.
 CPU_DEFAULT_PROFILE = "smollm-1.7b-instruct"
 _cpu_default_set: bool = False
+# Whether a GPU-less fallback ran in this process (:func:`choose_cpu_default`), whatever it chose: a profile that
+# kept the default out can go later, and then the default comes back (:func:`_reexport_cpu_default`).
+_gpu_less_start: bool = False
 
 
 def record_auto_detect_env(name: str, value: str) -> None:
@@ -250,17 +257,24 @@ def exported_by_maxim(name: str) -> bool:
 
 def _withdraw_cloud_auto_detect(cfg: Any, logger_obj: Any | None) -> None:
     """Unset what the cloud auto-detect exported once a leader is configured, as a restart would: its cloud profile
-    otherwise clears the leader's URL in this process. A value changed since is the operator's and stays."""
+    otherwise clears the leader's URL in this process. A value changed since is the operator's and stays. Once a
+    large-lane placement is saved, only its profile is withdrawn: as a build profile it outranked the placement's own
+    model (#2075 review), and the placement's setup saved the cloud switches it needs."""
     from maxim.runtime.config_loader import resolve_setting
 
-    if not _auto_detect_env or not resolve_setting("lanes.large.remote_url", config=cfg)[0]:
+    if not _auto_detect_env:
         return
-    for name, value in _auto_detect_env.items():
-        if os.environ.get(name) == value:
+    if resolve_setting("lanes.large.remote_url", config=cfg)[0]:
+        names = list(_auto_detect_env)
+    elif cfg is not None and cfg.lanes.large.placement and "MAXIM_LLM_PROFILE" in _auto_detect_env:
+        names = ["MAXIM_LLM_PROFILE"]
+    else:
+        return
+    for name in names:
+        if os.environ.get(name) == _auto_detect_env.pop(name):
             del os.environ[name]
     if logger_obj is not None:
-        logger_obj.info("A leader is configured: withdrew the cloud auto-detect (%s)", ", ".join(_auto_detect_env))
-    _auto_detect_env.clear()
+        logger_obj.info("A leader or placement is configured: withdrew the cloud auto-detect (%s)", ", ".join(names))
 
 
 def _reset_lane_env_applied() -> None:
@@ -271,10 +285,19 @@ def _reset_lane_env_applied() -> None:
     """
     from maxim.runtime.config_loader import forget_derived_env
 
-    global _lane_env_applied, _lane_env_has_remote, _lane_env_generation, _peer_yml_key_warned, _cpu_default_set
+    global \
+        _lane_env_applied, \
+        _lane_env_has_remote, \
+        _lane_env_generation, \
+        _peer_yml_key_warned, \
+        _lane_env_cfg, \
+        _cpu_default_set, \
+        _gpu_less_start
     _cpu_default_set = False
+    _gpu_less_start = False
     _lane_env_applied = False
     _lane_env_has_remote = False
+    _lane_env_cfg = None
     _lane_env_generation = None
     _peer_yml_key_warned = False
     for name in _lane_env_written:  # only this module's marks: it is their one writer
@@ -320,7 +343,9 @@ def apply_llm_profile_pin() -> bool:
     here makes an unreadable config directory (``ConfigDirUnreadable``) refuse the start, fail closed as #1403 does."""
     from maxim.runtime.config_loader import resolve_setting
 
-    if "MAXIM_LLM_PROFILE" in os.environ:
+    if os.environ.get(
+        "MAXIM_LLM_PROFILE", ""
+    ).strip():  # an empty export is no pin: :func:`_reexport_cpu_default` agrees
         return True
     value, source = resolve_setting("llm.profile")
     profile = str(value or "").strip()
@@ -333,7 +358,8 @@ def apply_llm_profile_pin() -> bool:
 def export_cpu_default_profile() -> None:
     """Export the GPU-less default model, remembering that Maxim, not the operator, chose it.
 
-    For both CPU fallbacks, after :func:`apply_llm_profile_pin` found no operator pin. The served model on a GPU-less
+    For both CPU fallbacks (:func:`choose_cpu_default`), after :func:`apply_llm_profile_pin` found no operator pin, and
+    after any later projection that leaves the variable unset (:func:`_reexport_cpu_default`). The served model on a GPU-less
     box comes from ``load_llm_config``, whose only input for this default is the env, so it still reads as pinned:
     offline a missing default refuses by name (owner decision V31, fail closed; the lane-built router is #1737). It is
     not a request to run locally, though: see :func:`_outranks_cpu_default` for what it leaves in place."""
@@ -341,6 +367,31 @@ def export_cpu_default_profile() -> None:
     with _lane_env_lock:
         _cpu_default_set = True
         os.environ["MAXIM_LLM_PROFILE"] = CPU_DEFAULT_PROFILE
+
+
+def choose_cpu_default() -> bool:
+    """Both GPU-less fallbacks' one step (``cli_utils.configure_cpu_fallback_model``, ``AgenticRuntimeMixin.
+    _apply_llm_backend_fallback``): remember that this process started without a GPU, then export the default unless
+    the operator pinned a profile (:func:`apply_llm_profile_pin`). True when it exported."""
+    global _gpu_less_start
+    with _lane_env_lock:
+        _gpu_less_start = True
+    if apply_llm_profile_pin():
+        return False
+    export_cpu_default_profile()
+    return True
+
+
+def _reexport_cpu_default() -> None:
+    """After each projection: a GPU-less process whose ``MAXIM_LLM_PROFILE`` is now unset gets the default back, as a
+    restart would pick it. The profile that kept it out at the start can go in the same process: a setup that clears
+    ``llm.profile`` (``save_leader``, ``apply_cloud_setup``, #2075), ``unset llm.profile``, or a leader withdrawing
+    the cloud auto-detect's profile (:func:`_withdraw_cloud_auto_detect`, also at startup with a saved leader and a
+    key). Without it the box had no model at all while the leader was down. It re-runs the fallback's own choice, so a
+    saved ``llm.profile`` still goes first: the ``MAXIM_DISABLE_PEER_CONFIG`` projection undoes the fallback's pin
+    without projecting it again (#2075 delta review)."""
+    if _gpu_less_start and not os.environ.get("MAXIM_LLM_PROFILE", "").strip() and not apply_llm_profile_pin():
+        export_cpu_default_profile()
 
 
 def cpu_default_exported() -> bool:
@@ -429,7 +480,7 @@ def restart_environ() -> dict[str, str]:
 
 
 def _project_env_if_current(name: str, value: str, *, derived_at: int | None, **kwargs: Any) -> bool:
-    """:func:`_project_env` for a writer OUTSIDE the projection (the pre-upgrade pin, the CLOUD-cap bump), only while
+    """:func:`_project_env` for a writer OUTSIDE the projection (the CLOUD-cap bump), only while
     the config generation its value was derived at (``derived_at``, from :func:`_project_lane_env_for_build`) is still
     the current one: after a config write the next build re-derives it, so a slow build never writes a stale value
     into the new config's state. ``derived_at=None`` (called outside a router build) writes. True when it wrote
@@ -517,6 +568,7 @@ def _apply_lane_config_to_env(logger_obj: Any | None, *, restore_persisted: bool
     was released, a concurrent config write could let it act on a stale "no peer config" (delta review)."""
     with _lane_env_lock:
         has_remote = _apply_lane_config_to_env_locked(logger_obj)
+        _reexport_cpu_default()  # before the restore: on a GPU-less box the default replaces a remembered --llm
         if restore_persisted:
             _restore_persisted_profile(has_remote, logger_obj)
         return has_remote
@@ -586,7 +638,7 @@ def _apply_lane_config_to_env_locked(logger_obj: Any | None) -> bool:
 
     from maxim.runtime.config_loader import config_generation
 
-    global _lane_env_applied, _lane_env_has_remote, _lane_env_generation
+    global _lane_env_applied, _lane_env_has_remote, _lane_env_generation, _lane_env_cfg
     if _lane_env_applied and _lane_env_generation == config_generation():
         return _lane_env_has_remote
     # config.json was written since (#1411), or a writer before the first build recorded one (the GPU-less fallback's
@@ -595,6 +647,7 @@ def _apply_lane_config_to_env_locked(logger_obj: Any | None) -> bool:
         _undo_lane_env_projection()
     _lane_env_applied = True
     _lane_env_generation = config_generation()
+    _lane_env_cfg = None
 
     # Cloud-dispatch escape hatch (Exp 37 fix 2026-06-07): when the harness
     # spawns a sub-sim with a cloud LARGE-tier profile (claude-*, gpt-*,
@@ -609,15 +662,15 @@ def _apply_lane_config_to_env_locked(logger_obj: Any | None) -> bool:
     # env var is set (truthy), short-circuit to no-remote-routing so the
     # router falls back to the profile's default backend (e.g.,
     # ``_AnthropicBackend`` for ``claude-sonnet-*``).
-    _disable_peer = _os.environ.get("MAXIM_DISABLE_PEER_CONFIG", "").strip().lower()
-    if _disable_peer in ("1", "true", "yes", "on"):
+    if _peer_config_disabled():
         if logger_obj is not None:
             logger_obj.info(
                 "MAXIM_DISABLE_PEER_CONFIG=%s — skipping peer.yml + config.json "
                 "lane routing. Router will use profile-default backend for each tier.",
-                _disable_peer,
+                _os.environ.get("MAXIM_DISABLE_PEER_CONFIG", "").strip().lower(),
             )
         _lane_env_has_remote = False
+        _lane_env_cfg = _config_placements_read(logger_obj)
         return False
 
     try:
@@ -635,6 +688,7 @@ def _apply_lane_config_to_env_locked(logger_obj: Any | None) -> bool:
     # config.json migration conditions match (config.json absent +
     # peer.yml present + cloudflared absent).
     cfg, _lane_env_generation = _load_config_at_a_generation(load_config, logger_obj)
+    _lane_env_cfg = cfg
     _withdraw_cloud_auto_detect(cfg, logger_obj)
     _project_pin_over_cpu_default(cfg)
 
@@ -645,7 +699,7 @@ def _apply_lane_config_to_env_locked(logger_obj: Any | None) -> bool:
     # MAXIM_LLM_N_CTX, MAXIM_AUTO_DOWNLOAD_MODELS — were resolved by
     # ``resolve_setting`` (so they appeared in C5's "Resolved Config"
     # section) but never reached the legacy env-var-reading code at
-    # detect_tiers / _maybe_pin_pre_upgrade_profile / llama-cpp-server
+    # detect_tiers / the pre-upgrade pin (dormant since 2026-12-30) / llama-cpp-server
     # spawn. Result: a Mac Mini with config.json::llm.profile=
     # mistral-small-24b would still spawn qwen2.5-14b because tier
     # detection picked the hardware-best heuristic. Fix here mirrors
@@ -770,114 +824,34 @@ def _project_peer_yml_fallback(logger_obj: Any | None) -> bool:
         return False
 
 
-def _maybe_pin_pre_upgrade_profile(
-    capabilities: Any | None, logger_obj: Any | None, *, derived_at: int | None = None, profile: str | None = None
-) -> None:
-    """Pin the leader to its pre-upgrade profile on first post-upgrade run.
+def _maybe_pin_pre_upgrade_profile() -> None:
+    """The one-time pre-upgrade pin (peer_leader_flexibility_plan F0.3): now writes its marker and never pins.
 
-    Fires exactly once per machine — writes a marker file after completing
-    so subsequent startups skip this code path. Triggers only when all of
-    these are true:
-
-    1. The user has NOT set MAXIM_LLM_PROFILE (no explicit current-session
-       override), and the build was not handed a ``profile`` (#1538).
-    2. The persisted-model file is absent (nothing has pinned it yet).
-    3. The pin marker file is absent (this migration has not run before).
-    4. The data_home has at least one non-hidden child (indicates this
-       machine has run Maxim before — new installs are skipped).
-
-    Best-effort: swallows all exceptions because pinning failure must
-    not block startup. If the pin doesn't happen, the worst case is the
-    next run picks whatever the current tier table says, which matches
-    existing behavior before this migration was added.
+    Dormant since 2026-12-30 (owner decision, #2075 review): the pin froze a leader that ran a version from before
+    the P4a tier table (shipped 2026-04-11) to that table's choice, so an upgrade would not swap its model. Whether a
+    machine ever ran such a version was guessed from ``util/`` having files, and the current version writes there
+    too (a first router build, ``maxim doctor``'s advisory cache, the probe cache), so a new GPU install was pinned
+    to ``llama-2-13b-chat`` for good, with no notice, over the tier table and over a cloud or leader setup. A missed
+    pin only means a machine picks from today's table, as any new install does. Still called by every router build;
+    the marker (``util/tier_pinned_at_upgrade``) records that the migration is spent, so an older Maxim run on the
+    same data home (a downgrade, a second install) skips its pin too. Resurrecting the pin needs a signal only an
+    older version left, not ``util/`` content.
     """
+    from maxim.utils.paths import data_home
+
     try:
-        from maxim.utils.paths import data_home
-
-        # (3) Skip if the pin marker already exists
-        home = data_home()
-        util_dir = home / "util"
-        marker = util_dir / "tier_pinned_at_upgrade"
-        if marker.exists():
-            return
-
-        # (1) Skip if the build was handed a profile, or the user set an explicit one via env
-        if _build_profile(profile):
-            return
-
-        # (2) Skip if a persisted model already exists (existing pin)
-        persisted = _read_persisted_model()
-        if persisted:
-            # Still record the marker so we don't re-check this path.
-            _write_pin_marker(marker)
-            return
-
-        # (4) Skip fresh installs. Heuristic: util/ must exist with at
-        # least one file. A brand-new install has no util/ directory at
-        # all (utils/paths creates it lazily on first write), so the
-        # absence of util/ is our proxy for "never run before".
-        if not util_dir.exists():
-            return
-        try:
-            has_content = any(util_dir.iterdir())
-        except OSError:
-            has_content = False
-        if not has_content:
-            return
-
-        # Compute what the pre-P4a tier table would have picked.
-        if capabilities is None:
-            from maxim.runtime.capabilities import detect_compute_resources
-
-            has_gpu, gpu_type, vram_gb, ram_gb = detect_compute_resources()
-        else:
-            has_gpu = getattr(capabilities, "has_gpu", False)
-            vram_gb = getattr(capabilities, "vram_gb", 0.0)
-
-        # Before P4a, MPS was hard-excluded from the large-tier branch,
-        # so MPS systems would not have had a large-tier pin at all.
-        # Only CUDA systems with vram_gb >= 4.0 got pinned. Mirror that
-        # exactly — don't pin MPS systems retroactively.
-        gpu_type = getattr(capabilities, "gpu_type", None) if capabilities is not None else None
-        if not (has_gpu and gpu_type not in ("mps", None) and vram_gb >= 4.0):
-            # Pre-P4a would have left this machine without a large tier.
-            # Nothing to pin. Still record the marker so we don't re-check.
-            _write_pin_marker(marker)
-            return
-
-        pre_profile = _pick_pre_upgrade_infer_profile(vram_gb)
-
-        # Write BOTH the persisted-model file AND the env var. The file
-        # pins all future startups; the env var makes sure the CURRENT
-        # run also respects the pin rather than using whatever the new
-        # tier table selects. Without the env var set here, the pin
-        # fires one run too late — the machine would use the new
-        # default on the first post-upgrade run and the old default
-        # on every subsequent run, which is confusing.
-        _write_persisted_model(pre_profile)
-        _project_env_if_current("MAXIM_LLM_PROFILE", pre_profile, derived_at=derived_at)  # recorded (#1411)
+        marker = data_home() / "util" / "tier_pinned_at_upgrade"
+        written = marker.exists()
+    except OSError as e:  # a data home that cannot be made or searched: the build reports it where it writes
+        logger.debug("Pre-upgrade pin marker not resolved: %s", e)
+        return
+    if not written:
         _write_pin_marker(marker)
-
-        if logger_obj is not None:
-            logger_obj.info(
-                "Pinned leader to pre-upgrade profile %r for safe migration. "
-                "Run `maxim peer llm <model>` to change, or delete "
-                "~/.maxim/util/tier_pinned_at_upgrade to re-run the pin.",
-                pre_profile,
-            )
-    except Exception as e:
-        # Pinning failure must never block startup. Log at debug so the
-        # absence of a pin is visible to anyone spelunking, but don't
-        # surface a warning that'd confuse users.
-        if logger_obj is not None:
-            logger_obj.debug("Pre-upgrade profile pinning failed (non-fatal): %s", e)
 
 
 def _write_pin_marker(marker_path: Any) -> None:
-    """Touch the marker file so the pin-migration code path is skipped
-    on subsequent startups. Swallows errors — failure to write the
-    marker just means the pin may re-run next time, which is harmless
-    (conditions 1-4 in `_maybe_pin_pre_upgrade_profile` still apply).
+    """Touch the marker file that records the pre-upgrade pin as spent. Swallows errors: a marker not written
+    is written by the next build, and the dormant pin never pins (`_maybe_pin_pre_upgrade_profile`).
     """
     try:
         marker_path.parent.mkdir(parents=True, exist_ok=True)
@@ -2419,12 +2393,13 @@ def _apply_local_llm_override(
         return lane_configs
 
     try:
-        from maxim.models.language.config import get_profile
+        from maxim.models.language.config import profile_cloud_flag
     except Exception:
         return lane_configs
 
-    profile_data = get_profile(profile_name) or {}
-    if profile_data.get("cloud"):
+    # The one reading, aliases resolved: ``get_profile`` alone took a short cloud name (``claude-sonnet``) for a local
+    # model and put it in front of a saved cloud placement (#2075 review).
+    if profile_cloud_flag(profile_name) is True:
         # Cloud profiles are handled by _apply_cloud_cli_overrides and
         # also by the existing cloud-backend construction path. This
         # override is for LOCAL profiles only — "run this model here".
@@ -2493,6 +2468,20 @@ def _build_profile(profile: str | None) -> str:
     return build_profile(profile)
 
 
+def _setup_outranks_local(cfg: Any | None, has_remote: bool) -> bool:
+    """The one test of whether a setup goes before any local profile Maxim picks for itself (#2075): a saved
+    large-lane placement in ``cfg``, or ``has_remote``, a remote URL on ANY tier (env, config.json or the peer.yml
+    fallback, as the projection resolves it). Read by :func:`_a_saved_setup_answers` (the restore) and
+    :func:`persisted_model_in_use` (what doctor reports)."""
+    return bool(has_remote or (cfg is not None and cfg.lanes.large.placement))
+
+
+def _a_saved_setup_answers(has_peer_config: bool) -> bool:
+    """:func:`_setup_outranks_local` on the config this projection read, for :func:`_restore_persisted_profile`."""
+    with _lane_env_lock:
+        return _setup_outranks_local(_lane_env_cfg, has_peer_config)
+
+
 def _restore_persisted_profile(has_peer_config: bool, logger: Any | None) -> None:
     """Restore persisted model preference (from --llm or maxim.run(model=...))
     when no explicit MAXIM_LLM_PROFILE is set for this session.
@@ -2508,13 +2497,84 @@ def _restore_persisted_profile(has_peer_config: bool, logger: Any | None) -> Non
     Called only from :func:`_apply_lane_config_to_env`, inside its lock. The restored value is state derived from
     the config of the moment, recorded like the lane projection's own writes (#1411): a box with a persisted model whose first build ran before a mesh setup would otherwise keep the local
     profile after the setup, and _apply_local_llm_override would clear the new leader URL.
+
+    A placement saved in config.json is skipped the same way (#2075): a cloud model set up after an earlier ``--llm``
+    must answer, so the remembered model does not outrank it either. ``--llm`` typed for a run still does.
     """
-    if not os.environ.get("MAXIM_LLM_PROFILE", "").strip() and not has_peer_config:
-        _persisted = _read_persisted_model()
-        if _persisted:
-            _project_env("MAXIM_LLM_PROFILE", _persisted)
-            if logger is not None:
-                logger.info("Restored persisted model preference: %s", _persisted)
+    if os.environ.get("MAXIM_LLM_PROFILE", "").strip() or has_peer_config:
+        return
+    _persisted = _read_persisted_model()
+    if not _persisted:
+        return
+    if _a_saved_setup_answers(has_peer_config):
+        if logger is not None:
+            logger.info("Persisted model preference %s not restored: a large-lane placement is saved", _persisted)
+        return
+    _project_env("MAXIM_LLM_PROFILE", _persisted)
+    if logger is not None:
+        logger.info("Restored persisted model preference: %s", _persisted)
+
+
+def _config_placements_read(logger_obj: Any | None) -> Any:
+    """The config ``_apply_config_placements`` applies, for the restore on the ``MAXIM_DISABLE_PEER_CONFIG`` path,
+    which reads none of its own: placements still apply there, so the remembered model must not outrank them
+    (#2075 delta review). None when it does not load, as placements then apply none."""
+    from maxim.exceptions import ConfigurationError
+    from maxim.runtime.config_loader import get_config
+
+    try:
+        return get_config()
+    except (ConfigurationError, OSError) as e:
+        if logger_obj is not None:
+            logger_obj.warning("config.json not read for the saved placements: %s", e)
+        return None
+
+
+def persisted_model_in_use(config: Any | None = None) -> str | None:
+    """The remembered ``--llm`` model when a router build would serve it, else None: none is restored when
+    config.json saves the large lane's placement (#2075) or a leader URL resolves (:func:`_restore_persisted_profile`).
+    Not asked here: the run's mode. In agentic mode on a GPU-less box the CPU default replaces it
+    (:func:`export_cpu_default_profile`), and doctor and ``--list-models`` cannot know the next run's mode.
+    For what ``maxim doctor`` and ``--list-models`` report; a ``MAXIM_LLM_PROFILE`` outranks it and is the caller's to
+    check. A config.json or peer.yml that does not load is reported by its own check, so the remembered model is
+    named then."""
+    from maxim.exceptions import ConfigurationError
+    from maxim.runtime.config_loader import load_config
+
+    persisted = _read_persisted_model()
+    if not persisted:
+        return None
+    try:
+        cfg = config if config is not None else load_config()
+        has_remote = _resolves_remote_routing(cfg)
+    except (ConfigurationError, OSError) as e:
+        logger.info("config.json or peer.yml not read while naming the remembered model: %s", e)
+        return persisted
+    return None if _setup_outranks_local(cfg, has_remote) else persisted
+
+
+def _peer_config_disabled() -> bool:
+    """``MAXIM_DISABLE_PEER_CONFIG`` is set: the projection routes no lane remote (no URL from env, config.json or
+    peer.yml). Config placements still apply (:func:`_config_placements_read`). Read by
+    :func:`_apply_lane_config_to_env_locked` and :func:`_resolves_remote_routing`."""
+    from maxim._offline import truthy
+
+    return truthy(os.environ.get("MAXIM_DISABLE_PEER_CONFIG"))
+
+
+def _resolves_remote_routing(cfg: Any) -> bool:
+    """What :func:`_apply_lane_config_to_env_locked` would return as ``has_remote``, read-only: False under
+    ``MAXIM_DISABLE_PEER_CONFIG`` (the projection routes no lane remote then), else a remote URL on any tier (env or
+    config.json) or, failing that, a peer.yml (the ``_project_peer_yml_fallback`` test). For
+    :func:`persisted_model_in_use`; raises what ``read_peer_config`` raises."""
+    from maxim.peer.config import read_peer_config
+    from maxim.runtime.config_loader import resolve_setting
+
+    if _peer_config_disabled():
+        return False
+    if any(resolve_setting(f"lanes.{tier}.remote_url", config=cfg)[0] for tier in ("large", "medium", "small")):
+        return True
+    return read_peer_config() is not None
 
 
 def _require_valid_user_profiles() -> None:
@@ -2755,20 +2815,9 @@ def build_primary_router(
     # route everything locally.
     _has_peer_config, _derived_at = _project_lane_env_for_build(logger, restore_persisted=not profile)
 
-    # ── Migration safety: pin existing leaders to pre-upgrade profile ──
-    # Before the tier table expands (planned P4a), any leader that was
-    # running on the OLD tier table's defaults gets its choice frozen
-    # to the persisted-model file so a subsequent `maxim peer restart`
-    # does NOT silently swap its model. See peer_leader_flexibility_plan
-    # F0.3 for the full rationale.
-    #
-    # This code path only fires on the FIRST startup on a machine that:
-    #   1. Has run Maxim before (util/ exists with content)
-    #   2. Has NO persisted model file (nothing was explicitly pinned)
-    #   3. Has NO explicit MAXIM_LLM_PROFILE in env (user didn't override)
-    #   4. Has NOT already run the pin (marker file absent)
-    # The marker file prevents repeat execution across future restarts.
-    _maybe_pin_pre_upgrade_profile(capabilities, logger, derived_at=_derived_at, profile=profile)
+    # The pre-upgrade pin (peer_leader_flexibility_plan F0.3) is dormant since 2026-12-30: it only records itself
+    # as spent (see its docstring for why it no longer pins).
+    _maybe_pin_pre_upgrade_profile()
 
     # Note: the old "reconcile --language-model with peer remote config"
     # block used to live here. It rewrote `--llm <local>` into

@@ -564,8 +564,7 @@ class TrackTargetTool(Tool):
                     "target_v": int(clamped_v),
                     "offset_u": round(offset_u, 1),
                     "offset_v": round(offset_v, 1),
-                    "is_person": target_info.get("is_person", False),
-                    "was_clamped": was_clamped,
+                    "was_clamped": was_clamped,  # not is_person: the result's private class, never logged (#2077)
                 },
             )
             return ToolResult(
