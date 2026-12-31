@@ -702,7 +702,7 @@ def operator_signals():
             )
 
     def detach(_signum, _frame):
-        _drop_output()
+        _drop_output(1, 2)
 
     def stay(_signum, _frame):
         """Not SIG_IGN, which the sim would inherit. A ``git push`` child shares the terminal and did stop: resume it."""
@@ -753,9 +753,9 @@ def operator_signals_held():
             signal.raise_signal(sig)
 
 
-def _drop_output() -> None:
+def _drop_output(*fds: int) -> None:
     """``/dev/null`` in place of a terminal or pipe that may be gone; a regular file (``nohup``, ``>``) is kept."""
-    for fd in (1, 2):
+    for fd in fds:
         with contextlib.suppress(OSError):  # a closed fd has nothing to replace
             if not stat.S_ISREG(os.fstat(fd).st_mode):
                 null = os.open(os.devnull, os.O_WRONLY)
@@ -768,7 +768,9 @@ def say(text: str, stream=None) -> None:
     try:
         print(text, file=stream or sys.stdout, flush=True)
     except OSError:
-        _drop_output()  # and the interpreter's last flush has somewhere to go
+        _drop_output(
+            2 if stream is sys.stderr else 1
+        )  # the other may still be read, and the interpreter's last flush has somewhere to go
 
 
 def tree_digests(session_dir: Path) -> dict[str, str]:
@@ -813,19 +815,16 @@ def spawn_phase(
     last_read = 0.0
     with console.open("wb") as out:
         cwd = REPO_ROOT if v.experiment_of(exp) == "63c" else None  # 63c's --sim-script path is repo-relative
-        if live is not None:
-            live["started"] = True  # before the spawn: a signal inside it leaves no gap
+        proc = None
         try:
-            proc = subprocess.Popen(
-                cmd, env=env, stdout=out, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, cwd=cwd,
-                start_new_session=True,  # the terminal's signals are the harness's to judge
-            )  # fmt: skip
-        except OSError:
-            if live is not None:
-                live.clear()  # nothing ran
-            raise
-        deadline = time.monotonic() + timeout_s
-        try:
+            with operator_signals_held():  # a stop during the spawn arrives here, where the finally ends the sim
+                proc = subprocess.Popen(
+                    cmd, env=env, stdout=out, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, cwd=cwd,
+                    start_new_session=True,  # the terminal's signals are the harness's to judge
+                )  # fmt: skip
+                if live is not None:
+                    live["started"] = True
+            deadline = time.monotonic() + timeout_s
             while proc.poll() is None:
                 if time.monotonic() > deadline:
                     timed_out = True
@@ -838,7 +837,8 @@ def spawn_phase(
                     last_read = time.monotonic()
                 time.sleep(POLL_S)
         finally:
-            stop_sim(proc)  # a timeout or an interrupted harness must not leave the sim (and its server) running
+            if proc is not None:
+                stop_sim(proc)  # a timeout or an interrupted harness must not leave the sim (and its server) running
     fields["end_ts"] = time.time()
     fields["returncode"] = proc.returncode
     fields["depends_on"] = _provenance.depends_on(home, before)
@@ -1591,6 +1591,7 @@ def _run_phases(
         row: dict = {**base, **stamps, "ts": time.time(), "provenance": provenance}
         problems: list[str] = []
         live: dict = {}
+        recorded = False
         try:
             if index == 2 and phase1_session and tree_digests(home / "sim_reports" / phase1_session) != phase1_source:
                 problems.append("phase 1's session changed before phase 3")
@@ -1624,7 +1625,19 @@ def _run_phases(
                 last = index == len(v.PROTOCOL[exp]["phases"]) - 1
                 if not problems and last and v.experiment_of(exp) in ("63", "63b", "63c") and sdir is not None:
                     problems += exp63_attempt_problems(exp, data_root, [phase1_session, sdir.name], smoke=smoke)
+            with operator_signals_held():  # inside the try, so no stop falls between the phase and its row
+                row["sim_started"] = bool(live)  # Exp 09b: a started attempt without its report bars every later one
+                if problems:
+                    row["status"] = "failed"
+                    row["reason"] = row.get("reason") or problems[0]
+                    row["complete_problems"] = problems
+                _provenance.stamp_harness_row(row, mock=mock)
+                assert row["record_kind"] == "harness_row"
+                recorded = True  # before the write: one that fails half way is not tried again
+                append_row(rows_file, row)
         except BaseException as exc:
+            if recorded:
+                raise
             # The attempt counts once its marker is pushed: an interrupted or crashed phase still writes its row.
             with operator_signals_held():  # from here on, not only for the write: one more press must not lose the row
                 reason = f"harness interrupted: {type(exc).__name__}: {exc}"[:500]
@@ -1636,14 +1649,6 @@ def _run_phases(
                 )
                 append_row(rows_file, _provenance.stamp_harness_row(row, mock=mock))
             raise
-        row["sim_started"] = bool(live)  # Exp 09b: a started attempt without its report bars every later one
-        if problems:
-            row["status"] = "failed"
-            row["reason"] = row.get("reason") or problems[0]
-            row["complete_problems"] = problems
-        _provenance.stamp_harness_row(row, mock=mock)
-        assert row["record_kind"] == "harness_row"
-        append_row(rows_file, row)
         name = v.PROTOCOL[exp]["phases"][index][0]
         say(f"  phase {index} ({name}): {row['status']}" + (f" — {problems}" if problems else ""))
         if problems:

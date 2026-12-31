@@ -428,9 +428,9 @@ def test_a_started_attempt_without_a_report_bars_the_next_one(tmp_path, monkeypa
 
     def edit(rows, data_dir):
         _fail(row["reason"])(rows[0])
-        for gone in ("files", "session_id", "sims"):
+        for gone in ("files", "session_id", "sims", "returncode"):
             rows[0].pop(gone)
-        rows[0]["sim_started"] = row["sim_started"]
+        rows[0].update({k: row[k] for k in ("sim_started", "returncode") if k in row})
 
     ordered, d = _two_attempts(tmp_path, monkeypatch, "09b", edit=edit)
     out = v.judge("09b", ordered, d)
@@ -447,6 +447,68 @@ def test_a_run_stopped_after_its_files_were_copied_bars_too(tmp_path, monkeypatc
 
     ordered, d = _two_attempts(tmp_path, monkeypatch, "09b", edit=edit)
     assert v.judge("09b", ordered, d)["within_campaign_leaks"] == [[ordered[0]["run_id"], 1, "unjudgeable"]]
+
+
+def test_a_sim_stopped_by_hand_bars_even_when_its_gates_pass(tmp_path, monkeypatch) -> None:
+    """``kill`` on the sim itself: it yields, saves its report and exits 4. Nothing else makes a sim yield."""
+
+    def edit(rows, data_dir):
+        _fail("SimRunFailed: exit 4")(rows[0])
+        path = data_dir / rows[0]["session_id"] / "report.json"
+        data = json.dumps({**json.loads(path.read_bytes()), "finish_reason": "yielded"}).encode()
+        path.write_bytes(data)
+        rows[0]["files"]["report.json"] = v.sha256_bytes(data)
+
+    ordered, d = _two_attempts(tmp_path, monkeypatch, "09b", edit=edit)
+    assert v.judge("09b", ordered, d)["within_campaign_leaks"] == [[ordered[0]["run_id"], 1, "unjudgeable"]]
+
+
+def test_a_row_with_a_return_code_had_a_sim() -> None:
+    assert not v._failed_phase_was_seen("09b", {"sim_started": False})
+    assert v._failed_phase_was_seen("09b", {"sim_started": False, "returncode": None})
+
+
+def test_a_stop_during_the_spawn_leaves_no_sim_running(tmp_path, monkeypatch) -> None:
+    import os
+    import signal
+    import subprocess
+
+    real, sims = subprocess.Popen, []
+
+    def spawn(_cmd, **_kw):
+        sims.append(real([sys.executable, "-c", "import time; time.sleep(60)"]))
+        os.kill(os.getpid(), signal.SIGTERM)
+        return sims[0]
+
+    monkeypatch.setattr(h.subprocess, "Popen", spawn)
+    live: dict = {}
+    with h.operator_signals(), pytest.raises(h.HarnessSignal):
+        h.spawn_phase(
+            "09b", 0, home=tmp_path, run_id="r" * 32, resume=None, gguf="g", timeout_s=60, read_served=None, live=live
+        )
+    try:
+        assert live == {"started": True} and sims[0].poll() is not None
+    finally:
+        sims[0].kill()
+        sims[0].wait()
+
+
+def test_a_stop_while_a_finished_attempts_row_is_written_does_not_lose_it(tmp_path, monkeypatch) -> None:
+    import os
+    import signal
+
+    real = h._provenance.stamp_harness_row
+
+    def stamp(row, **kw):
+        os.kill(os.getpid(), signal.SIGTERM)
+        return real(row, **kw)
+
+    monkeypatch.setattr(h._provenance, "stamp_harness_row", stamp)
+    monkeypatch.setattr(h._provenance, "evidence_out_path", lambda *a, **k: tmp_path / "rows.jsonl")
+    with pytest.raises(h.HarnessSignal):
+        h.main(["run", "--exp", "09b", "--mock"])
+    [line] = (tmp_path / "rows.jsonl").read_text().splitlines()  # one row, not a second from the error path
+    assert json.loads(line)["status"] == "ok"
 
 
 def test_one_more_press_while_the_row_is_built_does_not_lose_it(tmp_path, monkeypatch) -> None:
@@ -481,7 +543,7 @@ def test_a_closed_output_pipe_does_not_end_an_attempt(tmp_path, monkeypatch) -> 
 
         flush = write
 
-    monkeypatch.setattr(h, "_drop_output", lambda: None)  # this process keeps its own output
+    monkeypatch.setattr(h, "_drop_output", lambda *_fds: None)  # this process keeps its own output
     monkeypatch.setattr(h._provenance, "evidence_out_path", lambda *a, **k: tmp_path / "rows.jsonl")
     with monkeypatch.context() as m:
         m.setattr(sys, "stdout", Closed())
