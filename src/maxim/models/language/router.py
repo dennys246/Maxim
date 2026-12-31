@@ -717,7 +717,7 @@ class LLMRouter:
         )
         provider_type = self._provider_type(provider_cfg)
         never_set = _style_never_set(built, provider_cfg, self.cfg, provider_type)
-        if never_set:
+        if never_set and provider_type in _TORCH_TYPES:  # llama.cpp asks the model file instead (#2097)
             warn_style_never_set(_model_loaded(built, provider_type), built.prompt_style)
         return replace(built, prompt_style_omitted=never_set)
 
@@ -1532,7 +1532,10 @@ class LLMRouter:
                 provider_cfg = self._providers.get(provider_key, {})
                 kind, endpoint, served = "other", str(provider_cfg.get("base_url") or ""), ""
             chat_format, chat_format_source = None, "unknown"
-            if getattr(backend, "requires_prompt_formatting", True):  # the prompt _invoke_backend built (#2096)
+            if isinstance(backend, _LlamaCppBackend):  # the format it chose from the model file (#2097)
+                if backend.prompt_format is not None:
+                    chat_format, chat_format_source = backend.prompt_format.name, backend.prompt_format.source
+            elif getattr(backend, "requires_prompt_formatting", True):  # the prompt _invoke_backend built (#2096)
                 prompt_cfg = getattr(backend, "cfg", self.cfg)
                 chat_format = require_prompt_style(prompt_cfg.prompt_style, "the model's prompt style")
                 chat_format_source = "default" if prompt_cfg.prompt_style_omitted else "profile"
@@ -2083,14 +2086,15 @@ class LLMRouter:
         # Path A: backend wants pre-formatted prompt (legacy llama-cpp style)
         if getattr(backend, "requires_prompt_formatting", True):
             prompt_cfg = getattr(backend, "cfg", self.cfg)
-            stop = tuple(getattr(prompt_cfg, "stop", ("</s>",)))
-            prompt = _build_prompt(prompt_cfg, redacted_system, redacted_user)
-            text = backend.complete(
-                prompt,
-                max_tokens=max_tokens,
-                temperature=temperature,
-                stop=stop,
-            )
+            limits = {
+                "max_tokens": max_tokens,
+                "temperature": temperature,
+                "stop": tuple(getattr(prompt_cfg, "stop", ("</s>",))),
+            }
+            if isinstance(backend, _LlamaCppBackend):  # it picks the format, once the model file is known (#2097)
+                text = backend.complete_chat(redacted_system, redacted_user, **limits)
+            else:
+                text = backend.complete(_build_prompt(prompt_cfg, redacted_system, redacted_user), **limits)
             if text:
                 self._note_provider_success(provider_key, model=model_override or model, backend=backend)
             return text, None

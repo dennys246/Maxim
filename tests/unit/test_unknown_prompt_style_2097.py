@@ -12,6 +12,7 @@ import pytest
 
 from maxim.exceptions import CONFIG_REFUSALS, PromptStyleUnknown
 from maxim.models.language.config import _BUILTIN_PROFILES, LLMConfig, load_llm_config
+from maxim.models.language.llama_backend import _LlamaCppBackend
 from maxim.models.language.prompt_formats import _build_prompt, list_prompt_styles
 from maxim.models.language.profile_loader import _VALID_PROMPT_STYLES
 from maxim.models.language.router import LLMRouter
@@ -169,26 +170,34 @@ def style_warnings(monkeypatch, caplog):
     caplog.set_level(logging.WARNING)
 
     def build(cfg: LLMConfig) -> list[str]:
-        """The warnings a router gives when it builds each of its backends (no model is loaded)."""
+        """What a router finds with no style of its own when it builds each of its backends (no model is loaded): a
+        transformers model is warned about, and a llama.cpp one carries the mark that makes its file decide."""
         caplog.clear()
         router = LLMRouter(dataclasses.replace(cfg, enabled=True))
-        for key in router._providers:
-            router._get_backend_for_provider(key)
-        return [r.getMessage() for r in caplog.records if "No prompt_style is set" in r.getMessage()]
+        backends = [router._get_backend_for_provider(key) for key in router._providers]
+        said = [r.getMessage() for r in caplog.records if "No prompt_style is set" in r.getMessage()]
+        marked = [b.cfg for b in backends if isinstance(b, _LlamaCppBackend) and b.cfg.prompt_style_omitted]
+        assert not any(c.model_path in line for c in marked for line in said)  # never told it uses the default
+        return said + [f"{c.model_path} has no style, only {c.prompt_style!r} by default" for c in marked]
 
     return build
 
 
-def test_a_model_file_with_no_style_is_warned_about_once(llm_json, style_warnings) -> None:
-    llm_json({"profiles": {"mine": {"model_path": "/m/mine.gguf"}}})
+def test_a_transformers_model_with_no_style_is_warned_about_once(llm_json, style_warnings) -> None:
+    llm_json({"profiles": {"mine": {"backend": "pytorch", "model_base": "Org/A"}}})
     cfg = load_llm_config(profile_override="mine")
-    assert cfg.prompt_style == "mistral_instruct"  # unchanged: only the silence is gone
     (said,) = style_warnings(cfg)
-    assert "/m/mine.gguf" in said and "'mistral_instruct'" in said and "chatml" in said
+    assert "Org/A" in said and "'mistral_instruct'" in said and "chatml" in said
     assert style_warnings(cfg) == []
 
 
-def test_a_provider_with_its_own_file_and_no_style_is_warned_about(llm_json, style_warnings) -> None:
+def test_a_model_file_with_no_style_is_marked_for_its_backend(llm_json, style_warnings) -> None:
+    llm_json({"profiles": {"mine": {"model_path": "/m/mine.gguf"}}})
+    (said,) = style_warnings(load_llm_config(profile_override="mine"))
+    assert "/m/mine.gguf" in said
+
+
+def test_a_provider_with_its_own_file_and_no_style_is_marked_for_its_backend(llm_json, style_warnings) -> None:
     llm_json({"providers": {"own": {"type": "llama_cpp", "model_path": "/m/own.gguf"}}})
     (said,) = style_warnings(load_llm_config(profile_override=_profile("chatml")))
     assert "/m/own.gguf" in said and "'chatml'" in said
@@ -364,13 +373,11 @@ def test_a_style_chosen_later_ends_the_warning(llm_json, style_warnings) -> None
     assert style_warnings(dataclasses.replace(cfg, prompt_style="chatml")) == []
 
 
-def test_an_llm_agent_with_an_unknown_profile_is_warned_about(llm_json, style_warnings, caplog) -> None:
+def test_an_llm_agent_with_an_unknown_profile_lets_the_file_decide(llm_json) -> None:
     from maxim.agents.llm_agent import LLMAgent
 
-    LLMAgent(profile=_profile("chatml"))._get_llm_config()
-    assert "No prompt_style" not in caplog.text
-    assert LLMAgent(profile="mine", model_path="/m/mine.gguf")._get_llm_config().prompt_style == "mistral_instruct"
-    assert "/m/mine.gguf" in caplog.text and "profiles.yml" in caplog.text
+    assert not LLMAgent(profile=_profile("chatml"))._get_llm_config().prompt_style_omitted
+    assert LLMAgent(profile="mine", model_path="/m/mine.gguf")._get_llm_config().prompt_style_omitted
 
 
 def test_a_fallback_placement_keeps_the_omission(llm_json, style_warnings) -> None:
