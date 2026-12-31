@@ -29,8 +29,6 @@
   - A leader still read from the deprecated `peer.yml` (kept when a cloudflared config is present) now also stops
     `maxim doctor` and `maxim --list-models` naming the remembered model, as it already stopped the build using it.
     With `MAXIM_DISABLE_PEER_CONFIG` set they name it again, as the build then restores it.
-  - Still open: `maxim.run()` and the other Python entry points pass the remembered model, or their default, as
-    the run's model, so it still goes before a saved placement there.
 - **`placement_resolvable()` names the model that will run** (#2075, #2046): a local model that goes before a saved
   cloud placement or leader is reported as local, a cloud `llm.profile` with the cloud switched off as not ready,
   and a local profile as local whatever the cloud switch says. The Console app's setup seam reads it; nothing in

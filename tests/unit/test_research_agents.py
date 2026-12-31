@@ -342,6 +342,7 @@ class TestResearchResult:
                 duration_s=0.1,
                 turns=1,
                 total_actions=0,
+                language_model="",
             ),
         )
         monkeypatch.setattr(
@@ -377,7 +378,12 @@ class TestResearchProtocolWithNoPaper:
         monkeypatch.setattr(
             "maxim.simulation.orchestrator.start_simulation_mode",
             lambda **kwargs: SimpleNamespace(
-                finish_reason="completed", campaign_analysis={}, duration_s=0.1, turns=1, total_actions=1
+                finish_reason="completed",
+                campaign_analysis={},
+                duration_s=0.1,
+                turns=1,
+                total_actions=1,
+                language_model="",
             ),
         )
         result = start_research_mode(goal="no paper contract")

@@ -882,12 +882,13 @@ def test_a_stopped_result_skips_the_snapshot_while_the_aut_still_runs(_tail_run:
     tail.aut_introspector = MagicMock()
     from maxim.simulation.report import SimulationReport
 
-    report = SimulationReport(session_id="s")
+    report = SimulationReport(session_id="s", language_model="served")
     try:
         result = teardown.build_simulation_result(tail, report, "/tmp", 0.0, "yielded")
     finally:
         gate.set()
         aut.join(5.0)
+    assert result.language_model == "served"  # what Session.model names for a run called with no model (#2087)
     tail.aut_introspector.benchmark_snapshot.assert_not_called()
     assert result.subsystem_snapshot == {}
 
