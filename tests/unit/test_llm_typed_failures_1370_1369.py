@@ -537,6 +537,7 @@ def test_the_leaders_config_refusal_is_its_fix_not_a_down_peer(stream: bool) -> 
     assert type(excinfo.value) is BackendError
     assert "maxim doctor` on the leader" in excinfo.value.fix_hint
     assert log.call_args_list[0].args[0] == "leader_config_unloadable"
+    assert log.call_args_list[0].args[1] is excinfo.value  # the log carries the refusal's fix, not "restarting"
 
 
 def test_a_bool_or_negative_count_reads_as_unknown_not_as_a_number() -> None:

@@ -87,6 +87,7 @@ def test_stage2_names_the_leaders_config_refusal_in_its_detail():
         r = _probe_stage2_readiness("http://127.0.0.1:8080/v1", None, "mistral-7b")
     assert r.outcome == "inference_broken"
     assert "config.json does not load" in r.detail and "maxim doctor` on the leader" in r.detail
+    assert "HTTPServerError" not in r.detail
 
 
 def test_stage2_http_500_returns_inference_broken():
