@@ -2169,7 +2169,7 @@ def check_remote_admin() -> CheckResult:
             if isinstance(e, CONFIG_JSON_UNLOADABLE)
             else "proxy.allow_remote_update is malformed"
         )
-        status = "fail" if isinstance(e, CONFIG_JSON_UNLOADABLE) else "warn"  # the file: as its other rows say
+        status: Status = "fail" if isinstance(e, CONFIG_JSON_UNLOADABLE) else "warn"  # as its other rows say
         return CheckResult(name="Remote admin", status=status, message=f"{what}, so remote admin is refused ({e})")
     note = "; MAXIM_ALLOW_REMOTE_UPDATE is set and IGNORED (older leaders set it themselves)" if legacy else ""
     if value is True:
