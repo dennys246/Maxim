@@ -11,6 +11,7 @@ import json
 import random
 import re
 import sys
+import time
 from fractions import Fraction
 from pathlib import Path
 
@@ -364,7 +365,13 @@ def _split_log(cmd, env=None, **_k):
     return _Sim(0)
 
 
-@pytest.mark.parametrize("sim, says", [(lambda *a, **k: _Sim(), "timed out"), (_split_log, "the run log split")])
+@pytest.mark.parametrize("sim, says", [
+    (lambda *a, **k: _Sim(), "timed out"),
+    (_split_log, "the run log split"),
+    (lambda *a, **k: _Sim(-9), "the sim was killed"),
+    (lambda *a, **k: _Sim(143), "the sim was killed"),
+    (lambda *a, **k: _Sim(1), None),  # a crash of the sim's own bars nothing (the prereg says so)
+])  # fmt: skip
 def test_an_attempt_that_ended_unread_bars_the_next_one(tmp_path, monkeypatch, sim, says) -> None:
     """Owner, 2026-12-30: it commits no files, but its temporary log could be read before a retry. The row is the
     harness's own: what ``spawn_phase`` returns."""
@@ -374,7 +381,7 @@ def test_an_attempt_that_ended_unread_bars_the_next_one(tmp_path, monkeypatch, s
         sdir, report, fields, _log, _console, error = h.spawn_phase(
             "09b", 0, home=tmp_path, run_id="r" * 32, resume=None, gguf="g", timeout_s=-1, read_served=None
         )
-    assert sdir is None and report is None and error and fields["ended_unread"] == says
+    assert sdir is None and report is None and error and fields.get("ended_unread") == says
 
     def edit(rows, data_dir):
         _fail(error)(rows[0])
@@ -385,7 +392,56 @@ def test_an_attempt_that_ended_unread_bars_the_next_one(tmp_path, monkeypatch, s
     ordered, d = _two_attempts(tmp_path, monkeypatch, "09b", edit=edit)
     out = v.judge("09b", ordered, d)
     assert out["deciding_attempt"] == ordered[1]["run_id"]
-    assert out["within_campaign_leaks"] == [[ordered[0]["run_id"], 1, "unjudgeable"]]
+    assert out["within_campaign_leaks"] == ([[ordered[0]["run_id"], 1, "unjudgeable"]] if says else [])
+
+
+def test_a_run_stopped_after_its_files_were_copied_bars_too(tmp_path, monkeypatch) -> None:
+    """The owner's rule has no exception for gates that passed."""
+
+    def edit(rows, _data_dir):
+        _fail("harness interrupted: HarnessSignal: signal 15")(rows[0])
+        rows[0]["ended_unread"] = "stopped by hand"
+
+    ordered, d = _two_attempts(tmp_path, monkeypatch, "09b", edit=edit)
+    assert v.judge("09b", ordered, d)["within_campaign_leaks"] == [[ordered[0]["run_id"], 1, "unjudgeable"]]
+
+
+def test_one_more_press_while_the_row_is_built_does_not_lose_it(tmp_path, monkeypatch) -> None:
+    import os
+    import signal
+
+    def phase(exp, index, *, live, **_kw):
+        live["started"] = True
+        raise h.HarnessSignal("signal 15")
+
+    real = h._provenance.stamp_harness_row
+
+    def stamp(row, **kw):
+        os.kill(os.getpid(), signal.SIGTERM)
+        return real(row, **kw)
+
+    monkeypatch.setattr(h, "mock_phase", phase)
+    monkeypatch.setattr(h._provenance, "stamp_harness_row", stamp)
+    monkeypatch.setattr(h._provenance, "evidence_out_path", lambda *a, **k: tmp_path / "rows.jsonl")
+    with pytest.raises(h.HarnessSignal):
+        h.main(["run", "--exp", "09b", "--mock"])
+    assert json.loads((tmp_path / "rows.jsonl").read_text())["ended_unread"] == "stopped by hand"
+
+
+def test_a_closed_output_pipe_does_not_end_an_attempt(tmp_path, monkeypatch) -> None:
+    """``| tee`` dies with a Ctrl-C that reaches it; the attempt's marker is already on origin by then."""
+
+    class Closed:
+        def write(self, _text):
+            raise BrokenPipeError
+
+        flush = write
+
+    monkeypatch.setattr(h._provenance, "evidence_out_path", lambda *a, **k: tmp_path / "rows.jsonl")
+    with monkeypatch.context() as m:
+        m.setattr(sys, "stdout", Closed())
+        assert h.main(["run", "--exp", "09b", "--mock"]) == 0
+    assert json.loads((tmp_path / "rows.jsonl").read_text())["status"] == "ok"
 
 
 @pytest.mark.parametrize("started, stop, bars", [
@@ -427,7 +483,7 @@ live, got = {}, "returned"
 try:
     with h.operator_signals():
         *_rest, got = h.spawn_phase("09b", 0, home=h.Path(sys.argv[2]), run_id="r" * 32, resume=None, gguf="g",
-                                    timeout_s=2.0, read_served=None, live=live)
+                                    timeout_s=4.0, read_served=None, live=live)
         print("still able to print", flush=True)
 except h.HarnessSignal as exc:
     got = f"stopped: {exc}"
@@ -436,8 +492,11 @@ h.Path(sys.argv[3]).write_text(json.dumps({"got": got, "live": live}))
 
 
 @pytest.mark.parametrize("act, got", [
-    ("ctrl-c once", "timed out after 2s"),
-    ("close the terminal", "timed out after 2s"),
+    ("ctrl-c once", "timed out after 4s"),
+    ("ctrl-c held down", "timed out after 4s"),
+    ("ctrl-backslash", "timed out after 4s"),
+    ("ctrl-z", "timed out after 4s"),
+    ("close the terminal", "timed out after 4s"),
     ("ctrl-c twice", "stopped: signal 2, twice"),
 ])  # fmt: skip
 def test_a_run_on_a_real_terminal_is_not_stopped_by_accident(tmp_path, act, got) -> None:
@@ -464,11 +523,17 @@ def test_a_run_on_a_real_terminal_is_not_stopped_by_accident(tmp_path, act, got)
         if act == "close the terminal":
             os.close(master)
             master = None
+        elif act == "ctrl-z":
+            os.write(master, b"\x1a")
         else:
-            os.write(master, b"\x03")
-            while b"Ctrl-C again" not in seen:
+            os.write(master, b"\x1c" if act == "ctrl-backslash" else b"\x03")
+            while b"Press again" not in seen:
                 seen += os.read(master, 1024)
+            for _ in range(40 if act == "ctrl-c held down" else 0):  # a key repeat lasting longer than the gap
+                time.sleep(0.04)
+                os.write(master, b"\x03")
             if act == "ctrl-c twice":
+                time.sleep(h.STOP_GAP_S + 0.2)
                 os.write(master, b"\x03")
         proc.wait(timeout=30)
     finally:

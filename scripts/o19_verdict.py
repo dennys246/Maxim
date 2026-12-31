@@ -3102,9 +3102,9 @@ def _committed_phase(data_root: Path, row: dict) -> dict:
 def _failed_phase_was_seen(key: str, row: dict) -> bool:
     """Exp 09b (OWNER DECISION 1, 2026-12-30: strict): its one phase leaves an aborted attempt no ``ok`` phase, so the bar
     would never read one. A failed phase whose session files were committed was seen, and is read too; without its
-    report or its log it cannot be judged, which bars. So was one that timed out, was stopped by hand once its sim
-    ran, or whose run log split (owner, 2026-12-30): it may commit no files, but its temporary log could be read before
-    a retry."""
+    report or its log it cannot be judged, which bars. So was one the harness stamped ``ended_unread`` (it timed out,
+    was stopped by hand once its sim ran, or its run log split: owner, 2026-12-30): its temporary log could be read
+    before a retry, so it bars whatever it committed (:func:`_attempt_leak`)."""
     return experiment_of(key) == "09b" and (bool(_dict(row.get("files"))) or bool(row.get("ended_unread")))
 
 
@@ -3122,6 +3122,10 @@ def _attempt_leak(key: str, label: str, attempt_rows: list[dict], data_root: Pat
         prefix.append(row)
     if not prefix:
         return None
+    if experiment_of(key) == "09b" and (
+        ended := next((r["ended_unread"] for r in prefix if r.get("ended_unread")), None)
+    ):
+        return "unjudgeable", f"{label}: ended before it could be judged ({ended})"
     names = LEAK_GATES[experiment_of(key)].get(len(prefix))
     if names is None:
         return "unjudgeable", f"{label}: {len(prefix)} committed phases decide no known gate set (cannot be judged)"

@@ -73,11 +73,13 @@ The model file and the resolved chat format are also checked before the start ma
 read, and one that did not pass, or cannot be judged, bars every later attempt from supporting T3-9. Without this rule an operator could see a
 bad result in an aborted attempt and simply run again. Session files without the report or the run log cannot be judged,
 so they bar too: a run that dies after its files were copied can end the campaign. An attempt can also end with no files
-committed although its temporary log can be read. It bars as well when it hit the harness's time limit, was stopped by
-hand once the sim had started, or split its run log (**owner, 2026-12-30**): one hung or stopped run ends the campaign. So
-that this does not happen by accident, a closed terminal or a lost connection does not stop the run, and Ctrl-C must be
-pressed twice within 5 seconds. Not covered: a sim that crashes before its session is saved, and a finished session the
-harness refuses to copy because it names the machine. Those abort the attempt and bar nothing. An aborted attempt that names no files
+committed although its temporary log can be read. So it always bars when it hit the harness's time limit, was stopped by
+hand once the sim had started (the harness or the sim, a machine shutdown included), or split its run log (**owner,
+2026-12-30**): one hung or stopped run ends the campaign. A sim killed for want of memory looks the same and bars too. So
+that this does not happen by accident, a closed terminal, a lost connection or Ctrl-Z does not stop the run, and Ctrl-C
+must be pressed a second time, 1 to 5 seconds after the first. **Not covered:** these abort the attempt and bar nothing
+when no session files were committed: a sim that crashes or exits without its report, a harness that fails by itself (a
+full disk), and a finished session the harness refuses to copy because it names the machine. An aborted attempt that names no files
 must record an error of the harness's own; otherwise the judge refuses the campaign.
 
 ## Known before the run

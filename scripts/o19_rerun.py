@@ -656,47 +656,99 @@ class HarnessSignal(BaseException):
     and stops its sim."""
 
 
-def _raise_signal(signum, _frame):
-    raise HarnessSignal(f"signal {signum}")
-
-
+STOP_GAP_S = 1.0
 STOP_CONFIRM_S = 5.0
+SIM_KILLED = frozenset(n for sig in (1, 2, 3, 9, 15) for n in (-sig, 128 + sig))  # HUP, INT, QUIT, KILL, TERM
+
+
+def _operator_signal_set() -> set:
+    import signal  # noqa: PLC0415
+
+    return {signal.SIGTERM, signal.SIGINT, signal.SIGQUIT, signal.SIGHUP, signal.SIGTSTP}
 
 
 @contextlib.contextmanager
 def operator_signals():
-    """A run is hard to stop by accident (owner, 2026-12-30: a run stopped by hand can end its campaign). ``kill``
-    (SIGTERM) stops it. Ctrl-C stops it when pressed twice within :data:`STOP_CONFIRM_S`; once only warns, and once it is
-    stopping each press counts. A closed terminal or a lost connection (SIGHUP) stops nothing: the terminal the harness
-    can no longer write to is replaced by ``/dev/null``, since a failed print would stop the run after all. The sim has
-    its own session (:func:`spawn_phase`), so the terminal signals neither reach it."""
+    """A run is hard to stop by accident (owner, 2026-12-30: a run stopped by hand can end its campaign).
+
+    - ``kill`` (SIGTERM) stops it.
+    - Ctrl-C or Ctrl-\\ stops it on a second press, :data:`STOP_GAP_S` to :data:`STOP_CONFIRM_S` after the last one. The
+      first only warns, and a key held down is one press. Once it is stopping, one press more counts (``stop_sim``
+      escalates to SIGKILL).
+    - Ctrl-Z does nothing: a suspended harness would run into its own time limit.
+    - A closed terminal or a lost connection (SIGHUP) stops nothing: ``/dev/null`` replaces the terminal it can no
+      longer write to.
+
+    The sim has its own session (:func:`spawn_phase`), so the terminal's signals never reach it."""
     import signal  # noqa: PLC0415
 
-    pressed = [float("-inf")]
+    last, stopping = float("-inf"), False
+
+    def stop(signum, _frame):
+        nonlocal stopping
+        stopping = True
+        raise HarnessSignal(f"signal {signum}")
 
     def confirm(signum, _frame):
+        nonlocal last, stopping
         now = time.monotonic()
-        if now - pressed[0] <= STOP_CONFIRM_S:
-            pressed[0] = float("inf")  # stopping: every later press raises too (stop_sim escalates to SIGKILL)
+        gap, last = now - last, now
+        if gap < STOP_GAP_S:
+            return
+        if stopping or gap <= STOP_CONFIRM_S:
+            stopping = True
             raise HarnessSignal(f"signal {signum}, twice")
-        pressed[0] = now
         with contextlib.suppress(OSError):  # never print(): it is not re-entrant, and the terminal may be gone
-            os.write(2, b"\nStill running. Ctrl-C again within 5 s stops the run, which can end its campaign.\n")
+            os.write(2, b"\nStill running. Press again after 1 to 5 s to stop the run, which can end its campaign.\n")
 
     def detach(_signum, _frame):
         for fd in (1, 2):
-            if not stat.S_ISREG(os.fstat(fd).st_mode):
-                null = os.open(os.devnull, os.O_WRONLY)
-                os.dup2(null, fd)
-                os.close(null)
+            with contextlib.suppress(OSError):  # a closed fd: say() bears what cannot be written
+                if not stat.S_ISREG(os.fstat(fd).st_mode):
+                    null = os.open(os.devnull, os.O_WRONLY)
+                    os.dup2(null, fd)
+                    os.close(null)
 
-    handlers = {signal.SIGTERM: _raise_signal, signal.SIGINT: confirm, signal.SIGHUP: detach}
+    def stay(_signum, _frame):
+        """Not SIG_IGN, which the sim would inherit."""
+
+    handlers = {
+        signal.SIGTERM: stop,
+        signal.SIGINT: confirm,
+        signal.SIGQUIT: confirm,
+        signal.SIGHUP: detach,
+        signal.SIGTSTP: stay,
+    }
     saved = {sig: signal.signal(sig, handler) for sig, handler in handlers.items()}
     try:
         yield
     finally:
         for sig, handler in saved.items():
             signal.signal(sig, handler)  # a test process must get its own back
+
+
+@contextlib.contextmanager
+def operator_signals_held():
+    """The operator's signals wait until this ends, then arrive, so a row is never lost or torn (#1031). Held by the
+    handlers, not by ``pthread_sigmask``: that blocks one thread, and a signal any other thread takes still runs its
+    Python handler in this one."""
+    import signal  # noqa: PLC0415
+
+    held: list[int] = []
+    saved = {sig: signal.signal(sig, lambda signum, _frame: held.append(signum)) for sig in _operator_signal_set()}
+    try:
+        yield
+    finally:
+        for sig, handler in saved.items():
+            signal.signal(sig, handler)
+        for sig in dict.fromkeys(held):
+            signal.raise_signal(sig)
+
+
+def say(text: str) -> None:
+    """Print a line of a running attempt. A reader that is gone (a closed pipe) must not end the attempt."""
+    with contextlib.suppress(OSError):
+        print(text, flush=True)
 
 
 def tree_digests(session_dir: Path) -> dict[str, str]:
@@ -769,6 +821,8 @@ def spawn_phase(
     if Path(f"{run_log}.1").exists():
         fields["ended_unread"] = "the run log split"
         return None, None, fields, run_log, console, "the run log rotated (MAXIM_LOG_FILE_MAX_BYTES ignored)"
+    if proc.returncode in SIM_KILLED:
+        fields["ended_unread"] = "the sim was killed"  # by hand like the harness, or by the machine: not told apart
     try:
         session_dir, report = _provenance.spawn_evidence(home, run_id, before, returncode=proc.returncode)
     except _provenance.SimRunFailed as exc:
@@ -1243,22 +1297,14 @@ def exp63_attempt_problems(exp: str, data_root: Path, sessions: list, *, smoke: 
 
 
 def append_row(rows_file: Path, row: dict) -> None:
-    """Append one row, with the operator's signals blocked for the write (#1031): a signal mid-write used to lose the row or
-    leave a torn JSON line, which a later attempt's within-campaign check cannot read. A signal that arrives while
-    blocked is delivered right after, so the harness still unwinds through its normal path."""
-    import signal  # noqa: PLC0415
-
+    """Append one row, with the operator's signals held for the write (#1031): a signal mid-write used to lose the row
+    or leave a torn JSON line, which a later attempt's within-campaign check cannot read. A signal that arrives
+    meanwhile is delivered right after, so the harness still unwinds through its normal path."""
     rows_file.parent.mkdir(parents=True, exist_ok=True)
-    blocked = {signal.SIGTERM, signal.SIGINT, signal.SIGHUP}
-    previous = signal.pthread_sigmask(signal.SIG_BLOCK, blocked) if hasattr(signal, "pthread_sigmask") else None
-    try:
-        with rows_file.open("a", encoding="utf-8") as f:
-            f.write(json.dumps(row, sort_keys=True) + "\n")
-            f.flush()
-            os.fsync(f.fileno())
-    finally:
-        if previous is not None:
-            signal.pthread_sigmask(signal.SIG_SETMASK, previous)
+    with operator_signals_held(), rows_file.open("a", encoding="utf-8") as f:
+        f.write(json.dumps(row, sort_keys=True) + "\n")
+        f.flush()
+        os.fsync(f.fileno())
 
 
 def check_not_settled(exp: str) -> None:
@@ -1509,7 +1555,7 @@ def _run_phases(
     args, exp, mock, rows_file, provenance, run_id, k, home, gguf, read_served, marker, stamps, *, smoke=False
 ) -> int:
     data_root = rows_file.parent
-    print(f"attempt {k} of Exp {exp}: run {run_id}, marker {marker}, rows {rows_file}")
+    say(f"attempt {k} of Exp {exp}: run {run_id}, marker {marker}, rows {rows_file}")
     phase1_session: str | None = None
     phase1_source: dict[str, str] = {}
     phase1_stores: set[str] = set()
@@ -1554,12 +1600,13 @@ def _run_phases(
                     problems += exp63_attempt_problems(exp, data_root, [phase1_session, sdir.name], smoke=smoke)
         except BaseException as exc:
             # The attempt counts once its marker is pushed: an interrupted or crashed phase still writes its row.
-            reason = f"harness interrupted: {type(exc).__name__}: {exc}"[:500]
-            problems.append(reason)
-            if live and isinstance(exc, (HarnessSignal, KeyboardInterrupt)):
-                row["ended_unread"] = "stopped by hand"  # its files, if it got that far, are still read
-            row.update({"status": "failed", "reason": reason, "complete_problems": problems})
-            append_row(rows_file, _provenance.stamp_harness_row(row, mock=mock))
+            with operator_signals_held():  # from here on, not only for the write: one more press must not lose the row
+                reason = f"harness interrupted: {type(exc).__name__}: {exc}"[:500]
+                problems.append(reason)
+                if live and isinstance(exc, (HarnessSignal, KeyboardInterrupt)):
+                    row["ended_unread"] = "stopped by hand"
+                row.update({"status": "failed", "reason": reason, "complete_problems": problems})
+                append_row(rows_file, _provenance.stamp_harness_row(row, mock=mock))
             raise
         if problems:
             row["status"] = "failed"
@@ -1569,11 +1616,11 @@ def _run_phases(
         assert row["record_kind"] == "harness_row"
         append_row(rows_file, row)
         name = v.PROTOCOL[exp]["phases"][index][0]
-        print(f"  phase {index} ({name}): {row['status']}" + (f" — {problems}" if problems else ""))
+        say(f"  phase {index} ({name}): {row['status']}" + (f" — {problems}" if problems else ""))
         if problems:
             return 1
     if not mock and not smoke:
-        print(
+        say(
             "Next: commit the rows file and the copied sessions to main (a merge-committed data PR); keep the rig here."
         )
     return 0

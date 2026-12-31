@@ -1169,7 +1169,7 @@ def test_the_row_records_the_env_actually_passed(monkeypatch, tmp_path) -> None:
 def test_the_harness_restores_the_signal_handlers(mock_attempt) -> None:
     import signal
 
-    before = {sig: signal.getsignal(sig) for sig in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP)}
+    before = {sig: signal.getsignal(sig) for sig in h._operator_signal_set()}
     mock_attempt("09")
     assert {sig: signal.getsignal(sig) for sig in before} == before
 
@@ -3207,8 +3207,7 @@ def test_a_signal_during_the_marker_push_unwinds_cleanly(tmp_path, monkeypatch, 
 
     def _push(*a, **k):
         # The handlers must already be installed WHEN the push runs (a real SIGTERM here used to kill the harness).
-        assert signal.getsignal(signal.SIGTERM) is h._raise_signal
-        for sig in (signal.SIGINT, signal.SIGHUP):  # one Ctrl-C or a closed terminal must not leave a rowless marker
+        for sig in h._operator_signal_set():  # one Ctrl-C or a closed terminal must not leave a rowless marker
             assert signal.getsignal(sig).__qualname__.startswith("operator_signals.")
         raise h.HarnessSignal("signal 15")
 
@@ -3242,21 +3241,29 @@ def test_an_interrupted_push_that_never_landed_declares_nothing(tmp_path, monkey
     assert deleted and deleted[0][3] == h.marker_ref("63", 1, "rid")[len("refs/tags/") :]
 
 
-def test_a_row_write_blocks_the_harness_signals(tmp_path, monkeypatch) -> None:
-    """#1031 bullet 2: the operator's signals are blocked while a row is written, so a phase's row is never lost or torn."""
+def test_a_row_write_holds_the_operators_signals(tmp_path, monkeypatch) -> None:
+    """#1031 bullet 2: a signal during a row's write waits for it, whichever thread takes it (another thread here, as
+    ``pthread_sigmask`` on this one would not have stopped its handler), so the row is never lost or torn."""
     import signal
+    import threading
 
-    seen = []
-    real_fsync = h.os.fsync
+    real_fsync, came = h.os.fsync, []
 
     def _fsync(fd):
-        seen.append(signal.pthread_sigmask(signal.SIG_BLOCK, []))
+        taker = threading.Thread(target=signal.raise_signal, args=(signal.SIGTERM,))
+        taker.start()
+        taker.join()
+        assert came == []
         return real_fsync(fd)
 
     monkeypatch.setattr(h.os, "fsync", _fsync)
-    h.append_row(tmp_path / "rows.jsonl", {"a": 1})
-    assert {signal.SIGTERM, signal.SIGINT, signal.SIGHUP} <= set(seen[0])
-    assert signal.SIGTERM not in signal.pthread_sigmask(signal.SIG_BLOCK, [])
+    before = signal.signal(signal.SIGTERM, lambda signum, _frame: came.append(signum))
+    try:
+        h.append_row(tmp_path / "rows.jsonl", {"a": 1})
+    finally:
+        signal.signal(signal.SIGTERM, before)
+    assert json.loads((tmp_path / "rows.jsonl").read_text()) == {"a": 1} and came == [signal.SIGTERM]
+    assert {signal.SIGTERM, signal.SIGINT, signal.SIGQUIT, signal.SIGHUP} <= h._operator_signal_set()
 
 
 # ── Exp 63b (docs/experiments/exp63b_carried_recall_prereg.md): the mock runs the REAL seams, only the LLM stubbed ──

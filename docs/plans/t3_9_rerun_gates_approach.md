@@ -114,8 +114,8 @@ explains it. A failed row that names no files needs such an error too.
 phases. `09b` has one phase, so a failed attempt has none and is never read: the bar would do nothing. For
 `09b`, the judge reads the gates of any failed attempt that committed session files. One that did not pass, or cannot be
 judged (no report or no log among them), bars every later attempt. So does one that timed out, was
-stopped by hand once its sim ran, or whose run log split: the harness may copy no files then, and stamps the row
-`ended_unread` (owner, 2026-12-30). `o19_rerun.py::operator_signals` keeps a run from being stopped by accident.
+stopped by hand once its sim ran, or whose run log split: the harness stamps the row `ended_unread`, and the judge
+bars on that whatever was copied (owner, 2026-12-30). `o19_rerun.py::operator_signals` keeps a run from being stopped by accident.
 
 **The FAIL reading (OWNER DECISION 2 in the prereg, 2026-12-30).** The judge computes `mechanism` or `stimulus` beside a FAIL and the
 gate compares it. Only `mechanism` supports BROKEN; no check ties the ledger's token to it (outstanding M44).
@@ -135,7 +135,8 @@ asks `_marker_landed` first.
 - **R4.** A row edited before landing can still turn a finished attempt into an abort: by an invented harness error, by an
   edit to a field no other file confirms (`served_model`, the harness's code tree), or by an edit to the names of its
   session or files. While the row still names files, a failed or unreadable gate bars later attempts all the same. With
-  all its files struck out and an invented error, it passes as a plain abort. The edited attempt never supports T3-9.
+  all its files struck out and an invented error, or with `ended_unread` deleted from a row that names none, it passes as
+  a plain abort. The edited attempt never supports T3-9.
 - **R5.** For other campaigns, an executed commit that writes schema 5 skips G3. `09b` closes this for itself.
 - **R6.** C4″ does not cover clock skew, or a schema number that differs from the executed code. If such an attempt
   decides, the gate refuses it and `09b` is closed for good.
