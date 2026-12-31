@@ -7,4 +7,5 @@
   - `MAXIM_LLM_PROMPT_STYLE` still overrides the file, now with a warning when they differ. `LLMAgent` reads it too.
   - Phi-4 is no longer taken for ChatML, in Maxim's own process or on a server it starts.
   - Llama 2 and Llama 3 prompts could start with two start tokens, which lowers reply quality. They now start with one.
+  - `LLMAgent.switch_model` no longer hangs forever.
   - A simulation report names the format that was really used.

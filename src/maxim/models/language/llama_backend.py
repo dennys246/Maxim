@@ -53,7 +53,7 @@ class _LlamaCppBackend:
         self._lock = threading.Lock()
         self.requires_prompt_formatting = True
         self.prompt_format: PromptFormat | None = None  # decided when the model file is known (#2097)
-        self._format_refusal: PromptStyleUnknown | None = None  # remembered, so later calls fail fast
+        self._format_refusal: PromptStyleUnknown | None = None  # remembered until unload(), so later calls fail fast
         # A missing model this backend may not download (#1343): asked once, then every later call fails fast.
         self._download_refused = False
         self._security_refusal: BaseException | None = None  # a remembered SECURITY_REFUSALS refusal (#1315 item 10b)
@@ -261,8 +261,9 @@ class _LlamaCppBackend:
             return ""
 
     def unload(self) -> None:
-        """Unload the model to free memory."""
+        """Unload the model to free memory. The next load reads the file's chat format again."""
         with self._lock:
+            self._format_refusal = None
             if self._llm is not None:
                 del self._llm
                 self._llm = None

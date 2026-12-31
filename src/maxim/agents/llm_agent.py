@@ -147,7 +147,7 @@ class LLMAgent(Agent):
             )
 
         self._backend: _LlamaCppBackend | None = None
-        self._backend_lock = threading.Lock()
+        self._backend_lock = threading.RLock()  # switch_model holds it and calls _get_backend, which takes it again
         self._llm_config: LLMConfig | None = None
 
         # Conversation history for multi-turn support

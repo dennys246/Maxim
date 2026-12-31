@@ -284,6 +284,7 @@ class LLMRouter:
     # Read by wait_ready/is_ready/_get_backend_for_provider; a class default so a router built without __init__
     # (LLMRouter.__new__, as some tests and stand-ins do) reads as not unloaded (#1657).
     _unloaded: bool = False
+    _warmup_refusal: PromptStyleUnknown | None = None  # a config the warmed model refused (#2097); same reason
 
     def __init__(
         self,
@@ -315,7 +316,6 @@ class LLMRouter:
         self._closed = False
         self._ready_event = threading.Event()  # Set when warmup completes
         self._warmup_failed = False
-        self._warmup_refusal: PromptStyleUnknown | None = None  # a config the warmed model refused (#2097)
         self._drain_constraint = drain_constraint
         self._auto_drain_callback = auto_drain_callback
         self._pending_auto_drains: list[tuple[str, str]] = []
@@ -2493,7 +2493,7 @@ class LLMRouter:
             if time.monotonic() >= end:
                 warn("LLM wait_ready timed out after %.1fs", timeout)
                 return False
-        if self._warmup_refusal is not None and not self._unloaded:
+        if self._warmup_refusal is not None:
             raise self._warmup_refusal.with_traceback(None)
         return not self._warmup_failed and not self._unloaded
 

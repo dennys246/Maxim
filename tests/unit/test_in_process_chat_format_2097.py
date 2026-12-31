@@ -7,6 +7,7 @@ model itself is a fake.
 from __future__ import annotations
 
 import logging
+import threading
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -311,6 +312,64 @@ def test_a_style_set_by_hand_reaches_an_llm_agent(tmp_path, monkeypatch) -> None
     assert agent.generate("USR", system_prompt="SYS") == "reply"
 
 
+def test_an_llm_agent_puts_the_hand_set_style_first_and_sends_its_stop_words(tmp_path, monkeypatch) -> None:
+    from maxim.agents import llm_agent
+
+    monkeypatch.setenv("MAXIM_LLM_PROMPT_STYLE", "vicuna")
+    path = str(write_gguf(tmp_path / "m.gguf", DEEPSEEK))
+    for agent_class in (llm_agent.LLMAgent, llm_agent.ChatLLMAgent):
+        agent = agent_class(profile="qwen2.5-14b-instruct", model_path=path)  # a ChatML profile
+        agent.generate("USR", system_prompt="SYS")
+        sent = agent._backend._llm.sent[-1]
+        assert text_of(sent) == "<s>SYS\n\nUSER: USR\nASSISTANT:"
+        assert sent.stop == ["<|im_end|>", "<|endoftext|>"]  # the profile's own
+
+
+def test_an_llm_agent_can_switch_its_model(tmp_path) -> None:
+    """It hung: ``switch_model`` held a lock that ``_get_backend`` takes again."""
+    from maxim.agents.llm_agent import LLMAgent
+
+    agent = LLMAgent(profile="mine", model_path=str(write_gguf(tmp_path / "a.gguf", None)))
+    with pytest.raises(ChatFormatRefused):
+        agent.generate("USR")
+    done: list[bool] = []
+    path = str(write_gguf(tmp_path / "b.gguf", DEEPSEEK))
+    switch = threading.Thread(target=lambda: done.append(agent.switch_model(model_path=path)), daemon=True)
+    switch.start()
+    switch.join(timeout=10)
+    assert done == [True]
+    assert agent.generate("USR", system_prompt="SYS") == "reply"
+
+
+def test_a_hand_set_style_is_not_reported_as_unset(tmp_path, monkeypatch, caplog) -> None:
+    monkeypatch.setattr("maxim.models.language.prompt_formats._warned_models", set())
+    entry = {"type": "pytorch", "model_base": "Org/A"}
+    router = LLMRouter(LLMConfig(enabled=True, prompt_style="vicuna"))
+    assert router._build_provider_config(entry).prompt_style_omitted and "Org/A" in caplog.text
+    caplog.clear()
+    monkeypatch.setenv("MAXIM_LLM_PROMPT_STYLE", "vicuna")
+    monkeypatch.setattr("maxim.models.language.prompt_formats._warned_models", set())
+    assert not router._build_provider_config(entry).prompt_style_omitted and caplog.text == ""
+
+
+def test_an_unloaded_router_is_not_ready_rather_than_refused(tmp_path) -> None:
+    router = _router(write_gguf(tmp_path / "m.gguf", None), prompt_style_omitted=True)
+    router.warmup()
+    router._ready_event.wait(10)
+    router.unload()
+    assert router.wait_ready(timeout=1) is False
+
+
+def test_server_mode_gives_the_refusal_as_its_reason(tmp_path, monkeypatch) -> None:
+    """Not an exit: a leader stays up, so its peers can give it another model."""
+    from maxim import cli
+
+    router = _router(write_gguf(tmp_path / "m.gguf", None), prompt_style_omitted=True)
+    monkeypatch.setattr("maxim.runtime.lane_backends.build_primary_router", lambda **_k: (router, None))
+    reason = cli._start_server_llm(logging.getLogger("test"))
+    assert reason and "no chat template" in reason and "Set MAXIM_LLM_PROMPT_STYLE" in reason
+
+
 def test_a_run_that_waits_for_its_model_is_refused(tmp_path, caplog) -> None:
     router = _router(write_gguf(tmp_path / "m.gguf", None), prompt_style_omitted=True)
     assert router.warmup()
@@ -330,6 +389,9 @@ def test_a_refusal_is_remembered(tmp_path, monkeypatch) -> None:
         with pytest.raises(ChatFormatRefused):
             backend.warmup()
     assert len(read) == 1
+    write_gguf(tmp_path / "m.gguf", DEEPSEEK)
+    backend.unload()
+    assert backend.warmup()  # the file was replaced, and unloading forgets the refusal
 
 
 def test_a_worker_says_how_to_fix_it(tmp_path, caplog) -> None:
