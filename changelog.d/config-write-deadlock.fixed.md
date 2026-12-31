@@ -19,5 +19,7 @@
     written to the key file), every config write refuses with `PeerYmlMigrationUnavailable` (the CLI prints its fix)
     and writes nothing, the Console's mesh and cloud setup included, so it can no longer end the migration for good;
     a config read warns, writes nothing, and the next read or write tries again.
-  - The Console's mesh and cloud setup write their key file only once the config write is certain to be attempted:
-    a refused setup no longer leaves a key file behind or overwrites the one the current config names.
+  - The Console's mesh and cloud setup and `maxim peer connect` write their key file only once the config write is
+    certain to be attempted: a refused setup no longer leaves a key file behind or overwrites the one the current
+    config names (which handed a new leader's key to the old one). `peer connect` also writes peer.yml only after
+    config.json, and prints a refusal instead of a traceback.

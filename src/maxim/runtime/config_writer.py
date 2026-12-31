@@ -8,7 +8,8 @@ the caller gate below.
 
 The IM2 caller gate in ``.github/workflows/test.yml`` enumerates the
 sanctioned callers of ``write_config`` / ``write_migration_seed`` /
-``mutate_config`` / ``set_field``: the operator-explicit config verbs
+``_commit_locked`` / ``mutate_config`` / ``set_field`` / ``unset_field`` /
+``save_leader`` / ``downgrade_config`` / ``restore_preserved``: the operator-explicit config verbs
 (``config_cli``, ``peer/cli``), the loader's peer.yml migration
 (``write_migration_seed`` only), plus, test-side, each suite that exercises a real
 ``config set`` → ``load_config`` round trip. Test files are listed
@@ -82,8 +83,9 @@ logger = logging.getLogger(__name__)
 
 
 def _lock_path_for(target: Path) -> str:
-    """Return the FileLock path co-located with the config file: beside its REAL path, so every spelling of the file
-    (a symlinked dir or file) shares one lock file and one held-lock key (``config_loader._config_lock_key``)."""
+    """Return the FileLock path for the config file: beside the name a write replaces (its directory's real path plus
+    its own name, ``config_loader._config_lock_key``), so spellings through a symlinked directory share one lock file
+    and one held-lock key, and a symlinked ``config.json``'s lock never lands in its target's directory."""
     return _config_lock_key(target) + ".lock"
 
 

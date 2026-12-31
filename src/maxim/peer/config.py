@@ -53,7 +53,8 @@ class PeerConfig:
 
 
 def read_peer_config() -> PeerConfig | None:
-    """Load the peer config, or None if missing / malformed / unreadable."""
+    """Load the peer config, or None if missing / malformed / unreadable (``OSError``). An unreadable config DIRECTORY
+    still raises ``ConfigDirUnreadable`` (#1403), and a peer.yml that is not UTF-8 raises ``UnicodeDecodeError``."""
     try:
         return read_peer_config_or_raise()
     except OSError:
@@ -252,6 +253,7 @@ __all__ = [
     "PeerConfig",
     "peer_config_path",
     "read_peer_config",
+    "read_peer_config_or_raise",
     "write_peer_config",
     "delete_peer_config",
     "apply_peer_config_to_env",

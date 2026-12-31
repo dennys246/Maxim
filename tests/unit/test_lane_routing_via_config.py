@@ -717,6 +717,121 @@ class TestTheMigrationFollowsTheWriterLock:
         assert "✗ failed to write config" in capsys.readouterr().err
         assert not config_path().exists()
 
+    def test_the_migration_never_targets_another_file(self, fake_home, tmp_path):
+        """The migration is peer.yml into the canonical config.json only: a read of another, absent file neither
+        migrates into it nor marks the canonical migration done, so the canonical create still refuses."""
+        from maxim.exceptions import ConfigurationError
+        from maxim.runtime import config_writer as cw
+
+        _write_peer_yml(fake_home)
+        other = tmp_path / "elsewhere" / "config.json"
+        other.parent.mkdir()
+        assert load_config(other) == MaximConfig()
+        assert not other.exists()
+        with pytest.raises(ConfigurationError, match="peer.yml is still to be migrated"):
+            cw.write_config(MaximConfig(), explicit=frozenset())
+        assert not config_path().exists()
+        cfg = load_config()
+        assert cfg.role == "peer" and cfg.lanes.large.remote_url == "http://leader.example.com/v1"
+
+    def test_a_refused_peer_connect_keeps_the_key_the_config_names(self, fake_home):
+        """``maxim peer connect`` writes its key file only once the config write passes every refusal."""
+        import json
+
+        from maxim.exceptions import ConfigurationError
+        from maxim.peer.cli import _write_lane_to_config_json
+        from maxim.runtime.config_loader import CONFIG_FORMAT_VERSION
+
+        target = config_path()
+        target.parent.mkdir(parents=True, exist_ok=True)
+        major, minor = (int(p) for p in CONFIG_FORMAT_VERSION.split(".")[:2])
+        target.write_text(json.dumps({"_format_version": f"{major}.{minor + 1}", "role": "solo"}))  # refused: newer
+        key_file = target.parent / "api_key"
+        key_file.write_text("old-key\n")
+        with pytest.raises(ConfigurationError):
+            _write_lane_to_config_json("http://leader.example.com/v1", "new-key", None, False)
+        assert key_file.read_text() == "old-key\n"
+
+        target.unlink()
+        _write_lane_to_config_json("http://leader.example.com/v1", "new-key", None, False)
+        assert key_file.read_text() == "new-key\n"
+        assert load_config().lanes.large.remote_api_key_ref == str(key_file)
+
+    def test_a_refused_peer_connect_command_changes_nothing(self, fake_home, capsys):
+        """``maxim peer connect`` writes config.json first: a refused write prints the refusal, exits 2 and leaves
+        peer.yml and the key file the current config names as they were."""
+        import json
+
+        from maxim.peer.cli import run_peer_connect_subcommand
+        from maxim.runtime.config_loader import CONFIG_FORMAT_VERSION
+
+        _write_peer_yml(fake_home, url="http://old.example.com/v1", key="sk-old")
+        peer_yml = fake_home / "maxim" / "peer.yml"
+        before = peer_yml.read_text()
+        target = config_path()
+        target.parent.mkdir(parents=True, exist_ok=True)
+        major, minor = (int(p) for p in CONFIG_FORMAT_VERSION.split(".")[:2])
+        target.write_text(json.dumps({"_format_version": f"{major}.{minor + 1}", "role": "solo"}))  # refused: newer
+        key_file = target.parent / "api_key"
+        key_file.write_text("old-key\n")
+        rc = run_peer_connect_subcommand(["connect", "http://new.example.com/v1", "--key", "n" * 32, "--skip-test"])
+        assert rc == 2
+        assert "✗ " in capsys.readouterr().err
+        assert peer_yml.read_text() == before
+        assert key_file.read_text() == "old-key\n"
+
+    def test_before_write_runs_after_the_commits_own_refusals(self, fake_home):
+        """``before_write`` (a setup verb's key file) never runs when ``_commit_locked`` itself refuses: after a
+        refusal under the lock, or on a create while the migration is owed."""
+        from maxim.exceptions import ConfigLockHeld, ConfigurationError
+        from maxim.runtime import config_writer as cw
+        from maxim.runtime.config_loader import _config_lock_key, _config_locks_held
+
+        ran = []
+        target = config_path()
+        target.parent.mkdir(parents=True, exist_ok=True)
+        with cw._config_file_lock(target):
+            _config_locks_held.refused = {_config_lock_key(target)}
+            with pytest.raises(ConfigLockHeld):
+                cw._commit_locked(target, {}, carries_migration=True, before_write=lambda: ran.append("refused"))
+        _write_peer_yml(fake_home)
+        with cw._config_file_lock(target):
+            with pytest.raises(ConfigurationError, match="peer.yml is still to be migrated"):
+                cw._commit_locked(target, {}, carries_migration=False, before_write=lambda: ran.append("owed"))
+        assert ran == []
+        assert not target.exists()
+
+    def test_the_lenient_peer_yml_reader_reads_an_unreadable_file_as_absent(self, fake_home):
+        """Only the migration check reads peer.yml strictly; every other caller (doctor, the lane projection,
+        ``peer status``) keeps ``read_peer_config``'s None for a file it cannot read."""
+        from maxim.peer.config import read_peer_config, read_peer_config_or_raise
+
+        _write_peer_yml(fake_home)
+        peer_yml = fake_home / "maxim" / "peer.yml"
+        peer_yml.chmod(0)
+        try:
+            assert read_peer_config() is None
+            with pytest.raises(PermissionError):
+                read_peer_config_or_raise()
+        finally:
+            peer_yml.chmod(0o600)
+
+    def test_a_leader_with_an_unreadable_stale_peer_yml_still_writes(self, fake_home):
+        """On a leader (cloudflared config present) the migration never applies, so an unreadable stale peer.yml
+        must not refuse its config writes: the leader check runs before peer.yml is read."""
+        from maxim.runtime import config_writer as cw
+
+        _write_peer_yml(fake_home)
+        _write_cloudflared(fake_home)
+        peer_yml = fake_home / "maxim" / "peer.yml"
+        peer_yml.chmod(0)
+        try:
+            cw.set_field("llm.n_ctx", "6144")
+        finally:
+            peer_yml.chmod(0o600)
+        cfg = load_config()
+        assert cfg.llm.n_ctx == 6144 and cfg.role is None
+
     def test_an_unreadable_peer_yml_refuses_a_write_and_warns_a_read(self, fake_home, caplog):
         """Owner decision 2026-12-30: a peer.yml that exists but cannot be read is a migration owed and not doable,
         never "no peer.yml": a write refuses (naming peer.yml and the fix) and writes nothing; a read warns."""

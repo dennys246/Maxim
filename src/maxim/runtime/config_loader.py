@@ -2076,16 +2076,31 @@ def _peer_yml_owed(target: Path) -> Any:
     global _migration_attempted
     if _migration_attempted:
         return
+    if _config_lock_key(target) != _config_lock_key(config_path()):
+        # The migration is peer.yml → the canonical config.json only: another file never owes it, and reading or
+        # writing one says nothing about the canonical one (no flag).
+        return
 
     from maxim.utils.paths import config_file_present
 
     if config_file_present(target):
         # Not applicable — config.json already exists. Set the flag so
-        # we don't repeatedly stat the file on every load_config call;
-        # only for the canonical file, since another present config file
-        # says nothing about the canonical one's migration.
-        if _config_lock_key(target) == _config_lock_key(config_path()):
-            _migration_attempted = True
+        # we don't repeatedly stat the file on every load_config call.
+        _migration_attempted = True
+        return
+
+    # Cloudflared check (preserves leader case), BEFORE peer.yml is read: on a leader the migration never
+    # applies, so a stale peer.yml it cannot read must not refuse its config writes.
+    # (It handles an unreadable candidate itself, like role detection's rank 4; a failure here is a defect, never
+    # "not a leader".)
+    from maxim.runtime.role import _cloudflared_config_exists
+
+    if _cloudflared_config_exists() is not None:
+        logger.debug(
+            "config: cloudflared config present (a leader); "
+            "skipping the peer.yml auto-migration (preserves leader case per IM5 fold)."
+        )
+        _migration_attempted = True  # definitive — leader case
         return
 
     # Read peer.yml; bail if absent (an in-repo import: a failure is a defect, never "not applicable")
@@ -2106,20 +2121,6 @@ def _peer_yml_owed(target: Path) -> Any:
     if peer is None:
         _migration_attempted = True  # not applicable
         return
-
-    # Cloudflared check (preserves leader case)
-    try:
-        from maxim.runtime.role import _cloudflared_config_exists
-
-        if _cloudflared_config_exists() is not None:
-            logger.debug(
-                "config: peer.yml present but cloudflared config also present; "
-                "skipping auto-migration (preserves leader case per IM5 fold)."
-            )
-            _migration_attempted = True  # definitive — leader case
-            return
-    except Exception:
-        pass
 
     return peer
 
@@ -2192,8 +2193,8 @@ def _maybe_migrate_from_peer_yml(target: Path) -> None:
         write_migration_seed(target)
     except PeerYmlMigrationUnavailable as e:
         logger.warning(
-            "config: the peer.yml migration could not be prepared (%s); peer.yml stays the active routing source "
-            "(compat read) until the next config read or write migrates it.",
+            "config: the peer.yml migration could not be prepared (%s); config.json is not written, and the next "
+            "config read or write tries again.",
             e,
         )
     except OSError as e:

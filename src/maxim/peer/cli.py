@@ -11,6 +11,7 @@ import getpass
 import sys
 from collections.abc import Sequence
 
+from maxim.exceptions import ConfigurationError
 from maxim.peer.config import (
     PeerConfig,
     delete_peer_config,
@@ -289,9 +290,18 @@ def _cmd_connect(argv: list[str]) -> int:
     # AND peer.yml (deprecated compat through 1.x, retired in 2.0). The
     # dual-write keeps shell scripts and hand-greps that still expect
     # peer.yml working during the deprecation window.
+    # config.json first: a refused write (a newer file, a migration that cannot be prepared) leaves peer.yml and
+    # the key file as they were.
     cfg = PeerConfig(url=url, api_key=key, model=model, is_cloud=is_cloud)
+    try:
+        config_json_path = _write_lane_to_config_json(url, key, model, is_cloud)
+    except ConfigurationError as e:
+        print(f"✗ {e}", file=sys.stderr)
+        fix = getattr(e, "fix_hint", None)
+        if fix:
+            print(f"  → {fix}", file=sys.stderr)
+        return 2
     peer_path = write_peer_config(cfg)
-    config_json_path = _write_lane_to_config_json(url, key, model, is_cloud)
 
     # New URL: drop any cached probe outcomes so the next startup re-probes
     # the freshly-configured leader instead of trusting a stale entry from
@@ -329,13 +339,15 @@ def _write_lane_to_config_json(url: str, key: str, model: str | None, is_cloud: 
     from maxim.runtime.config_writer import save_leader
     from maxim.utils.atomic_io import atomic_write_secret
 
-    # Write the API key to a mode-0600 file alongside config.json
+    # The API key goes to a mode-0600 file alongside config.json, written only once every refusal of the config
+    # write has passed (``before_write``): a refused connect never overwrites the key the current config names.
     api_key_path = config_path().parent / "api_key"
     api_key_path.parent.mkdir(parents=True, exist_ok=True)
-    atomic_write_secret(str(api_key_path), key.strip() + "\n")
 
     # Write the lane fields via the canonical writer module, which also clears an earlier cloud choice
-    written = save_leader(url, str(api_key_path), model)
+    written = save_leader(
+        url, str(api_key_path), model, before_write=lambda: atomic_write_secret(str(api_key_path), key.strip() + "\n")
+    )
     # Post-implementation Executor I5 fold: do NOT flip cloud.enabled
     # based on the peer-connect ``--cloud`` flag.
     #
