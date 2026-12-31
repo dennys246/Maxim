@@ -734,7 +734,7 @@ class TestTheMigrationFollowsTheWriterLock:
         cfg = load_config()
         assert cfg.role == "peer" and cfg.lanes.large.remote_url == "http://leader.example.com/v1"
 
-    def test_a_refused_peer_connect_keeps_the_key_the_config_names(self, fake_home):
+    def test_a_refused_peer_connect_writes_nothing(self, fake_home):
         """``maxim peer connect`` writes its key file only once the config write passes every refusal."""
         import json
 
@@ -747,10 +747,10 @@ class TestTheMigrationFollowsTheWriterLock:
         major, minor = (int(p) for p in CONFIG_FORMAT_VERSION.split(".")[:2])
         target.write_text(json.dumps({"_format_version": f"{major}.{minor + 1}", "role": "solo"}))  # refused: newer
         key_file = target.parent / "api_key"
-        key_file.write_text("old-key\n")
+        key_file.write_text("existing-key\n")
         with pytest.raises(ConfigurationError):
             _write_lane_to_config_json("http://leader.example.com/v1", "new-key", None, False)
-        assert key_file.read_text() == "old-key\n"
+        assert key_file.read_text() == "existing-key\n"
 
         target.unlink()
         _write_lane_to_config_json("http://leader.example.com/v1", "new-key", None, False)
@@ -759,7 +759,7 @@ class TestTheMigrationFollowsTheWriterLock:
 
     def test_a_refused_peer_connect_command_changes_nothing(self, fake_home, capsys):
         """``maxim peer connect`` writes config.json first: a refused write prints the refusal, exits 2 and leaves
-        peer.yml and the key file the current config names as they were."""
+        peer.yml and the key file as they were."""
         import json
 
         from maxim.peer.cli import run_peer_connect_subcommand
@@ -773,12 +773,12 @@ class TestTheMigrationFollowsTheWriterLock:
         major, minor = (int(p) for p in CONFIG_FORMAT_VERSION.split(".")[:2])
         target.write_text(json.dumps({"_format_version": f"{major}.{minor + 1}", "role": "solo"}))  # refused: newer
         key_file = target.parent / "api_key"
-        key_file.write_text("old-key\n")
+        key_file.write_text("existing-key\n")
         rc = run_peer_connect_subcommand(["connect", "http://new.example.com/v1", "--key", "n" * 32, "--skip-test"])
         assert rc == 2
         assert "✗ " in capsys.readouterr().err
         assert peer_yml.read_text() == before
-        assert key_file.read_text() == "old-key\n"
+        assert key_file.read_text() == "existing-key\n"
 
     def test_before_write_runs_after_the_commits_own_refusals(self, fake_home):
         """``before_write`` (a setup verb's key file) never runs when ``_commit_locked`` itself refuses: after a
@@ -832,6 +832,19 @@ class TestTheMigrationFollowsTheWriterLock:
         cfg = load_config()
         assert cfg.llm.n_ctx == 6144 and cfg.role is None
 
+    def test_a_peer_yml_that_is_not_utf8_refuses_a_write(self, fake_home):
+        """A peer.yml that cannot be decoded cannot be read either (owner ruling 2026-12-30): a write refuses and
+        writes nothing, never ending the migration unread."""
+        from maxim.exceptions import PeerYmlMigrationUnavailable
+        from maxim.runtime import config_writer as cw
+
+        peer_dir = fake_home / "maxim"
+        peer_dir.mkdir(parents=True, exist_ok=True)
+        (peer_dir / "peer.yml").write_bytes(b"url: \xff\xfe\napi_key: k\n")
+        with pytest.raises(PeerYmlMigrationUnavailable, match="peer.yml exists but cannot be read"):
+            cw.set_field("llm.n_ctx", "6144")
+        assert not config_path().exists()
+
     def test_an_unreadable_peer_yml_refuses_a_write_and_warns_a_read(self, fake_home, caplog):
         """Owner decision 2026-12-30: a peer.yml that exists but cannot be read is a migration owed and not doable,
         never "no peer.yml": a write refuses (naming peer.yml and the fix) and writes nothing; a read warns."""
@@ -859,8 +872,8 @@ class TestTheMigrationFollowsTheWriterLock:
 
     @pytest.mark.parametrize("verb", ["mesh", "cloud"])
     def test_a_refused_setup_writes_no_key_file(self, fake_home, verb):
-        """The setup verbs write their key file only once every refusal has passed: a refused setup leaves no new
-        key file and never overwrites the one the current config names."""
+        """The setup verbs write their key file only once every refusal has passed: a refused setup writes
+        nothing (validate before mutate)."""
         import json
 
         from maxim.exceptions import ConfigurationError
@@ -872,13 +885,13 @@ class TestTheMigrationFollowsTheWriterLock:
         major, minor = (int(p) for p in CONFIG_FORMAT_VERSION.split(".")[:2])
         target.write_text(json.dumps({"_format_version": f"{major}.{minor + 1}", "role": "solo"}))  # refused: newer
         existing = target.parent / "mesh_leader_api_key"
-        existing.write_text("old-key")
+        existing.write_text("existing-key")
         with pytest.raises(ConfigurationError):
             if verb == "mesh":
                 cw.apply_mesh_setup("http://leader.example.com", "new-key")
             else:
                 cw.apply_cloud_setup("anthropic", "claude-sonnet", "new-key")
-        assert existing.read_text() == "old-key"
+        assert existing.read_text() == "existing-key"
         assert not (target.parent / "cloud_anthropic_api_key").exists()
 
     def test_an_accepted_setup_writes_its_key_file(self, fake_home):

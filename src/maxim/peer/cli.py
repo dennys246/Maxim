@@ -340,7 +340,7 @@ def _write_lane_to_config_json(url: str, key: str, model: str | None, is_cloud: 
     from maxim.utils.atomic_io import atomic_write_secret
 
     # The API key goes to a mode-0600 file alongside config.json, written only once every refusal of the config
-    # write has passed (``before_write``): a refused connect never overwrites the key the current config names.
+    # write has passed (``before_write``): a refused connect writes nothing.
     api_key_path = config_path().parent / "api_key"
     api_key_path.parent.mkdir(parents=True, exist_ok=True)
 

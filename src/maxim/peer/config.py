@@ -63,7 +63,8 @@ def read_peer_config() -> PeerConfig | None:
 
 def read_peer_config_or_raise() -> PeerConfig | None:
     """Load the peer config, or None if missing / malformed; a peer.yml that exists but cannot be read raises its
-    ``OSError`` (the peer.yml → config.json migration must not read it as absent)."""
+    ``OSError`` (or ``UnicodeDecodeError`` when it is not UTF-8): the peer.yml → config.json migration must not read it
+    as absent."""
     from maxim.utils.paths import config_file_present
 
     path = peer_config_path()

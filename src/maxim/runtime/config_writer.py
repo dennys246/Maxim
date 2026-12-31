@@ -138,7 +138,7 @@ def _commit_locked(
     leader would end the migration for good.
 
     ``before_write`` (a setup verb's key file) runs after every refusal, immediately before the config write, so a
-    refused write leaves no key file behind and never overwrites the one the current config names.
+    refused write writes nothing at all (validate before mutate).
     """
     if _config_lock_key(target) in getattr(_config_locks_held, "refused", ()):
         raise ConfigLockHeld(
