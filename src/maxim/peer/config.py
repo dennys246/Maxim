@@ -53,16 +53,22 @@ class PeerConfig:
 
 
 def read_peer_config() -> PeerConfig | None:
-    """Load the peer config, or None if missing / malformed."""
+    """Load the peer config, or None if missing / malformed / unreadable."""
+    try:
+        return read_peer_config_or_raise()
+    except OSError:
+        return None
+
+
+def read_peer_config_or_raise() -> PeerConfig | None:
+    """Load the peer config, or None if missing / malformed; a peer.yml that exists but cannot be read raises its
+    ``OSError`` (the peer.yml → config.json migration must not read it as absent)."""
     from maxim.utils.paths import config_file_present
 
     path = peer_config_path()
     if not config_file_present(path):  # an unreadable config dir raises, never reads as "no peer.yml" (#1403)
         return None
-    try:
-        content = path.read_text()
-    except OSError:
-        return None
+    content = path.read_text()
     fields: dict[str, str] = {}
     for line in content.splitlines():
         stripped = line.strip()

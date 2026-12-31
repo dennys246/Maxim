@@ -2088,14 +2088,17 @@ def _peer_yml_owed(target: Path) -> Any:
             _migration_attempted = True
         return
 
-    # Read peer.yml; bail if absent
+    # Read peer.yml; bail if absent (an in-repo import: a failure is a defect, never "not applicable")
+    from maxim.peer.config import read_peer_config_or_raise
+
     try:
-        from maxim.peer.config import read_peer_config
-    except Exception:
-        _migration_attempted = True  # not applicable
-        return
-    try:
-        peer = read_peer_config()
+        peer = read_peer_config_or_raise()
+    except OSError as e:
+        # Owed but unreadable (owner decision 2026-12-30): a write refuses, never ends the migration unread.
+        raise PeerYmlMigrationUnavailable(
+            "peer.yml exists but cannot be read for the peer.yml → config.json migration: "
+            f"{e.strerror or type(e).__name__}"
+        ) from e
     except Exception as e:
         logger.debug("config: peer.yml read failed during migration check: %s", e)
         _migration_attempted = True  # not applicable
@@ -2180,12 +2183,12 @@ def _maybe_migrate_from_peer_yml(target: Path) -> None:
     tried again by the next config read or write; the caller's read still produces a valid config. Reached while
     this thread holds the config lock it raises :class:`ConfigLockHeld` (``config_writer._config_file_lock``).
     """
-    if _peer_yml_owed(target) is None:
-        return
     # Local import to avoid the writer module pulling load_config back into a cycle at module-init time.
     from maxim.runtime.config_writer import write_migration_seed
 
     try:
+        if _peer_yml_owed(target) is None:  # inside the try: an unreadable peer.yml warns on a read
+            return
         write_migration_seed(target)
     except PeerYmlMigrationUnavailable as e:
         logger.warning(
@@ -2339,7 +2342,8 @@ def _config_lock_key(target: Path) -> str:
 
 def _config_lock_held(target: Path) -> bool:
     """Whether the current thread holds ``target``'s config file lock."""
-    return _config_lock_key(target) in getattr(_config_locks_held, "paths", ())
+    held = getattr(_config_locks_held, "paths", None)
+    return bool(held) and _config_lock_key(target) in held  # no realpath on the hot read path when nothing is held
 
 
 def _refuse_under_config_lock(target: Path, message: str) -> NoReturn:

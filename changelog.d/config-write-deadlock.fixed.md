@@ -15,6 +15,9 @@
   - `maxim config edit` on a machine with an unmigrated `peer.yml` creates `config.json` with the migration instead of
     an empty skeleton that ended it for good, and `config_writer.write_config` refuses to create the file while the
     migration is owed (so does `restore_preserved`).
-  - When the migration is owed but cannot be prepared (its API key cannot be written to the key file), a config write
-    refuses with `PeerYmlMigrationUnavailable` (the CLI prints its fix) and writes nothing, so it can no longer end the migration for good; a
-    config read warns, writes nothing, and the next read or write tries again.
+  - When the migration is owed but cannot be prepared (`peer.yml` exists but cannot be read, or its API key cannot be
+    written to the key file), every config write refuses with `PeerYmlMigrationUnavailable` (the CLI prints its fix)
+    and writes nothing, the Console's mesh and cloud setup included, so it can no longer end the migration for good;
+    a config read warns, writes nothing, and the next read or write tries again.
+  - The Console's mesh and cloud setup write their key file only once the config write is certain to be attempted:
+    a refused setup no longer leaves a key file behind or overwrites the one the current config names.

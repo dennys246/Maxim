@@ -674,6 +674,7 @@ class TestTheMigrationFollowsTheWriterLock:
         other.parent.mkdir()
         other.write_text('{"_format_version": "1.0"}')
         cw.write_config(MaximConfig(), explicit=frozenset(), path=other)
+        cw.set_field("llm.n_ctx", "6144", path=other)
         load_config(other)
         _write_peer_yml(fake_home)
         cfg = load_config()
@@ -715,6 +716,63 @@ class TestTheMigrationFollowsTheWriterLock:
         assert run_config_subcommand(["edit"]) == 1
         assert "✗ failed to write config" in capsys.readouterr().err
         assert not config_path().exists()
+
+    def test_an_unreadable_peer_yml_refuses_a_write_and_warns_a_read(self, fake_home, caplog):
+        """Owner decision 2026-12-30: a peer.yml that exists but cannot be read is a migration owed and not doable,
+        never "no peer.yml": a write refuses (naming peer.yml and the fix) and writes nothing; a read warns."""
+        from maxim.exceptions import PeerYmlMigrationUnavailable
+        from maxim.runtime import config_writer as cw
+
+        _write_peer_yml(fake_home)
+        peer_yml = fake_home / "maxim" / "peer.yml"
+        peer_yml.chmod(0)
+        try:
+            with pytest.raises(PeerYmlMigrationUnavailable, match="peer.yml exists but cannot be read") as raised:
+                cw.set_field("llm.n_ctx", "6144")
+            assert "peer.yml readable" in raised.value.fix_hint
+            assert str(fake_home) not in str(raised.value)
+            assert not config_path().exists()
+            with caplog.at_level(logging.WARNING, logger="maxim.runtime.config_loader"):
+                assert load_config() == MaximConfig()
+            assert any("could not be prepared" in r.getMessage() for r in caplog.records)
+            assert not config_path().exists()
+        finally:
+            peer_yml.chmod(0o600)
+        cw.set_field("llm.n_ctx", "6144")
+        cfg = load_config()
+        assert cfg.role == "peer" and cfg.llm.n_ctx == 6144
+
+    @pytest.mark.parametrize("verb", ["mesh", "cloud"])
+    def test_a_refused_setup_writes_no_key_file(self, fake_home, verb):
+        """The setup verbs write their key file only once every refusal has passed: a refused setup leaves no new
+        key file and never overwrites the one the current config names."""
+        import json
+
+        from maxim.exceptions import ConfigurationError
+        from maxim.runtime import config_writer as cw
+        from maxim.runtime.config_loader import CONFIG_FORMAT_VERSION
+
+        target = config_path()
+        target.parent.mkdir(parents=True, exist_ok=True)
+        major, minor = (int(p) for p in CONFIG_FORMAT_VERSION.split(".")[:2])
+        target.write_text(json.dumps({"_format_version": f"{major}.{minor + 1}", "role": "solo"}))  # refused: newer
+        existing = target.parent / "mesh_leader_api_key"
+        existing.write_text("old-key")
+        with pytest.raises(ConfigurationError):
+            if verb == "mesh":
+                cw.apply_mesh_setup("http://leader.example.com", "new-key")
+            else:
+                cw.apply_cloud_setup("anthropic", "claude-sonnet", "new-key")
+        assert existing.read_text() == "old-key"
+        assert not (target.parent / "cloud_anthropic_api_key").exists()
+
+    def test_an_accepted_setup_writes_its_key_file(self, fake_home):
+        """The staged key write still happens on the accepted path, and the config names it."""
+        from maxim.runtime import config_writer as cw
+
+        secret, _ = cw.apply_mesh_setup("http://leader.example.com", "new-key")
+        assert secret.read_text().strip() == "new-key"
+        assert load_config().lanes.large.remote_api_key_ref == str(secret)
 
     def test_a_write_refuses_when_the_owed_migration_cannot_be_prepared(self, fake_home, monkeypatch, caplog):
         """Owner decision 2026-12-30: the peer.yml key cannot be written, so the migration cannot be prepared; a
