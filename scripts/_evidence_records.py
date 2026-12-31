@@ -1391,7 +1391,7 @@ def judge_o19(rec: dict, rows: list[dict], data_rel: str, j: Judgement, ctx: Ctx
 
 
 def _campaign_git(repo: Repo, *args: str) -> bytes:
-    """git's stdout with replace refs off (a local graft can hide a version); any failure is a :class:`GateError`."""
+    """git's stdout with replace refs and grafts off (either can hide a version); any failure is a :class:`GateError`."""
     with _lint_git.no_replace_refs():  # also when called outside the gate, which already sets it
         out = subprocess.run(["git", *args], cwd=repo.root, capture_output=True, env=child_env())
     if out.returncode != 0:

@@ -793,6 +793,7 @@ SIM_RECORD_KEYS = frozenset(
      "aut_model_attribution", "serving_captured", "window_started_total", "aut_agent_id",
      "aut_model_attribution_reasons", "run_evidence", "semantic_components", "aut_turn"}
 )  # fmt: skip
+SIM_RECORD_TOP = ("record_kind", "finish_reason", "ts")  # the report's own fields; the rest are its provenance's
 SIM_RECORD_ROLE_SUFFIXES = ("_profile", "_router_n_ctx", "_budget_n_ctx", "_router_serial")
 # A cue's logged ``t`` is rounded to 0.01 s and taken a little before the reflex reads its own clock, so two cues can be
 # closer for the reflex than the log says. Only cues clear of the cooldown by this much are counted.
@@ -817,7 +818,7 @@ def _sim_record_problems(row: dict, report: dict, name: str) -> list[str]:
     if missing := sorted(wanted - set(sims[0])):
         p.append(f"09b {name}: the row's sim record lacks {missing}")
     own = {k: x for k, x in sims[0].items() if k not in ("session_id", "report_found")}
-    differ = sorted(k for k, x in own.items() if _plain(prov[k] if k in prov else report.get(k)) != _plain(x))
+    differ = sorted(k for k, x in own.items() if _plain((report if k in SIM_RECORD_TOP else prov).get(k)) != _plain(x))
     if differ:
         p.append(f"09b {name}: the row's sim record is not the report's on {differ}")
     return p
@@ -825,8 +826,8 @@ def _sim_record_problems(row: dict, report: dict, name: str) -> list[str]:
 
 def exp09b_edited_row_problems(exp: str, row: dict, report: object) -> list[str]:
     """What only an edit of the row explains: the harness writes these fields itself, from the protocol or from the
-    report it hashed, so a mismatch is never a way a run falls short. ``served_model`` is not among them: the harness
-    read it from the server, and nothing else holds it (residual R4)."""
+    report it hashed, so a mismatch is never a way a run falls short. ``served_model`` and the harness's code tree are
+    not among them: no other file confirms them, and a real run can differ there (residual R4)."""
     name, index = PROTOCOL[exp]["phases"][row["phase_index"]][0], row["phase_index"]
     if not isinstance(report, dict):
         return []  # nothing to compare with: the attempt cannot be judged (_committed_phase)
@@ -874,8 +875,8 @@ def _positive(x) -> bool:
 def exp09b_failed_row_problems(exp: str, row: dict, data_root: Path) -> None:
     """A failed 09b row must show why it failed: its copied files are the bytes it names, and from them the attempt is
     incomplete, or the row records a harness error. Else :class:`Refusal`: a finished attempt is not set aside by
-    relabelling its row, nor by editing what the harness copied into it. What stays possible is residual R4: an invented
-    harness error, or an edited ``served_model``."""
+    relabelling its row, nor by editing the run's record, command or environment in it. Other edits still can (residual
+    R4), and none of them lets a later attempt support T3-9 unless the row's files are struck out too."""
     session, files = row.get("session_id"), _dict(row.get("files"))
     recorded = [x for x in _list(row.get("complete_problems")) if isinstance(x, str)]
     harness_error = any(not _JUDGE_PROBLEM.match(x) for x in recorded)
@@ -895,11 +896,14 @@ def exp09b_failed_row_problems(exp: str, row: dict, data_root: Path) -> None:
     try:
         report = json.loads(read_copied(data_root / session, "report.json"))
         edited = exp09b_edited_row_problems(exp, row, report)
-        incomplete = complete_problems(exp, row["phase_index"], row, report, session, set())
     except _UNJUDGEABLE:
         return  # no complete run either
     if edited:
         raise Refusal(f"phase {row.get('phase_index')}: its row was edited: {edited}")
+    try:
+        incomplete = complete_problems(exp, row["phase_index"], row, report, session, set())
+    except _UNJUDGEABLE:
+        return
     if incomplete:
         return
     raise Refusal(f"phase {row.get('phase_index')} is recorded as failed, but its files show a complete run")

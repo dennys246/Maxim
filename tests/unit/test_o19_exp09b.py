@@ -109,13 +109,14 @@ def test_the_judges_copy_of_the_reflexes_is_the_bodys() -> None:
 def test_the_judges_list_of_a_rows_sim_record_is_the_harnesss() -> None:
     P = h._provenance
     assert v.SIM_RECORD_KEYS == {"session_id", "report_found", *P._EVIDENCE_TOP, *P._EVIDENCE_PROVENANCE}
+    assert v.SIM_RECORD_TOP == P._EVIDENCE_TOP
     assert v.SIM_RECORD_ROLE_SUFFIXES == P._EVIDENCE_ROLE_SUFFIXES
 
 
 def test_every_reason_of_the_judges_own_is_known_as_one() -> None:
     """A reason whose start is not recognised would read as a harness error and excuse a relabelled row."""
     starts = []
-    for f in (v.complete_problems, v.exp09b_problems, v.exp63c_serving_problems):
+    for f in (v.complete_problems, v._sim_record_problems, v.exp09b_problems, v.exp63c_serving_problems):
         for node in ast.walk(ast.parse(inspect.getsource(f))):
             if isinstance(node, ast.JoinedStr) and isinstance(node.values[0], ast.Constant):
                 first = node.values[0].value
@@ -246,6 +247,16 @@ def test_an_edited_row_never_sets_a_finished_attempt_aside(tmp_path, monkeypatch
     rows, d = _campaign(tmp_path, monkeypatch, row=row)
     with pytest.raises(v.Refusal, match="its row was edited"):
         _judged(rows, d)
+
+
+def test_a_report_field_named_like_a_provenance_one_is_no_edit(tmp_path, monkeypatch) -> None:
+    """The harness copies a provenance field from the provenance alone, so the judge compares it there alone."""
+
+    def report(prov, body):
+        prov.pop("resume", None)
+        body["resume"] = {"unrelated": True}
+
+    assert _judged(*_campaign(tmp_path, monkeypatch, report=report))["verdict"] == "PARTIAL"
 
 
 def test_a_failed_row_whose_files_show_why_is_an_aborted_attempt(tmp_path, monkeypatch) -> None:

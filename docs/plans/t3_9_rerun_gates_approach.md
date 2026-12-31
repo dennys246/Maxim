@@ -130,9 +130,10 @@ asks `_marker_landed` first.
 - **R1.** The gate does not read the tag ruleset: that needs a token with admin read. The writer checks it.
 - **R2.** A hand-made marker can block a finished campaign for good. It cannot make one pass.
 - **R3.** Tagger dates are the rig's clock, as before.
-- **R4.** A row edited before landing can still turn a finished attempt into an abort in two ways: an invented harness
-  error, or an edited `served_model` (no other file holds those reads). With its files still named, a failed gate bars
-  later attempts all the same. With its files struck out as well, it passes as a plain abort. It never supports T3-9.
+- **R4.** A row edited before landing can still turn a finished attempt into an abort: by an invented harness error, by an
+  edit to a field no other file confirms (`served_model`, the harness's code tree), or by an edit to the names of its
+  session or files. While the row still names files, a failed or unreadable gate bars later attempts all the same. With
+  all its files struck out and an invented error, it passes as a plain abort. The edited attempt never supports T3-9.
 - **R5.** For other campaigns, an executed commit that writes schema 5 skips G3. `09b` closes this for itself.
 - **R6.** C4″ does not cover clock skew, or a schema number that differs from the executed code. If such an attempt
   decides, the gate refuses it and `09b` is closed for good.
