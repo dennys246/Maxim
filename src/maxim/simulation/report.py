@@ -182,8 +182,9 @@ HARNESS_RUN_ID_ENV = "MAXIM_HARNESS_RUN_ID"
 # (docs/plans/baseline_floors_b0.md §What the gate checks). 3 since B0b: the per-serial ``identities``, the AUT-model
 # verdict and its reasons (docs/plans/baseline_floors_b0b_approach.md §5). 4 since #1944 PR B: the ``run_evidence`` stamp
 # (``simulation/run_evidence.py``), so a reader can tell code that cannot emit it from code that dropped it. 5 since B4
-# prereq 4: the top-level ``semantic_components`` and ``aut_turn`` stamps (docs/plans/b4_prereq4_stamps_approach.md).
-PROVENANCE_SCHEMA = 5
+# prereq 4: the top-level ``semantic_components`` and ``aut_turn`` stamps (docs/plans/b4_prereq4_stamps_approach.md). 6 since
+# #2096: each served-call entry names its ``chat_format`` and where that came from.
+PROVENANCE_SCHEMA = 6
 
 # The token of this sim's serving start capture (held in simulation/serving_provenance.py, so the stamp stays
 # plain JSON); run_provenance pops it.

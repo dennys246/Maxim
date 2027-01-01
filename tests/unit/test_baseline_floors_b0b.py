@@ -23,6 +23,7 @@ from types import SimpleNamespace
 import pytest
 
 from maxim.models.language import call_accounting as CA
+from maxim.runtime.server_chat_format import CHATML
 from maxim.utils.file_digest import file_stat
 from maxim.simulation import serving_provenance as SP
 
@@ -31,7 +32,6 @@ sys.path.insert(0, str(REPO / "scripts"))
 
 import _evidence_records as R  # noqa: E402
 import o19_verdict as V  # noqa: E402
-from maxim.runtime.server_chat_format import CHATML
 
 AUT_ID = "sim_aut"
 SHA = "a" * 64
@@ -369,6 +369,8 @@ def _served(endpoint: str, *, kind: str = "llama", served_id: str = "", model: s
         seed=None,
         seed_honoured=kind == "llama",
         temp=0.3,
+        chat_format="chatml" if kind == "llama" else None,
+        chat_format_source="profile" if kind == "llama" else "unknown",
     )
 
 
@@ -520,13 +522,15 @@ class _FakeSpawner:
         self.is_running = True
         self.base_url = "http://127.0.0.1:8100/v1"
         self.kv_cache_type = "q8_0"
+        self.chat_format = CHATML
         # What LocalServerSpawner.start records just before Popen (B0b fold): the file the process was launched on.
         self.prelaunch_stat = file_stat(os.path.realpath(path))
 
 
 def test_g10_an_owned_server_entry_must_serve_the_spawners_file() -> None:
     owned = {"root": "http://127.0.0.1:8100", "model_path": "/models/m.gguf", "identity": SHA,
-             "identity_source": "local_file", "kv_quant": "q8_0"}  # fmt: skip
+             "identity_source": "local_file", "kv_quant": "q8_0", "chat_format": "chatml",
+             "chat_format_source": "profile"}  # fmt: skip
     for served_id, joins in (("/models/m.gguf", True), ("/other/m.gguf", True), ("other.gguf", False), ("", False),
                              ("m-profile", False)):  # fmt: skip
         entry = {"backend_kind": "peer", "endpoint": "http://127.0.0.1:8100/v1", "served_id": served_id, "model": "x"}
