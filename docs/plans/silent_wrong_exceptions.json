@@ -94,5 +94,17 @@
     "filed": "2026-12-30",
     "exception_from": "2027-01-06",
     "date": "2026-12-31"
+  },
+  {
+    "id": "silent-wrong-2106",
+    "kind": "silent-wrong",
+    "issue": 2106,
+    "owner": "Denny Schaedig (owner decision 2026-12-31)",
+    "reason": "A model run through the Hugging Face backend is prompted in its profile's format, and the chat template that comes with its tokenizer is never read. A wrong profile gives a wrong format with no warning. The fix reuses the rules being built for #2097, so it lands after that PR.",
+    "fixed_by": "the PR for #2106, by the 1.3.8 cut (2027-01-15)",
+    "ref": "https://github.com/dennys246/Maxim/issues/2106",
+    "filed": "2026-12-31",
+    "exception_from": "2027-01-07",
+    "date": "2026-12-31"
   }
 ]
