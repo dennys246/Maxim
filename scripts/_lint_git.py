@@ -49,6 +49,7 @@ Deliberately stdlib-only (plus the ``gh`` CLI on push); does not import ``maxim`
 
 from __future__ import annotations
 
+import contextlib
 import datetime as _dt
 import json
 import os
@@ -85,6 +86,23 @@ def _run_git(
         return subprocess.run(["git", *args], cwd=repo_root, capture_output=True, text=not raw, timeout=timeout)
     except (OSError, subprocess.TimeoutExpired) as exc:
         raise GitUnavailable(f"git {' '.join(args)}: {exc}") from exc
+
+
+@contextlib.contextmanager
+def no_replace_refs():
+    """git, in this process and every child, ignores replace refs and the grafts file: either can hide a commit's real
+    parents, so it could change what an ancestry or history check answers. Usable as a decorator."""
+    wanted = {"GIT_NO_REPLACE_OBJECTS": "1", "GIT_GRAFT_FILE": os.devnull}
+    before = {k: os.environ.get(k) for k in wanted}
+    os.environ.update(wanted)
+    try:
+        yield
+    finally:
+        for k, old in before.items():
+            if old is None:
+                del os.environ[k]
+            else:
+                os.environ[k] = old
 
 
 def git(repo_root: Path, *args: str, timeout: float = 60.0, raw: bool = False) -> str:

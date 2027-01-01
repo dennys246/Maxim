@@ -92,6 +92,8 @@ def test_serving_provenance_reduces_entry_endpoints_and_head_keys(monkeypatch) -
             seed=None,
             seed_honoured=False,
             temp=0.3,
+            chat_format=None,
+            chat_format_source="unknown",
         )
         CA.record_outcome(serial, "success", served, None)
     router = SimpleNamespace(

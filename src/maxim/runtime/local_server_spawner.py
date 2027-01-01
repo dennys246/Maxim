@@ -377,6 +377,12 @@ class LocalServerSpawner:
         return self._kv_quant_mode if self._kv_quant_mode in ("q8_0", "q4_0") else "f16"
 
     @property
+    def chat_format(self) -> ServerChatFormat:
+        """The chat format the spawn command passes (#2096). :meth:`_build_cmd` reads this, so the stamp and the
+        command cannot disagree."""
+        return self._chat_format
+
+    @property
     def is_running(self) -> bool:
         return self._process is not None and self._process.poll() is None
 
@@ -513,7 +519,7 @@ class LocalServerSpawner:
             str(self._port),
             "--n_ctx",
             str(self._n_ctx),
-            *self._chat_format.args,
+            *self.chat_format.args,
             # llama-cpp-server's default (`interrupt_requests: True`) ends a running stream as soon as any request
             # takes its lock, a keyed GET /v1/models health check included, so one peer's probe cut another peer's
             # completion short (#1609). The flag and its bool parser exist from 0.3.8, our floor.

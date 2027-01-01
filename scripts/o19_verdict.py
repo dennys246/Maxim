@@ -6,6 +6,8 @@ Pre-registrations (read them first; this module implements them and nothing else
   docs/experiments/protocols/exp10_rerun_2026-09-30_preregistration.md   (Exp 10 campaign 1, key "10": CLOSED)
   docs/experiments/protocols/exp10_rerun_2026-10-02_preregistration.md   (Exp 10 campaign 2, key "10c2")
   docs/experiments/protocols/exp09_rerun_2026-09-30_preregistration.md   (Exp 09, key "09")
+  docs/experiments/exp09b_narrative_reflexes_prereg.md                   (Exp 09b, key "09b": T3-9 again, in the model's
+                                                                          own chat format; its base is Exp 09's)
   docs/experiments/exp63_carried_recall_prereg.md                        (Exp 63, key "63": a new experiment, not a
                                                                           re-run; its gates are ``exp63_*`` below)
   docs/experiments/exp63b_carried_recall_prereg.md                       (Exp 63b, key "63b": T1-16's re-run on the
@@ -13,7 +15,7 @@ Pre-registrations (read them first; this module implements them and nothing else
                                                                           experiment id; its gates are ``exp63b_*``)
 
 A PROTOCOL key is a CAMPAIGN: its own prereg, data directory and marker namespace (``refs/tags/o19/<key>/``). Its
-``experiment`` ("10"/"09"/"63"/"63b"/"63c") decides the phases' gates; every gate choice goes through :func:`experiment_of`. A
+``experiment`` ("10"/"09"/"09b"/"63"/"63b"/"63c") decides the phases' gates; every gate choice goes through :func:`experiment_of`. A
 successor campaign (``supersedes``) opens only after its predecessor's stamped ABORT verdict, pinned by SHA-256, and
 at most ``MAX_CAMPAIGNS`` campaigns exist per experiment (owner decisions 2026-10-02; :func:`protocol_problems`,
 :func:`successor_problems`).
@@ -224,12 +226,34 @@ PROTOCOL: dict[str, dict] = {
         # OD-c4: the one GGUF S2' admits, by SHA-256 (63b's committed ``identity``); the harness re-reads it at preflight.
         "gguf_sha256": "3e0039fd0273fcbebb49228943b17831aadd55cbcbf56f0af00499be2040ccf9",
     },
+    # Exp 09b (T3-9 in the model's own chat format, #2071/#2096): "09" closed on PARTIAL and only an ABORT may be
+    # succeeded, so the re-run is a NEW experiment id with Exp 09's argv and gates; its base prereg (Exp 09's) is bound
+    # by hash with its own.
+    "09b": {
+        "experiment": "09b",
+        "scope": "09b_narrative_reflexes",
+        "kind": "exp09b_verdict",
+        "prereg": "docs/experiments/exp09b_narrative_reflexes_prereg.md",
+        "base_preregs": ["docs/experiments/protocols/exp09_rerun_2026-09-30_preregistration.md"],
+        "phases": [
+            (
+                "session",
+                EXP09_GOAL,
+                8,
+                False,
+                ["--embodiment", "bodies/base_humanoid", "--sim-run-full-turns"],
+                {"MAXIM_SUBSTRATE_PATH": "1", "MAXIM_BACKEND_TRACE": "1"},
+            ),
+        ],
+        # The one model file every call must be answered by; the harness re-reads it before the start marker.
+        "gguf_sha256": "3e0039fd0273fcbebb49228943b17831aadd55cbcbf56f0af00499be2040ccf9",
+    },
 }
-EXPERIMENTS = frozenset({"10", "09", "63", "63b", "63c"})
+EXPERIMENTS = frozenset({"10", "09", "09b", "63", "63b", "63c"})
 
 
 def experiment_of(key: str) -> str:
-    """The experiment a campaign key runs ("10", "09", "63", "63b" or "63c"): every gate choice goes through this,
+    """The experiment a campaign key runs ("10", "09", "09b", "63", "63b" or "63c"): every gate choice goes through this,
     never the key."""
     return PROTOCOL[key]["experiment"]
 
@@ -268,7 +292,7 @@ def protocol_problems(protocol: dict[str, dict] | None = None) -> list[str]:
         if not _KEY.fullmatch(key) or key in RESERVED_KEYS:
             problems.append(f"campaign key {key!r} is not [0-9a-z]+ or is reserved")
         if p.get("experiment") not in EXPERIMENTS:
-            problems.append(f"campaign {key}: experiment {p.get('experiment')!r} is not 10, 09, 63, 63b or 63c")
+            problems.append(f"campaign {key}: experiment {p.get('experiment')!r} is not 10, 09, 09b, 63, 63b or 63c")
         base = p.get("base_preregs", [])
         others = {q.get("prereg") for k, q in protocol.items() if k != key}
         if not isinstance(base, list) or not all(
@@ -595,6 +619,8 @@ def complete_problems(
             p += [f"C4'' {text}" for text in b0_problems(sims[0], name)]
     if experiment_of(exp) == "63c":  # S2' (OD-c4/OD-c5): everything served in the phase was the pinned GGUF
         p += exp63c_serving_problems(row, name)
+    if experiment_of(exp) == "09b":
+        p += exp09b_problems(exp, row, report, name)
     return p
 
 
@@ -669,6 +695,7 @@ def exp10_gates(phases: list[dict]) -> dict:
     return out
 
 
+_DAMAGE_LEVEL = re.compile(r"component damage: (\w+)\.integrity → (\d+\.\d+) \(source=(\w+)")
 _DAMAGE = re.compile(r"component damage: (\w+)\.integrity\b.*\(source=(\w+)")
 
 
@@ -740,6 +767,276 @@ def exp09_gates(phase: dict, log_bytes: bytes) -> dict:
         out["verdict"] = "PARTIAL"
     out["not_passed"] = [h for h in ("H1", "H2", "H3", "H4", "H5", "H6", "H7") if out[h]["status"] != "PASS"]
     return out
+
+
+# ── Exp 09b: Exp 09's gates in the model's own chat format (docs/experiments/exp09b_narrative_reflexes_prereg.md) ───
+# Frozen copies of what the body's reflexes run on (``embodiment/reflex.py``, ``_data/reflexes/humanoid.yaml``; a test
+# pins each): the FAIL reading says whether THIS arithmetic was given the chance to show.
+REFLEX_HABITUATION_K = Fraction(3, 10)
+REFLEX_SENSITIZATION_S = Fraction(1, 2)
+FLINCH_COOLDOWN_S = 1.0
+FLINCH_KEYWORDS = (
+    "attack", "attacks", "strikes", "hits", "slashes", "bites", "claws", "stabs", "smashes", "crushes", "wounds",
+    "injures", "swipes", "lunges", "charges at", "deals damage",
+)  # fmt: skip
+REFLEX_DAMAGE = {  # reflex -> (the part it damages, the source its damage line names)
+    "attack_flinch": ("torso", "reflex_attack"),
+    "fire_burn": ("torso", "reflex_fire"),
+    "impact_brace": ("legs", "reflex_impact"),
+}
+# What ``_provenance.sim_evidence`` copies from a report into its row, besides the per-role fields (a test pins both).
+SIM_RECORD_KEYS = frozenset(
+    {"session_id", "report_found", "record_kind", "finish_reason", "ts", "harness_run_id", "executed_git_hash",
+     "end_executed_git_hash", "code_tree_sha256", "end_code_tree_sha256", "working_tree_dirty_src_scripts",
+     "code_changed_during_run", "configured_n_ctx", "resume", "provenance_schema", "llm_calls", "sampling_complete",
+     "model_changed_during_run", "concurrent_sims", "scenario_sha256", "global_seed", "session_index",
+     "aut_model_attribution", "serving_captured", "window_started_total", "aut_agent_id",
+     "aut_model_attribution_reasons", "run_evidence", "semantic_components", "aut_turn"}
+)  # fmt: skip
+SIM_RECORD_TOP = ("record_kind", "finish_reason", "ts")  # the report's own fields; the rest are its provenance's
+SIM_RECORD_ROLE_SUFFIXES = ("_profile", "_router_n_ctx", "_budget_n_ctx", "_router_serial")
+# A cue's logged ``t`` is rounded to 0.01 s and taken a little before the reflex reads its own clock, so two cues can be
+# closer for the reflex than the log says. Only cues clear of the cooldown by this much are counted.
+FLINCH_COOLDOWN_MARGIN_S = 0.1
+_H6_WORDS = ("auto_attack", "auto_damage")
+# H6: where the log holds only the code's own words: every field name, these fields' values, and a whole ``sim_reflex``
+# record. Any other text can be the narrator's or the agent's.
+_CODE_FIELDS = frozenset({"e", "s", "l", "subsystem", "system"})
+_JUDGE_PROBLEM = re.compile(
+    r"^(C\d|S2'|09b )"
+)  # how a line of complete_problems starts; anything else is the harness's
+
+
+def _sim_record_problems(row: dict, report: dict, name: str) -> list[str]:
+    """Where the row's own copy of the run's record is not whole, or not the report's."""
+    p: list[str] = []
+    prov = _dict(report.get("provenance"))
+    sims = row.get("sims")
+    if not isinstance(sims, list) or len(sims) != 1 or not isinstance(sims[0], dict):
+        return [f"09b {name}: the row does not carry exactly one sim record"]
+    wanted = SIM_RECORD_KEYS | {k for k in prov if k.endswith(SIM_RECORD_ROLE_SUFFIXES)}
+    if missing := sorted(wanted - set(sims[0])):
+        p.append(f"09b {name}: the row's sim record lacks {missing}")
+    own = {k: x for k, x in sims[0].items() if k not in ("session_id", "report_found")}
+    differ = sorted(k for k, x in own.items() if _plain((report if k in SIM_RECORD_TOP else prov).get(k)) != _plain(x))
+    if differ:
+        p.append(f"09b {name}: the row's sim record is not the report's on {differ}")
+    return p
+
+
+def exp09b_edited_row_problems(exp: str, row: dict, report: object) -> list[str]:
+    """What only an edit of the row explains: the harness writes these fields itself, from the protocol or from the
+    report it hashed, so a mismatch is never a way a run falls short. ``served_model`` and the harness's code tree are
+    not among them: no other file confirms them, and a real run can differ there (residual R4)."""
+    name, index = PROTOCOL[exp]["phases"][row["phase_index"]][0], row["phase_index"]
+    if not isinstance(report, dict):
+        return []  # nothing to compare with: the attempt cannot be judged (_committed_phase)
+    p = _sim_record_problems(row, report, name)
+    if row.get("sim_argv") != phase_argv(exp, index, None):
+        p.append(f"09b {name}: the row's sim_argv is not the protocol's")
+    if row.get("sim_env") != expected_env(exp, index):
+        p.append(f"09b {name}: the row's sim_env is not the protocol's")
+    return p
+
+
+def exp09b_problems(exp: str, row: dict, report: dict, name: str) -> list[str]:
+    """What a complete 09b attempt needs beyond Exp 09's C1-C4, read from the hash-bound report: the row's own sim record
+    equals it, C4'' holds at ``provenance_schema`` 6 or later, narrator and agent each have a served call, and every
+    call was answered by the pinned file in the chat format that file carries, one format throughout."""
+    p = _sim_record_problems(row, report, name)
+    prov = _dict(report.get("provenance"))
+    sim = {**prov, "finish_reason": report.get("finish_reason")}
+    if type(sim.get("provenance_schema")) is not int or sim["provenance_schema"] < 6:
+        p.append(f"09b {name}: provenance_schema {sim.get('provenance_schema')!r} is below 6")
+    p += [f"C4'' {text}" for text in b0_problems(sim, name)]
+    p += exp63c_serving_problems({**row, "sims": [sim]}, name, PROTOCOL[exp]["gguf_sha256"])
+    routers = [r for r in _dict(sim.get("llm_calls")).values() if isinstance(r, dict)]
+    served = {
+        x.get("role")
+        for r in routers
+        for x in _list(r.get("identities"))
+        if isinstance(x, dict) and _positive(_dict(x.get("counts")).get("success"))
+    }
+    p += [f"09b {name}: no served call by the {role}" for role in ("narrator", "aut") if role not in served]
+    entries = [e for r in routers for e in _list(r.get("entries")) if isinstance(e, dict)]
+    sources = {repr(e.get("chat_format_source")) for e in entries}
+    if not entries or not sources <= {repr(s) for s in CHAT_FORMAT_FILE_SOURCES}:
+        p.append(f"09b {name}: a call's chat format is not the model file's: {sorted(sources)}")
+    formats = {repr((e.get("chat_format"), e.get("chat_format_source"))) for e in entries}
+    if len(formats) > 1:
+        p.append(f"09b {name}: more than one chat format: {sorted(formats)}")
+    return p
+
+
+def _positive(x) -> bool:
+    return type(x) is int and x > 0
+
+
+def exp09b_failed_row_problems(exp: str, row: dict, data_root: Path) -> None:
+    """A failed 09b row must show why it failed: its copied files are the bytes it names, and from them the attempt is
+    incomplete, or the row records a harness error. Else :class:`Refusal`: a finished attempt is not set aside by
+    relabelling its row, nor by editing the run's record, command or environment in it. Other edits still can (residual
+    R4), but while the row names files, a failed or unreadable gate still bars every later attempt."""
+    session, files = row.get("session_id"), _dict(row.get("files"))
+    recorded = [x for x in _list(row.get("complete_problems")) if isinstance(x, str)]
+    harness_error = any(not _JUDGE_PROBLEM.match(x) for x in recorded)
+    if not files:
+        if harness_error:
+            return
+        # a reason of the judge's own kind was read from a report, and the harness copies the session of every report
+        raise Refusal(f"phase {row.get('phase_index')} failed for a reason its files must show, and names no files")
+    if not isinstance(session, str) or not session or "/" in session or session in (".", ".."):
+        raise Refusal(f"session_id {session!r} is not one plain path component")
+    try:
+        _hash_copied(data_root / session, files)
+    except FileNotFoundError as exc:
+        raise Refusal(f"{exc}: named by its row but not committed") from exc
+    if harness_error or not set(required_files(exp)) <= set(files):
+        return  # without its report or log it cannot be judged, which bars every later attempt (_attempt_leak)
+    try:
+        report = json.loads(read_copied(data_root / session, "report.json"))
+        edited = exp09b_edited_row_problems(exp, row, report)
+    except _UNJUDGEABLE:
+        return  # no complete run either
+    if edited:
+        raise Refusal(f"phase {row.get('phase_index')}: its row was edited: {edited}")
+    try:
+        incomplete = complete_problems(exp, row["phase_index"], row, report, session, set())
+    except _UNJUDGEABLE:
+        return
+    if incomplete:
+        return
+    raise Refusal(f"phase {row.get('phase_index')} is recorded as failed, but its files show a complete run")
+
+
+def exp09b_gates(phase: dict, log_bytes: bytes) -> dict:
+    """Exp 09's H1-H7, the FAIL reading when they fail (:func:`exp09b_fail_reading`), and the reported values."""
+    out = exp09_gates(phase, log_bytes)
+    if out["verdict"] == "FAIL":
+        out["fail_reading"] = exp09b_fail_reading(out, phase["lines"], log_bytes)
+    out["reported"] = exp09b_reported(phase["lines"], out["H5"])
+    return out
+
+
+def _reflex_firings(lines: list[dict]) -> list[dict]:
+    """Every reflex firing in log order: ``n`` (that reflex's earlier firings), its trace's prediction count (None when
+    the text it answered is not in the log), and the part's integrity BEFORE it (None when unknown). That is read from the
+    firing's OWN damage line, written just before it: the integrity it left plus the damage it did, which on these parts
+    is the logged intensity exactly. Never from earlier lines: a sensor write can restore a part and log no damage. A part
+    left at 0 had less than the damage asked for, so there it is an upper bound, which :func:`_should_clear_h5` takes."""
+    firings: list[dict] = []
+    damage: tuple[str, str, float] | None = None  # the last damage line: part, source, the integrity it left
+    trace: dict | None = None
+    seen: dict[str, int] = {}
+    for r in lines:
+        if r.get("e") == "enrichment_trace" and r.get("agent_id") == SIM_AUT_AGENT_ID:
+            trace = r
+        elif r.get("e") == "sim_sem_damage" and r.get("agent_id") == SIM_AUT_AGENT_ID:
+            m = _DAMAGE_LEVEL.search(str(r.get("message", "")))
+            damage = (m.group(1), m.group(3), float(m.group(2))) if m else None
+        elif r.get("e") == "sim_reflex":
+            name = str(r.get("reflex"))
+            got, before = r.get("intensity"), None
+            if damage and damage[:2] == REFLEX_DAMAGE.get(name) and isinstance(got, (int, float)):
+                before = round(damage[2] + got, 3)
+            damage = None
+            firings.append({
+                "reflex": name, "n": seen.get(name, 0), "t": r.get("t"), "raw_intensity": r.get("raw_intensity"),
+                "intensity": r.get("intensity"), "integrity_before": before,
+                "predictions": None if trace is None else trace.get("predictions"),
+                "goal_text": None if trace is None else bool(str(trace.get("goal") or "").strip()),
+            })  # fmt: skip
+            seen[name] = seen.get(name, 0) + 1
+    return firings
+
+
+def _flinch_cues(lines: list[dict]) -> int:
+    """How many texts should each have fired ``attack_flinch``: the agent's reflexes were evaluated on them (the
+    deliberation gate passed), they hold a keyword, no prediction was present (pre-emption may suppress a predicted one:
+    owner, 2026-12-30), and each came more than the cooldown after the last one counted. A text left out may still fire
+    and block the next one counted; that firing is in the total this count is compared with."""
+    count, last = 0, float("-inf")
+    for r in lines:
+        if r.get("e") != "enrichment_trace" or r.get("agent_id") != SIM_AUT_AGENT_ID or r.get("predictions") != 0:
+            continue
+        cue, t = r.get("cue_text"), r.get("t")
+        if r.get("reflexes_evaluated") is not True or not isinstance(cue, str) or not isinstance(t, (int, float)):
+            continue
+        if any(k in cue.lower() for k in FLINCH_KEYWORDS) and t - last > FLINCH_COOLDOWN_S + FLINCH_COOLDOWN_MARGIN_S:
+            count, last = count + 1, t
+    return count
+
+
+def exp09b_fail_reading(gates: dict, lines: list[dict], log_bytes: bytes) -> dict:
+    """OWNER DECISION 2 (2026-12-30): ``mechanism`` when the log shows the reflexes had what they needed and did not do
+    what the code says (rules (a)-(d) of the prereg), else ``stimulus``. Only ``mechanism`` may mark T3-9 BROKEN."""
+    firings = _reflex_firings(lines)
+    flinch = [f for f in firings if f["reflex"] == "attack_flinch"]
+    cues = _flinch_cues(lines)
+    first, last = (flinch[0], flinch[-1]) if flinch else (None, None)
+    rules = {
+        "a": cues >= 3 and len(flinch) < 3,
+        "b": gates["H4"]["status"] != "PASS"
+        and len(flinch) >= 3
+        and first["raw_intensity"] == last["raw_intensity"]
+        and first["predictions"] == 0
+        and last["predictions"] == 0,
+        "c": gates["H5"]["status"] != "PASS" and any(_should_clear_h5(f) for f in firings),
+        "d": gates["H6"]["status"] != "PASS" and _h6_hit_in_code_words(log_bytes),
+    }
+    held = [name for name, holds in rules.items() if holds]
+    return {"reading": "mechanism" if held else "stimulus", "rules_held": held, "attack_cues": cues}
+
+
+def _should_clear_h5(f: dict) -> bool:
+    """Whether the formula puts this firing's H5 bound above 1 whatever the log's rounding did: the boost on a part of
+    integrity ``i`` is ``1 + S(1 - i)``, ``i`` is known to 2 dp (at worst 0.005 higher), and the intensity to 3 dp (at
+    worst 0.0005 lower, which the bound then subtracts again)."""
+    raw, before = f["raw_intensity"], f["integrity_before"]
+    if f["n"] < 1 or f["predictions"] != 0 or before is None or not isinstance(raw, (int, float)) or raw <= 0:
+        return False
+    boost = 1 + REFLEX_SENSITIZATION_S * (1 - Fraction(str(before)) - Fraction(5, 1000))
+    return boost - Fraction(1, 1000) * (1 + REFLEX_HABITUATION_K * f["n"]) / Fraction(str(raw)) > 1
+
+
+def _h6_hit_in_code_words(log_bytes: bytes) -> bool:
+    def hit(x) -> bool:
+        return any(w in str(x) for w in _H6_WORDS)
+
+    def names(x) -> bool:
+        if isinstance(x, dict):
+            return any(hit(k) or names(value) for k, value in x.items())
+        return isinstance(x, list) and any(names(item) for item in x)
+
+    for r in log_lines(log_bytes):
+        if names(r) or any(hit(r.get(k)) for k in _CODE_FIELDS) or (r.get("e") == "sim_reflex" and hit(json.dumps(r))):
+            return True
+    return False
+
+
+def exp09b_reported(lines: list[dict], h5: dict) -> dict:
+    """The prereg's reported, never gating values. ``goal_text``: whether the text came with the goal. A
+    think-tool thought comes without one; a turn's input does, and so does the agent's reasoning on a later cycle of the
+    same turn, so True does not mean narration."""
+    firings = _reflex_firings(lines)
+    rows = []
+    for f in firings:
+        raw, got = f["raw_intensity"], f["intensity"]
+        numeric = isinstance(raw, (int, float)) and isinstance(got, (int, float)) and raw > 0
+        rows.append({**f, "ratio": round(got / raw, 4) if numeric else None})
+    at = _dict(h5.get("at"))
+    deciding = next((f for f in firings if (f["reflex"], f["n"]) == (at.get("reflex"), at.get("n"))), None)
+    other = [
+        r for r in lines[: None if deciding is None else _nth_reflex_line(lines, at["reflex"], at["n"])]
+        if r.get("e") == "sim_sem_damage"  # the narrator's damage carries the narrator's id, on the agent's body
+        and (m := _DAMAGE.search(str(r.get("message", "")))) and not m.group(2).startswith("reflex_")
+    ]  # fmt: skip
+    return {"firings": rows, "non_reflex_damage_before_h5": len(other)}
+
+
+def _nth_reflex_line(lines: list[dict], reflex: str, n: int) -> int:
+    hits = [i for i, r in enumerate(lines) if r.get("e") == "sim_reflex" and str(r.get("reflex")) == reflex]
+    return hits[n]
 
 
 # ── Exp 63: carried memory takes part in recall (docs/experiments/exp63_carried_recall_prereg.md) ──────────
@@ -1970,6 +2267,10 @@ def exp63b_r3a(per_turn: dict, turns: dict, records: dict[str, dict], carried: s
 B0_IDENTITY_SOURCES = frozenset({"local_file", "local_file_late", "server_reported", "provider_name"})
 B0_SHA_SOURCES = frozenset({"local_file", "local_file_late"})
 B0_OUTCOMES = ("success", "exhausted", "budget_reject", "raised")
+# #2096 (schema >= 6): the gate's ``judge_chat_formats``, restated (C4'' pattern; a test pins the two).
+CHAT_FORMAT_SOURCES = frozenset({"profile", "default", "model_file", "model_file_folded", "unknown"})
+CHAT_FORMAT_FILE_SOURCES = frozenset({"model_file", "model_file_folded"})
+ONE_MODEL_FIELDS = ("identity", "identity_source", "model", "served_id", "chat_format", "chat_format_source")
 _HEX64 = re.compile(r"^[0-9a-f]{64}$")
 # B0b (schema >= 3): the gate's ``judge_b0b_attribution`` + ``b0b_refusals``, restated (C4'' pattern; a test pins the
 # three: this, the gate and the writer's ``serving_provenance.aut_attribution``).
@@ -2028,6 +2329,30 @@ def b0_problems(sim: dict, label: str) -> list[str]:
             p.append(f"{label}: {role}_router_serial {serial!r} is not a router in llm_calls")
     for serial, r in calls.items():
         p += _b0_router_problems(r, f"{label} router {serial}")
+        if schema >= 6:
+            p += _chat_format_problems(r, f"{label} router {serial}")
+    return p
+
+
+def _chat_format_problems(r, label: str) -> list[str]:
+    p: list[str] = []
+    entries = r.get("entries") if isinstance(r, dict) else None
+    for e in entries if isinstance(entries, list) else []:
+        if not isinstance(e, dict):
+            continue  # malformed: _b0_router_problems reports it
+        source, name = e.get("chat_format_source"), e.get("chat_format")
+        hashed = e.get("identity_source") in B0_SHA_SOURCES
+        if not isinstance(source, str) or source not in CHAT_FORMAT_SOURCES:
+            p.append(f"{label}: chat_format_source {source!r} is not one the writer stamps")
+            continue
+        if source == "unknown":
+            if hashed or "chat_format" not in e or name is not None:
+                p.append(f"{label}: unknown chat format on a hashed local file, or one that names a format")
+            continue
+        if not isinstance(name, str) or not name:
+            p.append(f"{label}: no chat_format (source {source})")
+        elif source in CHAT_FORMAT_FILE_SOURCES and not hashed:
+            p.append(f"{label}: chat format from a model file that was not hashed")
     return p
 
 
@@ -2138,11 +2463,8 @@ def _b0b_refused(sim: dict) -> set[str]:
             if "local_file_late" in kinds:
                 out.add("aut_identity_late")
             if (
-                len(
-                    {(e.get("identity"), e.get("identity_source"), e.get("model"), e.get("served_id")) for e in entries}
-                )
-                > 1
-            ):
+                len({repr([e.get(k) for k in ONE_MODEL_FIELDS]) for e in entries}) > 1
+            ):  # repr: a malformed value may be a list
                 out.add("multiple_aut_identities")
     if not completed:
         out.add("no_completed_aut_dispatch")
@@ -2487,12 +2809,14 @@ def _served_span(row: dict) -> tuple[list[dict], list[dict]]:
     return reads[ok[0] : ok[-1] + 1], reads[: ok[0]] + reads[ok[-1] + 1 :]
 
 
-def exp63c_serving_problems(row: dict, name: str) -> list[str]:
+def exp63c_serving_problems(row: dict, name: str, sha256: str | None = None) -> list[str]:
     """S2' over one phase row (a C4-class check): every ``llm_calls`` entry on every router serial is the peer
     backend's local file with the pinned SHA-256 and a ``served_id`` whose basename is the GGUF (empty fails); a
     router serial with no entries passes only when it served nothing (``counts.success == 0``), and the phase must
     carry at least one entry; every harness read from the first OK read to the last names the GGUF (no OK read at
-    all fails; a failed read inside the span fails). A stdlib comparator, never ``_served_model_matches``."""
+    all fails; a failed read inside the span fails). A stdlib comparator, never ``_served_model_matches``. ``sha256``
+    is the pinned file, Exp 63c's by default (Exp 09b passes its own)."""
+    sha256 = sha256 or EXP63C_GGUF_SHA256
     p: list[str] = []
     sims = row.get("sims")
     sim = sims[0] if isinstance(sims, list) and len(sims) == 1 and isinstance(sims[0], dict) else {}
@@ -2514,7 +2838,7 @@ def exp63c_serving_problems(row: dict, name: str) -> list[str]:
             n_entries += 1
             e = e if isinstance(e, dict) else {}
             fields = (e.get("backend_kind"), e.get("identity_source"), e.get("identity"))
-            if fields != ("peer", "local_file", EXP63C_GGUF_SHA256):
+            if fields != ("peer", "local_file", sha256):
                 p.append(f"S2' {name}: router {serial} entry serves {fields!r}, not the pinned peer GGUF")
             if _served_basename(e.get("served_id")) != MODEL_GGUF:
                 p.append(f"S2' {name}: router {serial} entry served_id {e.get('served_id')!r} is not {MODEL_GGUF}")
@@ -2716,6 +3040,7 @@ def exp63c_gates(phases: list[dict], *, goal: str, key) -> dict:
 LEAK_GATES: dict[str, dict[int, tuple[str, ...]]] = {
     "10": {1: ("P0",), 2: ("P0", "P1.gate", "P2.gate", "R1", "R2"), 3: ("P0", "P1", "P2", "R1", "R2")},
     "09": {1: ("H1", "H2", "H4", "H5", "H6", "H7")},  # H3 is NOT MEASURED by design (#1026), never a leak
+    "09b": {1: ("H1", "H2", "H4", "H5", "H6", "H7")},
     "63": {1: ("P0",), 2: ("P0", "P1", "P2", "P3", "R1", "R3a", "R3prime", "R3d")},
     "63b": {1: ("P0",), 2: ("P0", "P1", "P2", "P3", "R1", "R2prime", "R3a", "R3prime", "R3d")},
     "63c": {1: ("P0",), 2: ("P0", "P1", "P2", "P3", "R1", "R2prime", "R3a", "R3prime", "R3d")},
@@ -2732,7 +3057,7 @@ def _gate_passes(key: str, phases: list[dict]) -> dict[str, bool]:
         out = {name: g[name]["pass"] for name in ("P0", "P1", "P2", "R1", "R2")}
         out.update({"P1.gate": g["P1"]["gate"]["pass"], "P2.gate": g["P2"]["gate"]["pass"]})
         return out
-    if experiment == "09":
+    if experiment in ("09", "09b"):
         g = exp09_gates(phases[0], phases[0]["log_bytes"])
         return {name: g[name]["status"] == "PASS" for name in ("H1", "H2", "H3", "H4", "H5", "H6", "H7")}
     if experiment not in ("63", "63b", "63c"):
@@ -2749,6 +3074,12 @@ def _gate_passes(key: str, phases: list[dict]) -> dict[str, bool]:
     return {name: g[name]["pass"] for name in LEAK_GATES[experiment][2]}
 
 
+def _hash_copied(sdir: Path, files: dict) -> None:
+    for name, digest in files.items():
+        if sha256_bytes(read_copied(sdir, name)) != digest:
+            raise Refusal(f"{sdir.name}/{name}: SHA-256 differs from its row")
+
+
 def _committed_phase(data_root: Path, row: dict) -> dict:
     """One committed ``ok`` phase's bytes as the gates read them, each copied file re-hashed against its row."""
     session, files = row.get("session_id"), row.get("files")
@@ -2756,35 +3087,52 @@ def _committed_phase(data_root: Path, row: dict) -> dict:
         raise Refusal(f"session_id {session!r} is not one plain path component")
     if not isinstance(files, dict):
         raise Refusal("files is not a mapping")
+    if unnamed := sorted({RUN_LOG, "report.json"} - set(files)):  # on disk, its bytes would be read unhashed
+        raise Refusal(f"its row names no {unnamed}")
     sdir = data_root / session
-    for name, digest in files.items():
-        if sha256_bytes(read_copied(sdir, name)) != digest:
-            raise Refusal(f"{session}/{name}: SHA-256 differs from its row")
+    _hash_copied(sdir, files)
     log_bytes = read_copied(sdir, RUN_LOG)
     store = json.loads(read_copied(sdir, "aut_hippocampus.json")) if "aut_hippocampus.json" in files else {}
     report = json.loads(read_copied(sdir, "report.json"))
+    if not isinstance(report, dict):
+        raise Refusal("its report.json is not an object")
     return {"report": report, "store": store, "lines": log_lines(log_bytes, strict=True), "log_bytes": log_bytes}
+
+
+def _failed_phase_was_seen(key: str, row: dict) -> bool:
+    """Exp 09b (OWNER DECISION 1, 2026-12-30: strict): its one phase leaves an aborted attempt no ``ok`` phase, so the
+    bar would never read one. A failed phase was seen once its sim started, whatever ended it: its temporary log could
+    be read before a retry. Only a row that says no sim started was not; one that does not say counts as seen. Without
+    its report or its log it cannot be judged, which bars (:func:`_attempt_leak`)."""
+    started = row.get("sim_started") is not False or "returncode" in row  # only a sim that ran has a return code
+    return experiment_of(key) == "09b" and (started or bool(_dict(row.get("files"))))
 
 
 def _attempt_leak(key: str, label: str, attempt_rows: list[dict], data_root: Path) -> tuple[object, str] | None:
     """One attempt's leaked-gate reading, shared by both bars (#1059 between campaigns, #1079 within one): over the
-    attempt's leading ``ok`` phases (``data_root`` = its campaign's data directory), every gate :data:`LEAK_GATES`
-    says they decide must pass. Returns None (no committed ``ok`` prefix, or every decided gate passed), else
-    ``(status, prose)``: ``status`` is the SORTED failed gate names or ``"unjudgeable"`` (a prefix that cannot be
-    judged bars too), the structured form #1079's verdict field carries; ``prose`` (``label`` first) is for humans
-    and may embed exception text, so it is never compared."""
+    attempt's leading ``ok`` phases, and for Exp 09b a failed one that was seen (:func:`_failed_phase_was_seen`), every
+    gate :data:`LEAK_GATES` says they decide must pass (``data_root`` = its campaign's data directory). Returns None
+    (no committed ``ok`` prefix, or every decided gate passed), else ``(status, prose)``: ``status`` is the SORTED
+    failed gate names or ``"unjudgeable"`` (a prefix that cannot be judged bars too), the structured form #1079's
+    verdict field carries; ``prose`` (``label`` first) is for humans and may embed exception text, so it is never
+    compared."""
     prefix = []
     for i, row in enumerate(attempt_rows):
-        if row.get("phase_index") != i or row.get("status") != "ok":
+        if row.get("phase_index") != i or not (row.get("status") == "ok" or _failed_phase_was_seen(key, row)):
             break
         prefix.append(row)
     if not prefix:
         return None
+    if experiment_of(key) == "09b" and any(r.get("stopped_by_hand") for r in prefix):
+        return "unjudgeable", f"{label}: it was stopped by hand"  # whatever it committed (owner, 2026-12-30)
     names = LEAK_GATES[experiment_of(key)].get(len(prefix))
     if names is None:
         return "unjudgeable", f"{label}: {len(prefix)} committed phases decide no known gate set (cannot be judged)"
     try:
-        passes = _gate_passes(key, [_committed_phase(data_root, row) for row in prefix])
+        phases = [_committed_phase(data_root, row) for row in prefix]
+        if experiment_of(key) == "09b" and any(p["report"].get("finish_reason") == "yielded" for p in phases):
+            return "unjudgeable", f"{label}: its sim was stopped by hand"  # a sim yields only to a process stop
+        passes = _gate_passes(key, phases)
         failed = [name for name in names if passes[name] is not True]
     except _UNJUDGEABLE as exc:
         return "unjudgeable", f"{label}: its committed phases cannot be judged ({type(exc).__name__}: {exc})"[:300]
@@ -3190,7 +3538,8 @@ def check_apparatus(exp: str, rel_rows: str, judged: bytes, attempts: dict[str, 
     """The remote half: markers, the ruleset, the rows file's history on ``origin/main`` and each attempt's code on
     main. Returns the attempts in k order (``[{run_id, k, rows}]``, rows [] for a marker with none) and the
     apparatus record the verdict stamps. Raises :class:`Refusal`."""
-    _git("fetch", "--quiet", "origin", "main", f"+{MARKER_NAMESPACE}/{exp}/*:{MARKER_NAMESPACE}/{exp}/*")
+    main = "+refs/heads/main:refs/remotes/origin/main"  # explicit: the clone's own mapping may lack main (#1173)
+    _git("fetch", "--quiet", "origin", main, f"+{MARKER_NAMESPACE}/{exp}/*:{MARKER_NAMESPACE}/{exp}/*")
     markers = parse_markers(exp, _git("ls-remote", "--tags", "origin", f"{MARKER_NAMESPACE}/{exp}/*"))
     if not markers:
         raise Refusal("no start markers on origin")
@@ -3295,6 +3644,8 @@ def judge(exp: str, attempts_in_order: list[dict], data_root: Path) -> dict:
         for row in rows:
             index = row["phase_index"]
             session = row.get("session_id")
+            if row.get("status") != "ok" and experiment_of(exp) == "09b":
+                exp09b_failed_row_problems(exp, row, data_root)
             if row.get("status") != "ok" or not session:
                 entry["problems"].append(f"phase {index} row ended {row.get('status')!r}: {row.get('reason')}")
                 break
@@ -3315,6 +3666,8 @@ def judge(exp: str, attempts_in_order: list[dict], data_root: Path) -> dict:
             if index == 0:
                 phase1_session = session
                 phase1_stores = {s for s in RESUME_STORES if f"aut_{s}.json" in files}
+            if experiment_of(exp) == "09b" and (edited := exp09b_edited_row_problems(exp, row, report)):
+                raise Refusal(f"phase {index}: its row was edited: {edited}")
             entry["problems"] += complete_problems(exp, index, row, report, phase1_session, phase1_stores)
             log_bytes = read_copied(sdir, RUN_LOG)
             store = json.loads(read_copied(sdir, "aut_hippocampus.json")) if "aut_hippocampus.json" in files else {}
@@ -3364,6 +3717,8 @@ def judge(exp: str, attempts_in_order: list[dict], data_root: Path) -> dict:
         gates = exp10_gates(phases)
     elif experiment == "09":
         gates = exp09_gates(phases[0], phases[0]["log_bytes"])
+    elif experiment == "09b":
+        gates = exp09b_gates(phases[0], phases[0]["log_bytes"])
     else:
         raise Refusal(f"no gates for experiment {experiment!r}")  # never another experiment's
     out["gates"] = gates

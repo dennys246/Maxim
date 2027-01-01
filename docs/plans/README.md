@@ -257,6 +257,7 @@ Approach notes for 1.3.3 and 1.3.4:
 - [bounded_stop.md](bounded_stop.md): **shipped in 1.3.4, Session H**: one bounded stop for #1438 with #1344, whose deadline the caller sets (design CLOSED 2026-10-26; PRs 0–3 all merged).
 - [speaker_sink_1435.md](speaker_sink_1435.md): **1.3.4, Session S**: the Reachy speaker sink (#1435). ADOPTED 2026-10-24; shipped in 1.3.4 (#1435).
 - [embodied_device.md](embodied_device.md): **the embodied device** (own clock, not 1.3.4 scope): one owner per device contract (DRAFT v2, plan PR #1440).
+- [t3_9_rerun_gates_approach.md](t3_9_rerun_gates_approach.md): what must be true before Exp 09b (the T3-9 re-run) may open: the evidence checks #1168, #1173 and #2096, and the experiment's own gates. No run is approved.
 - [coverage_ratchet_m60_approach.md](coverage_ratchet_m60_approach.md): M60a's approach note. M60a shipped (#1508: `lint_coverage.py --pins-from-run`); M60b, a rise never fails, is still open.
 
 ### Living discipline docs

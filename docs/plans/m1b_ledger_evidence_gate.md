@@ -618,9 +618,9 @@ name; unknown → NOT-ESTABLISHED. Outcomes: ESTABLISHED / LEGACY (in the snapsh
   judge main ever held still loads. **D1 is writer-enforced and gate-trusted** (S3): the writer reads the markers
   from origin. The gate binds every row to its start marker by the `attempt_k` and `marker` the harness stamps
   (`_evidence_records.py::_rejudge_with`), so a record that drops a rowless marker and renumbers k is refused unless
-  its rows are forged too; that residue (the forged-verdict class, reproduction §12) is owed as a gate-side check of
-  the rows history and the markers against fetched tags
-  ([#1168](https://github.com/dennys246/Maxim/issues/1168), outstanding M44). The harness preflight refuses a new attempt
+  its rows are forged too; that residue (the forged-verdict class, reproduction §12) is closed since 2026-12-30 by the
+  gate's own check of the rows history and the markers against fetched tags
+  ([#1168](https://github.com/dennys246/Maxim/issues/1168), `_evidence_records.py::campaign_record_problems`). The harness preflight refuses a new attempt
   of such a campaign once an earlier one leaked or is rowless (D2, `o19_rerun.py::check_within_campaign`, from
   origin's markers and `origin/main`'s rows), and `protocol_problems` refuses a campaign whose phase counts
   `LEAK_GATES` does not cover.
@@ -762,8 +762,8 @@ path, so a forced redaction could only merge by bypassing the ruleset.
   each mechanism deletion-probed).
 - **Open follow-ups, each with its trigger:** [#1172](https://github.com/dennys246/Maxim/issues/1172) (a redaction path for data outside O19 campaigns: the
   prereg lint's frozen lists have none; trigger: the first non-O19 redaction); [#1173](https://github.com/dennys246/Maxim/issues/1173) (the O19 harness
-  preflight refuses a retired chain, so no rig time is spent on an attempt the gate will refuse; trigger: before the
-  next O19 campaign, with #1168, listed in reproduction.md's checklist); [#1174](https://github.com/dennys246/Maxim/issues/1174) (same-experiment earn-back
+  preflight refuses a retired chain, so no rig time is spent on an attempt the gate will refuse; done
+  2026-12-30, with #1168, `o19_rerun.py::check_not_settled`); [#1174](https://github.com/dennys246/Maxim/issues/1174) (same-experiment earn-back
   after a retirement; trigger: the first redaction whose ledger row must be earned back by the same experiment).
 
 ### Bootstrap

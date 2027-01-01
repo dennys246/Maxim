@@ -38,6 +38,7 @@ from maxim.models.language.prompt_formats import (
     PROMPT_SEGMENT_DELIMITER,
     DEFAULT_PROMPT_STYLE,
     _build_prompt,
+    require_prompt_style,
     warn_style_never_set,
 )
 from maxim.models.language.json_parser import _extract_json_object
@@ -1530,6 +1531,11 @@ class LLMRouter:
             else:
                 provider_cfg = self._providers.get(provider_key, {})
                 kind, endpoint, served = "other", str(provider_cfg.get("base_url") or ""), ""
+            chat_format, chat_format_source = None, "unknown"
+            if getattr(backend, "requires_prompt_formatting", True):  # the prompt _invoke_backend built (#2096)
+                prompt_cfg = getattr(backend, "cfg", self.cfg)
+                chat_format = require_prompt_style(prompt_cfg.prompt_style, "the model's prompt style")
+                chat_format_source = "default" if prompt_cfg.prompt_style_omitted else "profile"
             return call_accounting.ServedCall(
                 provider_key=provider_key,
                 model=str(model or ""),
@@ -1540,6 +1546,8 @@ class LLMRouter:
                 seed=int(seed) if isinstance(seed, int) and seed != -1 else None,
                 seed_honoured=isinstance(backend, _LlamaCppBackend),
                 temp=float(temperature),
+                chat_format=chat_format,
+                chat_format_source=chat_format_source,
             )
         except Exception as e:  # noqa: BLE001 — instrumentation only observes
             log_swallowed_exception(e, site="router.served_call", logger=logger)
