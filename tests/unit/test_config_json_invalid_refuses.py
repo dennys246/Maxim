@@ -112,6 +112,21 @@ def test_resolve_setting_without_a_config_refuses_instead_of_using_the_defaults(
         resolve_setting("llm.n_ctx")
 
 
+@pytest.mark.parametrize("warm", [False, True], ids=["cold-cache", "warm-cache"])
+def test_resolve_setting_under_the_config_lock_raises_the_lock_refusal_never_a_default(warm: bool) -> None:
+    """D1 on the config-write lock: resolve_setting has no fall-through, so a read under the lock raises
+    ConfigLockHeld (a code defect), whether or not the config is already cached."""
+    from maxim.exceptions import ConfigLockHeld
+    from maxim.runtime.config_writer import _config_file_lock
+
+    path = _write({"_format_version": "1.2", "llm": {"n_ctx": 4096}})
+    if warm:
+        assert resolve_setting("llm.n_ctx")[0] == 4096
+    with _config_file_lock(path):
+        with pytest.raises(ConfigLockHeld):
+            resolve_setting("llm.n_ctx")
+
+
 def test_a_valid_config_json_passes_the_gate() -> None:
     from maxim.runtime.config_loader import require_loadable_config
 
