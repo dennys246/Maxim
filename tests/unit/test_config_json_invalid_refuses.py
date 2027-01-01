@@ -237,38 +237,33 @@ def test_a_malformed_format_version_prints_the_fix_on_every_config_verb(
     assert "maxim config edit" in err
 
 
-def test_a_config_write_reads_the_invalid_file_under_the_lock_and_writes_nothing(
-    monkeypatch: pytest.MonkeyPatch,
+def test_config_set_reads_the_invalid_file_under_the_lock_and_writes_nothing(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    """D1 with the config-write lock: the write's own read, under the file lock, raises the typed refusal (never the
-    defaults), before any staged side file (a key file) or the config itself is written."""
-    import traceback
-
+    """D1 with the config-write lock: `maxim config set`'s own read, under the file lock, raises the typed refusal
+    (never the defaults), so nothing is written: not config.json, not a key file, not a temp file."""
     from maxim.runtime import config_loader, config_writer
+    from maxim.runtime.config_cli import run_config_subcommand
 
     path = _write(_INVALID)
     before = path.read_bytes()
     lock_name = path.name + ".lock"  # the writer's own lock file, there or not from an earlier write
     listing = sorted(p.name for p in path.parent.iterdir() if p.name != lock_name)
-    locked_reads: list[bool] = []
+    locked_reads: list[tuple[bool, str]] = []
     real_read = config_writer._read_config_without_migration
 
     def read_noting_the_lock(target: Path) -> object:
-        locked_reads.append(config_loader._config_lock_held(target))
-        return real_read(target)
+        held = config_loader._config_lock_held(target)
+        try:
+            return real_read(target)
+        except ConfigurationError as e:
+            locked_reads.append((held, type(e).__name__))
+            raise
 
     monkeypatch.setattr(config_writer, "_read_config_without_migration", read_noting_the_lock)
-    staged: list[str] = []
-
-    def stage_key_file() -> Path | None:
-        staged.append("key")
-        return None
-
-    with pytest.raises(ConfigJsonInvalid) as excinfo:
-        config_writer.mutate_config(lambda current: current, assigned=frozenset(), before_write=stage_key_file)
-    assert True in locked_reads  # the refusal came from the read under the lock
-    assert "read_noting_the_lock" in "".join(traceback.format_tb(excinfo.tb))
-    assert staged == []
+    assert run_config_subcommand(["set", "llm.n_ctx", "4096"]) == 2
+    assert locked_reads == [(True, "ConfigJsonInvalid")]  # the refusal came from the read under the lock
+    assert "maxim config edit" in capsys.readouterr().err
     assert path.read_bytes() == before
     # Nothing but the lock file may appear: no key file, no temp file, no migration marker.
     assert sorted(p.name for p in path.parent.iterdir() if p.name != lock_name) == listing
