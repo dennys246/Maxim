@@ -53,8 +53,9 @@ class PeerConfig:
 
 
 def read_peer_config() -> PeerConfig | None:
-    """Load the peer config, or None if missing / malformed / unreadable (``OSError``). An unreadable config DIRECTORY
-    still raises ``ConfigDirUnreadable`` (#1403), and a peer.yml that is not UTF-8 raises ``UnicodeDecodeError``."""
+    """Load the peer config, or None if missing / malformed / unreadable (``OSError``). A peer.yml that cannot be
+    stat'd (an unreadable config directory, #1403, or peer.yml itself: a symlink to itself) still raises
+    ``ConfigDirUnreadable``, and a peer.yml that is not UTF-8 raises ``UnicodeDecodeError``."""
     try:
         return read_peer_config_or_raise()
     except OSError:
@@ -62,9 +63,10 @@ def read_peer_config() -> PeerConfig | None:
 
 
 def read_peer_config_or_raise() -> PeerConfig | None:
-    """Load the peer config, or None if missing / malformed; a peer.yml that exists but cannot be read raises its
-    ``OSError`` (or ``UnicodeDecodeError`` when it is not UTF-8): the peer.yml → config.json migration must not read it
-    as absent."""
+    """Load the peer config, or None if missing / malformed (or removed since its presence check); a peer.yml that
+    exists but cannot be read raises its ``OSError`` (or ``UnicodeDecodeError`` when it is not UTF-8), and one that
+    cannot be stat'd raises ``ConfigDirUnreadable`` (an unreadable config directory, #1403, or peer.yml itself: a
+    symlink to itself): the peer.yml → config.json migration must not read it as absent."""
     from maxim.utils.paths import config_file_present
 
     path = peer_config_path()

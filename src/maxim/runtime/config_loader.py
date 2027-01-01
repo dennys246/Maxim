@@ -2121,8 +2121,9 @@ def _peer_yml_owed(target: Path) -> Any:
         peer = read_peer_config_or_raise()
     except (OSError, UnicodeDecodeError, ConfigDirUnreadable) as e:
         # Owed but unreadable, not UTF-8 included (owner decision 2026-12-30): a write refuses, never ends the
-        # migration unread. ConfigDirUnreadable here is peer.yml itself failing its stat (a looping symlink): the
-        # config dir was searched above. The reason names the OS error, never the host path.
+        # migration unread. ConfigDirUnreadable here is peer.yml itself failing its stat (a looping symlink), as the
+        # config dir was searched above (a dir locked since then warns this read; the next one raises there). The
+        # reason names the OS error, never the host path.
         cause = e.__cause__ if isinstance(e, ConfigDirUnreadable) else e
         if isinstance(cause, UnicodeDecodeError):
             reason = "it is not UTF-8 text"
