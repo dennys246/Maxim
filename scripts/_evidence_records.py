@@ -29,6 +29,7 @@ if str(SCRIPTS_DIR) not in sys.path:
 
 import _ledger as L  # noqa: E402
 import _lint_git  # noqa: E402
+from _child_env import child_env  # noqa: E402
 from _provenance import provenance_digest  # noqa: E402
 
 DATA_ROOT = L.DATA_ROOT
@@ -39,7 +40,9 @@ O19_RERUN = "scripts/o19_rerun.py"
 # that an old judge fails.
 # ``protocol_problems`` arrived with campaign succession: required only when the judge's table has a successor.
 O19_INTERFACE = ("PROTOCOL", "rows_path", "attempts_from_rows", "judge", "MARKER_NAMESPACE", "MAX_ATTEMPTS")
-O19_KINDS = frozenset({"exp10_verdict", "exp09_verdict", "exp63_verdict", "exp63b_verdict", "exp63c_verdict"})
+O19_KINDS = frozenset(
+    {"exp10_verdict", "exp09_verdict", "exp09b_verdict", "exp63_verdict", "exp63b_verdict", "exp63c_verdict"}
+)
 # A run's finish reasons that are citable (pinned against simulation/sim_types.py's failure set by a test).
 FINISH_OK = frozenset({"completed", "max_turns", "complete", "all_encounters_complete"})
 FINISH_OK_PREFIX = "campaign_end:"
@@ -229,7 +232,8 @@ class Judgement:
     # An O19 verdict re-judged by its bound judge: {"rejudged": its output, "protocol": its PROTOCOL, "harness_env":
     # its HARNESS_ENV, "model": its model pins} (JSON-plain), what the succession rules read (#1059). None until the re-judge agrees.
     o19: dict | None = None
-    # The judge itself raised one of CODE_ERRORS (a gate defect, not bad bytes): set where the exception is caught,
+    # Nothing about the record was decided: the judge itself raised one of CODE_ERRORS (a gate defect, not bad bytes), or
+    # git could not answer for the campaign's history or markers (#1168). Set where the exception is caught,
     # never parsed back out of a reason string (#1037).
     code_error: bool = False
 
@@ -391,6 +395,11 @@ PROVENANCE_SCHEMA_NAME = "PROVENANCE_SCHEMA"
 B0_IDENTITY_SOURCES = frozenset({"local_file", "local_file_late", "server_reported", "provider_name"})
 B0_SHA_SOURCES = frozenset({"local_file", "local_file_late"})
 B0_OUTCOMES = ("success", "exhausted", "budget_reject", "raised")
+# #2096 (schema >= 6): where a call's chat format came from, restated from ``call_accounting.CHAT_FORMAT_SOURCES`` (a
+# parity test pins the two). Only a server Maxim started, whose file it hashed, can prove a format from the model file.
+CHAT_FORMAT_SOURCES = frozenset({"profile", "default", "model_file", "model_file_folded", "unknown"})
+CHAT_FORMAT_FILE_SOURCES = frozenset({"model_file", "model_file_folded"})
+ONE_MODEL_FIELDS = ("identity", "identity_source", "model", "served_id", "chat_format", "chat_format_source")
 UNPARSEABLE = "unparseable"
 # B0b (docs/plans/baseline_floors_b0b_approach.md §4): the closed verdict values and refusal reasons, restated from
 # ``src/maxim/simulation/serving_provenance.py::AttributionRefusal`` (a parity test pins the two).
@@ -571,6 +580,8 @@ def judge_b0_fields(sim: dict, j: Judgement, ctx: Ctx, label: str, executed: str
             j.fail(f"{label}: {role}_router_serial {serial!r} is not a router in llm_calls")
     for serial, r in calls.items():
         judge_b0_router(r, j, f"{label} router {serial}")
+        if value >= 6:
+            judge_chat_formats(r, j, f"{label} router {serial}")
 
 
 def judge_b0_router(r, j: Judgement, label: str) -> None:
@@ -600,11 +611,34 @@ def judge_b0_router(r, j: Judgement, label: str) -> None:
             j.fail(f"{label}: seed_honoured {e.get('seed_honoured')!r}")
 
 
+def judge_chat_formats(r, j: Judgement, label: str) -> None:
+    """Every served call names its chat format and where it came from (#2096, schema >= 6). ``None`` exactly when the
+    source is ``unknown``; a hashed local file is never ``unknown`` (Maxim loaded or started it, so it knew), and a
+    format from the model file needs that hashed file. A malformed router is :func:`judge_b0_router`'s failure."""
+    entries = r.get("entries") if isinstance(r, dict) else None
+    for e in entries if isinstance(entries, list) else []:
+        if not isinstance(e, dict):
+            continue
+        source, name = e.get("chat_format_source"), e.get("chat_format")
+        hashed = e.get("identity_source") in B0_SHA_SOURCES
+        if not isinstance(source, str) or source not in CHAT_FORMAT_SOURCES:
+            j.fail(f"{label}: chat_format_source {source!r} is not one the writer stamps")
+        elif source == "unknown":
+            if "chat_format" not in e or name is not None:
+                j.fail(f"{label}: chat_format {name!r} with an unknown source")
+            if hashed:
+                j.fail(f"{label}: a hashed local file with an unknown chat format")
+        elif not (isinstance(name, str) and name):
+            j.fail(f"{label}: no chat_format (source {source})")
+        elif source in CHAT_FORMAT_FILE_SOURCES and not hashed:
+            j.fail(f"{label}: chat format from a model file that was not hashed")
+
+
 def b0b_refusals(sim: dict) -> set[str]:
     """B0b's refusals recomputed from the record alone (AT3 (a), R2-DSF3), with this gate's own code: I7's six
     clauses, the identity-sum balance, AT1 (every AUT-serial entry ``local_file``; ``local_file_late`` is its own
-    reason), AT2 (one distinct (identity, identity_source, model, served_id)), AT6 (``session_index == 0``), the window
-    flags and a citable ``finish_reason``. ``aut_worker_router_mismatch`` is writer-only and never recomputed."""
+    reason), AT2 (one distinct ``ONE_MODEL_FIELDS``; the chat-format pair is absent before schema 6, so equal),
+    AT6 (``session_index == 0``), the window flags and a citable ``finish_reason``. ``aut_worker_router_mismatch`` is writer-only and never recomputed."""
     out: set[str] = set()
     if sim.get("serving_captured") is not True:
         out.add("serving_not_captured")
@@ -668,11 +702,8 @@ def b0b_refusals(sim: dict) -> set[str]:
             if "local_file_late" in sources:
                 out.add("aut_identity_late")
             if (
-                len(
-                    {(e.get("identity"), e.get("identity_source"), e.get("model"), e.get("served_id")) for e in entries}
-                )
-                > 1
-            ):
+                len({repr([e.get(k) for k in ONE_MODEL_FIELDS]) for e in entries}) > 1
+            ):  # repr: a malformed value may be a list
                 out.add("multiple_aut_identities")
     if not done:
         out.add("no_completed_aut_dispatch")
@@ -1346,10 +1377,125 @@ def judge_o19(rec: dict, rows: list[dict], data_rel: str, j: Judgement, ctx: Ctx
     if diff:
         j.fail(f"O19 verdict: re-judging with the bound judge gives a different {diff}")
         return
+    # #1168: after the re-judge, which matched the campaign key, the rows path and the marker names to the bound table.
+    if problems := campaign_record_problems(rec, rows, data_rel, ctx):
+        j.fail(f"O19 verdict: its campaign's history or markers do not hold: {'; '.join(problems)}"[:1200])
+        # Missing, extra or unreadable tags say nothing about the record: it "could not be judged", so the
+        # Evidence-removal ratchet stays on (a tag must never be able to switch it off).
+        j.code_error = True
+        return
     try:
         j.o19 = {"rejudged": _plain(rejudged), **capture}
     except (TypeError, ValueError) as exc:  # a bound judge's output JSON cannot hold supports nothing (j.o19 None)
         j.reasons.append(f"O19 verdict: the bound judge's output is not plain JSON ({exc})")
+
+
+def _campaign_git(repo: Repo, *args: str) -> bytes:
+    """git's stdout with replace refs and grafts off (either can hide a version); any failure is a :class:`GateError`."""
+    with _lint_git.no_replace_refs():  # also when called outside the gate, which already sets it
+        out = subprocess.run(["git", *args], cwd=repo.root, capture_output=True, env=child_env())
+    if out.returncode != 0:
+        raise GateError(f"git {' '.join(args)[:200]}: {out.stderr.decode(errors='replace').strip()[:200]}")
+    return out.stdout
+
+
+def campaign_record_problems(rec: dict, rows: list[dict], data_rel: str, ctx: Ctx) -> list[str]:
+    """#1168: what the verdict's writer checked about the campaign, re-checked from this clone, so a forged
+    ``apparatus_checked: true`` skips nothing ([] = it holds). Restated here, never through the bound judge's copy.
+
+    - the rows file is append-only on the merge-base's first-parent history and still the judged bytes there;
+    - ``apparatus.markers`` are exactly the tags under the campaign's namespace: annotated, on a commit, the same tag
+      object, commit and tagger date (an extra tag is a start marker the record dropped);
+    - each attempt's rows reached main before the next attempt's marker, and start no earlier than their own.
+
+    CI's checkout fetches the tags; the ruleset that keeps them is the writer's check only (it needs admin read)."""
+    try:
+        if ctx.repo.is_shallow():
+            return ["this clone is shallow, so the rows file's history cannot be read (git fetch --unshallow)"]
+        versions = _rows_versions(ctx.repo, ctx.base, data_rel)
+        problems = _rows_history_problems(versions, rec.get("data_sha256"))
+        if problems:
+            return problems
+        markers = sorted(as_dict(rec.get("apparatus")).get("markers"), key=lambda m: m["k"])
+        tags = _campaign_tags(ctx.repo, rec["experiment"])
+        return _marker_problems(markers, tags, rec["experiment"]) or _order_problems(markers, rows, versions, tags)
+    except (GateError, _lint_git.GitUnavailable, *MALFORMED) as exc:
+        return [f"cannot be read ({type(exc).__name__}: {exc})"]
+
+
+def _rows_versions(repo: Repo, base: str, data_rel: str) -> list[tuple[str, int, bytes]]:
+    """``(commit, commit time, bytes)`` of the rows file at each first-parent commit that touched it, oldest first."""
+    out = []
+    log = _campaign_git(repo, "rev-list", "--first-parent", "--timestamp", "--reverse", base, "--", data_rel)
+    for line in log.decode().splitlines():
+        when, commit = line.split()
+        out.append((commit, int(when), _campaign_git(repo, "cat-file", "blob", f"{commit}:{data_rel}")))
+    return out
+
+
+def _rows_history_problems(versions: list[tuple[str, int, bytes]], judged_sha256) -> list[str]:
+    if not versions:
+        return ["the rows file has no history on main"]
+    for (a, _, old), (b, _, new) in zip(versions, versions[1:]):
+        if not new.startswith(old):
+            return [f"the rows file was rewritten on main: {a[:12]}'s bytes are not a prefix of {b[:12]}'s"]
+    if sha256(versions[-1][2]) != judged_sha256:
+        return ["the rows file on main is no longer the bytes judged"]
+    return []
+
+
+def _campaign_tags(repo: Repo, key: str) -> dict[str, dict]:
+    """Every tag under the campaign's namespace in this clone, by full ref (a prefix, not a glob: nested ones too)."""
+    fmt = "%(refname)%09%(objecttype)%09%(objectname)%09%(*objecttype)%09%(*objectname)%09%(taggerdate:unix)"
+    tags = {}
+    for line in _campaign_git(repo, "for-each-ref", f"--format={fmt}", f"refs/tags/o19/{key}/").decode().splitlines():
+        ref, kind, obj, target, peeled, when = line.split("\t")
+        tags[ref] = {"kind": kind, "object": obj, "target": target, "peeled": peeled, "tagger_date": when}
+    return tags
+
+
+def _marker_problems(markers: list[dict], tags: dict[str, dict], key: str) -> list[str]:
+    fetch = f"git fetch --prune --force origin '+refs/tags/o19/{key}/*:refs/tags/o19/{key}/*'"
+    recorded = {m["ref"] for m in markers}
+    problems = [
+        f"start marker {ref} is not a tag in this clone (fetch: {fetch})" for ref in sorted(recorded - set(tags))
+    ]
+    problems += [f"tag {ref} is a start marker the verdict does not record" for ref in sorted(set(tags) - recorded)]
+    if problems:
+        return problems
+    for m in markers:
+        tag = tags[m["ref"]]
+        if tag["kind"] != "tag" or tag["target"] != "commit":
+            problems.append(f"start marker {m['ref']} is not an annotated tag on a commit")
+        elif (m.get("object"), m.get("peeled")) != (tag["object"], tag["peeled"]):
+            problems.append(f"start marker {m['ref']} is not the tag object and commit the verdict records")
+        elif not tag["tagger_date"].isdigit() or m.get("tagger_date") != int(tag["tagger_date"]):
+            problems.append(f"start marker {m['ref']} is dated {tag['tagger_date']}, not {m.get('tagger_date')!r}")
+    return problems
+
+
+def _order_problems(markers: list[dict], rows: list[dict], versions, tags: dict[str, dict]) -> list[str]:
+    """The writer's ``ordering_problems``, with the starts read from the tags and the landings from history."""
+    landed: dict[str, int] = {}
+    for _commit, when, data in versions:
+        for row in json_lines(data):
+            landed.setdefault(as_dict(row.get("provenance")).get("harness_run_id"), when)
+    first: dict[str, float] = {}
+    for row in rows:
+        run_id = as_dict(row.get("provenance")).get("harness_run_id")
+        first[run_id] = min(first.get(run_id, row["ts"]), row["ts"])
+    problems = []
+    for i, m in enumerate(markers):
+        run_id, start = m["run_id"], int(tags[m["ref"]]["tagger_date"])
+        if run_id not in first:
+            continue  # a marker without rows: an aborted attempt, nothing to order
+        if first[run_id] < start:
+            problems.append(f"attempt {m['k']}'s first row ({first[run_id]}) precedes its own marker ({start})")
+        if i + 1 < len(markers):
+            after = int(tags[markers[i + 1]["ref"]]["tagger_date"])
+            if run_id not in landed or landed[run_id] >= after:
+                problems.append(f"attempt {m['k']}'s rows were not on main before attempt {m['k'] + 1}'s marker")
+    return problems
 
 
 def bound_judge(rec: dict, data_rel: str, rows: list[dict], j: Judgement, ctx: Ctx) -> bytes | None:
@@ -1755,8 +1901,8 @@ def o19_within_campaign_problems(cap: dict, key) -> list[str]:
     - D1 (a rowless earlier marker bars) is WRITER-enforced and gate-TRUSTED (design pass S3): the writer reads the
       markers from origin (``ls-remote``); the gate sees only the record's ``apparatus.markers``, but ``_rejudge_with``
       binds every row to its marker (``attempt_k``, ``marker``), so a record that drops a rowless marker and renumbers
-      k is refused unless its rows are forged too: that residue is the forged-verdict class (reproduction.md section
-      12), with a gate-side check of the rows history and the markers against fetched tags owed (#1168)."""
+      k is refused unless its rows are forged too, and ``campaign_record_problems`` (#1168) compares the markers with
+      the fetched tags, so a dropped one fails even then."""
     rejudged = as_dict(cap.get("rejudged"))
     deciding = rejudged.get("deciding_attempt")
     if deciding is None:

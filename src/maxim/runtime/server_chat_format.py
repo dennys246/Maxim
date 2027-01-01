@@ -68,6 +68,13 @@ class ServerChatFormat:
     args: tuple[str, ...]
     source: str
 
+    @property
+    def name(self) -> str:
+        """The format for a report (#2096): the ``--chat_format`` value, plus the content digest of a folded template.
+        Never the template's path, which holds the user's home folder."""
+        value = self.args[1]
+        return f"{value}:{Path(self.args[3]).stem}" if self.source == "model_file_folded" else value
+
 
 #: What every spawn passed before #2071, and what a ChatML profile still passes.
 CHATML = ServerChatFormat(args=("--chat_format", "chatml"), source="profile")

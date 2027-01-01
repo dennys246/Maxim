@@ -8,6 +8,7 @@ Pre-registrations (this harness runs them and nothing else; the protocol constan
   docs/experiments/protocols/exp09_rerun_2026-09-30_preregistration.md   (--exp 09)
   docs/experiments/exp63_carried_recall_prereg.md                        (--exp 63)
   docs/experiments/exp63b_carried_recall_prereg.md                       (--exp 63b)
+  docs/experiments/exp09b_narrative_reflexes_prereg.md                   (--exp 09b)
 
     python scripts/o19_rerun.py preflight --exp 10c2    # every refusal below + a dry-run marker push; spawns nothing
     python scripts/o19_rerun.py --exp 10c2 --write-experiment-results     # one attempt (`run` is the default)
@@ -49,6 +50,7 @@ Exits: 0 the attempt is complete; 1 the attempt aborted (recorded); 2 refused; 3
 from __future__ import annotations
 
 import argparse
+import contextlib
 import fcntl
 import gzip
 import ipaddress
@@ -59,6 +61,7 @@ import os
 import re
 import shutil
 import socket
+import stat
 import subprocess
 import sys
 import tempfile
@@ -79,6 +82,7 @@ HARNESS = "o19_rerun"
 POLL_S = 5.0
 SERVED_EVERY_S = 30.0
 TERM_GRACE_S = 120.0
+EXCEPTIONS = "docs/experiments/evidence_exceptions.json"  # lint_evidence_gate.EXCEPTIONS; a test pins the two equal
 
 
 class Refused(Exception):
@@ -134,7 +138,9 @@ def attempt_complete(exp: str, rows: list[dict]) -> bool:
 
 def check_on_main(rows_file: Path) -> None:
     """HEAD is on ``origin/main``'s history, and the rows file on disk is ``origin/main``'s, reached append-only."""
-    v._git("fetch", "--quiet", "origin", "main")
+    # The refspec is explicit: a clone whose config does not map main (a single-branch clone of another branch) would
+    # fetch it into FETCH_HEAD only, and every read of origin/main below and in check_campaign would be stale (#1173).
+    v._git("fetch", "--quiet", "origin", "+refs/heads/main:refs/remotes/origin/main")
     head = v._git("rev-parse", "HEAD").strip()
     if not v._is_ancestor(head, "origin/main"):
         raise Refused(f"HEAD {head} is not on origin/main: run from merged code (the rig stays on a main commit)")
@@ -282,8 +288,18 @@ def push_marker(exp: str, k: int, run_id: str, *, dry_run: bool) -> str:
         raise Refused(f"could not create the marker tag (not an attempt): {tag.stderr.strip()[-400:]}")
     out = subprocess.run(["git", "push", "origin", ref], cwd=REPO_ROOT, capture_output=True, text=True)
     if out.returncode != 0:
-        subprocess.run(["git", "tag", "-d", name], cwd=REPO_ROOT, capture_output=True)
-        raise Refused(f"marker push failed (not an attempt): {out.stderr.strip()[-400:]}")
+        # A push can land and still report a failure (a connection lost after the remote took it), so ask origin: a
+        # marker there declares the attempt, and calling it "not an attempt" would leave a rowless marker behind.
+        landed = _marker_landed(ref)
+        if landed is None:
+            raise MarkerUnknown(
+                f"marker push failed and origin could not be asked whether {ref} landed (check: git ls-remote --tags "
+                f"origin {ref}): {out.stderr.strip()[-400:]}"
+            )
+        if not landed:
+            subprocess.run(["git", "tag", "-d", name], cwd=REPO_ROOT, capture_output=True)
+            raise Refused(f"marker push failed (not an attempt): {out.stderr.strip()[-400:]}")
+        say(f"the marker push reported a failure, but {ref} is on origin: the attempt runs", sys.stderr)
     return ref
 
 
@@ -354,10 +370,11 @@ def check_scripts(exp: str) -> None:
 
 
 def check_gguf_identity(exp: str, model_path: str) -> None:
-    """Exp 63c, BEFORE the marker: the configured GGUF's SHA-256 is ``PROTOCOL["63c"]["gguf_sha256"]`` (OD-c4: pinned
-    and re-read on the rig), so a same-named file with other bytes costs no attempt (S2' would make every one
-    incomplete). A no-op for every other experiment."""
-    if v.experiment_of(exp) != "63c":
+    """Exp 63c and 09b, BEFORE the marker: the configured GGUF's SHA-256 is the campaign's ``gguf_sha256`` (OD-c4:
+    pinned and re-read on the rig), so a same-named file with other bytes costs no attempt (S2' would make every one
+    incomplete). A no-op for a campaign that pins none."""
+    want = v.PROTOCOL[exp].get("gguf_sha256")
+    if want is None:
         return
     try:
         sha = hashlib.sha256()
@@ -367,8 +384,27 @@ def check_gguf_identity(exp: str, model_path: str) -> None:
         digest = sha.hexdigest()
     except OSError as exc:
         raise Refused(f"the configured GGUF {model_path!r} cannot be read: {exc}") from exc
-    if digest != v.EXP63C_GGUF_SHA256:
-        raise Refused(f"the configured GGUF's SHA-256 is {digest}, not the pinned {v.EXP63C_GGUF_SHA256}")
+    if digest != want:
+        raise Refused(f"the configured GGUF's SHA-256 is {digest}, not the pinned {want}")
+
+
+def check_chat_format(home: Path, exp: str, model_path: str, *, run_id: str = "probe") -> None:
+    """Exp 09b, BEFORE the marker: the sim's server will prompt the model in the format its own file carries, resolved by
+    THIS repo's maxim with the profile the sims use, so a setup error costs no attempt. A no-op for every other
+    experiment."""
+    if v.experiment_of(exp) != "09b":
+        return
+    probe = (
+        "import json\n"
+        "from maxim.models.language.config import load_llm_config\n"
+        "from maxim.runtime.server_chat_format import resolve_server_chat_format\n"
+        "cfg = load_llm_config(profile_override=%r)\n"
+        "got = resolve_server_chat_format(%r, cfg.prompt_style)\n"
+        "print(json.dumps({'source': got.source, 'name': got.name}))\n"
+    ) % (v.MODEL_PROFILE, model_path)
+    got = run_probe(probe, _probe_environment(exp, home=home, run_id=run_id), "chat format")
+    if got.get("source") not in v.CHAT_FORMAT_FILE_SOURCES:
+        raise Refused(f"the server's chat format comes from {got.get('source')!r}, not from the model file")
 
 
 def check_keying(exp: str) -> None:
@@ -611,12 +647,130 @@ def stop_sim(proc) -> None:
         raise
 
 
+class MarkerUnknown(Refused):
+    """The marker push failed and origin could not be asked whether the marker landed: an attempt may be declared."""
+
+
 class HarnessSignal(BaseException):
-    """SIGTERM/SIGHUP to the harness: raised so the running phase still writes its row and stops its sim."""
+    """The operator stopped the harness (a ``kill``, or Ctrl-C twice): raised so the running phase still writes its row
+    and stops its sim."""
 
 
-def _raise_signal(signum, _frame):
-    raise HarnessSignal(f"signal {signum}")
+STOP_GAP_S = 2.0  # longer than a held key waits before it repeats
+STOP_CONFIRM_S = 10.0
+
+
+@contextlib.contextmanager
+def operator_signals():
+    """A run is hard to stop by accident (owner, 2026-12-30: a run stopped by hand can end its campaign).
+
+    - ``kill`` (SIGTERM) stops it.
+    - Ctrl-C or Ctrl-\\ stops it on a second press, :data:`STOP_GAP_S` to :data:`STOP_CONFIRM_S` after the last one. The
+      first only warns, and a key held down is one press. Once it is stopping, one press more counts (``stop_sim``
+      escalates to SIGKILL).
+    - Ctrl-Z does nothing: a suspended harness would run into its own time limit.
+    - A closed terminal or a lost connection (SIGHUP) stops nothing: ``/dev/null`` replaces the terminal it can no
+      longer write to.
+
+    The sim has its own session (:func:`spawn_phase`), so the terminal's signals never reach it."""
+    import signal  # noqa: PLC0415
+
+    last, stopping = float("-inf"), False
+
+    def stop(signum, _frame):
+        nonlocal stopping
+        if _deferred(signum):
+            return
+        stopping = True
+        raise HarnessSignal(f"signal {signum}")
+
+    def confirm(signum, _frame):
+        nonlocal last, stopping
+        if _deferred(signum):
+            return
+        now = time.monotonic()
+        gap, last = now - last, now
+        if gap < STOP_GAP_S:
+            return
+        if stopping or gap <= STOP_CONFIRM_S:
+            stopping = True
+            raise HarnessSignal(f"signal {signum}, twice")
+        with contextlib.suppress(OSError):  # never print(): it is not re-entrant, and the terminal may be gone
+            os.write(
+                2,
+                b"\nStill running. Wait 2 s, then press again within 10 s to stop the run, which can end its campaign.\n",
+            )
+
+    def detach(_signum, _frame):
+        _drop_output(1, 2)
+
+    def stay(_signum, _frame):
+        """Not SIG_IGN, which the sim would inherit. A ``git push`` child shares the terminal and did stop: resume it."""
+        os.kill(0, signal.SIGCONT)
+
+    handlers = {
+        signal.SIGTERM: stop,
+        signal.SIGINT: confirm,
+        signal.SIGQUIT: confirm,
+        signal.SIGHUP: detach,
+        signal.SIGTSTP: stay,
+    }
+    saved = {sig: signal.signal(sig, handler) for sig, handler in handlers.items()}
+    try:
+        yield
+    finally:
+        for sig, handler in saved.items():
+            signal.signal(sig, handler)  # a test process must get its own back
+
+
+_held: list[int] | None = None  # the stops waiting for operator_signals_held to end; None when none need to
+
+
+def _deferred(signum: int) -> bool:
+    if _held is None:
+        return False
+    _held.append(signum)
+    return True
+
+
+@contextlib.contextmanager
+def operator_signals_held():
+    """A stop waits until this ends, then arrives, so a row is never lost or torn (#1031). Held by the handlers of
+    :func:`operator_signals`, not by ``pthread_sigmask``: that blocks one thread, and a signal any other thread takes
+    still runs its Python handler in this one. One assignment turns it on, so no signal falls between two steps."""
+    import signal  # noqa: PLC0415
+
+    global _held
+    if _held is not None:  # nested: the outer one delivers
+        yield
+        return
+    _held = []
+    try:
+        yield
+    finally:
+        waiting, _held = _held, None
+        for sig in dict.fromkeys(waiting):
+            signal.raise_signal(sig)
+
+
+def _drop_output(*fds: int) -> None:
+    """``/dev/null`` in place of a terminal or pipe that may be gone; a regular file (``nohup``, ``>``) is kept."""
+    for fd in fds:
+        with contextlib.suppress(OSError):  # a closed fd has nothing to replace
+            if not stat.S_ISREG(os.fstat(fd).st_mode):
+                null = os.open(os.devnull, os.O_WRONLY)
+                os.dup2(null, fd)
+                os.close(null)
+
+
+def say(text: str, stream=None) -> None:
+    """Print a line of a declared attempt. A reader that is gone (a closed pipe) must not end the attempt."""
+    try:
+        print(text, file=stream or sys.stdout, flush=True)
+    except OSError:
+        _drop_output(
+            2 if stream is sys.stderr else 1
+        )  # the other may still be read, and the interpreter's last flush has somewhere to go
 
 
 def tree_digests(session_dir: Path) -> dict[str, str]:
@@ -633,9 +787,11 @@ def spawn_phase(
     gguf: str,
     timeout_s: float,
     read_served,
+    live: dict | None = None,
     **_kw,
 ):
-    """Run one phase's sim. Returns ``(session_dir | None, report | None, row_fields, run_log, console, error)``."""
+    """Run one phase's sim. Returns ``(session_dir | None, report | None, row_fields, run_log, console, error)``.
+    ``live["started"]`` is set when the sim starts, for a caller that a signal or an error reaches before this returns."""
     from maxim.runtime.system_metrics import short_hostname  # noqa: PLC0415 -- the interpreter is asserted first
 
     argv = v.phase_argv(exp, index, resume)
@@ -659,9 +815,16 @@ def spawn_phase(
     last_read = 0.0
     with console.open("wb") as out:
         cwd = REPO_ROOT if v.experiment_of(exp) == "63c" else None  # 63c's --sim-script path is repo-relative
-        proc = subprocess.Popen(cmd, env=env, stdout=out, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, cwd=cwd)
-        deadline = time.monotonic() + timeout_s
+        proc = None
         try:
+            with operator_signals_held():  # a stop during the spawn arrives here, where the finally ends the sim
+                proc = subprocess.Popen(
+                    cmd, env=env, stdout=out, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, cwd=cwd,
+                    start_new_session=True,  # the terminal's signals are the harness's to judge
+                )  # fmt: skip
+                if live is not None:
+                    live["started"] = True
+            deadline = time.monotonic() + timeout_s
             while proc.poll() is None:
                 if time.monotonic() > deadline:
                     timed_out = True
@@ -674,7 +837,8 @@ def spawn_phase(
                     last_read = time.monotonic()
                 time.sleep(POLL_S)
         finally:
-            stop_sim(proc)  # a timeout or an interrupted harness must not leave the sim (and its server) running
+            if proc is not None:
+                stop_sim(proc)  # a timeout or an interrupted harness must not leave the sim (and its server) running
     fields["end_ts"] = time.time()
     fields["returncode"] = proc.returncode
     fields["depends_on"] = _provenance.depends_on(home, before)
@@ -696,10 +860,13 @@ def spawn_phase(
 # ── mock (offline end to end) ────────────────────────────────────────────────────────────────────────────
 
 
-def mock_phase(exp: str, index: int, *, home: Path, run_id: str, resume: str | None, provenance: dict, **_kw):
+def mock_phase(
+    exp: str, index: int, *, home: Path, run_id: str, resume: str | None, provenance: dict, live: dict, **_kw
+):
     """A fabricated phase that satisfies the protocol, written where a sim would write it, so the copy, hash,
     complete-attempt and verdict paths run end to end without an LLM. Rows from it are stamped mock."""
     name, goal, cap, resumes, _extra, _env = v.PROTOCOL[exp]["phases"][index]
+    live["started"] = True
     session = f"mock_{run_id[:8]}_{index}"
     sdir = home / "sim_reports" / session
     sdir.mkdir(parents=True)
@@ -743,6 +910,11 @@ def mock_phase(exp: str, index: int, *, home: Path, run_id: str, resume: str | N
         lines = mock63b_session(home, session, index, goal, cap, resume, script=script)
     elif v.experiment_of(exp) == "63":
         lines = mock63_session(home, session, index, goal, cap, resume)
+    elif v.experiment_of(exp) == "09b":
+        prov.update(_mock_09b_fields(index, cap), executed_git_hash=provenance.get("executed_git_hash"))
+        report.update(record_kind="sim_report", ts=time.time())
+        (sdir / "report.json").write_text(json.dumps(report))
+        lines = _mock_stores_and_lines(exp, sdir, home, session, name, goal, cap, resumes, resume)
     else:
         lines = _mock_stores_and_lines(exp, sdir, home, session, name, goal, cap, resumes, resume)
     log = Path(tempfile.mkdtemp(prefix="o19-mocklog-")) / v.RUN_LOG
@@ -785,7 +957,9 @@ def _mock_stores_and_lines(exp, sdir, home, session, name, goal, cap, resumes, r
         lines.append(
             {"t": t + 0.1, "e": "enrichment_trace", "goal": goal, "memories": 3, "hippocampus_size": len(prior)}
         )
-        if v.experiment_of(exp) == "09":
+        if v.experiment_of(exp) == "09b":
+            lines[-1].update(agent_id="sim_aut", cue_text="It strikes.", predictions=0, reflexes_evaluated=True)
+        if v.experiment_of(exp) in ("09", "09b"):
             for reflex, inten in (("attack_flinch", 0.15 - 0.01 * turn), ("impact_brace", 0.2)):
                 lines.append(
                     {
@@ -951,14 +1125,18 @@ def _mock_run_evidence() -> dict:
     return stamp
 
 
+# What a server that applies the model file's own template stamps on every call (#2096).
+_MOCK_CHAT_FORMAT = {"chat_format": "chat_template.default", "chat_format_source": "model_file"}
+
+
 def _mock_b0_fields(index: int, cap: int) -> dict:
     """The B0 serving fields a sim report stamps (C4''), for one router that served every turn, at the schema the writer
-    stamps (4, #1944 PR B): its per-identity counts, the window total, a verdict the gate can reproduce (one router serves
-    both roles, so ``shared_router``; a resumed phase is ``prior_state`` too), and the run-evidence stamp with nothing
-    proved (every value None, the shape the gate checks)."""
+    stamps (6, #2096: each call names its chat format): its per-identity counts, the window total, a verdict the gate
+    can reproduce (one router serves both roles, so ``shared_router``; a resumed phase is ``prior_state`` too), and the
+    run-evidence stamp with nothing proved (every value None, the shape the gate checks)."""
     counts = {"started": cap, "success": cap, "exhausted": 0, "budget_reject": 0, "raised": 0}
     return {
-        "provenance_schema": 5,
+        "provenance_schema": 6,
         "run_evidence": _mock_run_evidence(),
         "serving_captured": True,
         "concurrent_sims": False,
@@ -975,18 +1153,42 @@ def _mock_b0_fields(index: int, cap: int) -> dict:
         "llm_calls": {
             "1": {
                 "counts": counts,
-                "entries": [{"n": cap, "identity_source": "local_file", "identity": "a" * 64, "seed_honoured": False}],
+                "entries": [
+                    {
+                        "n": cap,
+                        "identity_source": "local_file",
+                        "identity": "a" * 64,
+                        "seed_honoured": False,
+                        **_MOCK_CHAT_FORMAT,
+                    }
+                ],  # fmt: skip
                 "identities": [{"role": "aut", "agent_id": "sim_aut", "counts": dict(counts)}],
             }
         },
     }
 
 
+def _mock_09b_fields(index: int, cap: int) -> dict:
+    """What a 09b phase's report stamps: the B0 fields, the pinned file's serving fields, and a served call for each of
+    narrator and agent on the one router."""
+    fields = _mock_b0_fields(index, cap)
+    router = _mock_63c_fields(0, cap)["llm_calls"]["1"]
+    half = {**dict.fromkeys(router["counts"], 0), "started": 1, "success": 1}
+    rest = {k: n - half[k] for k, n in router["counts"].items()}
+    router["identities"] = [
+        {"role": "narrator", "agent_id": "sim_orchestrator", "counts": half},
+        {"role": "aut", "agent_id": "sim_aut", "counts": rest},
+    ]
+    # one router serves both roles: what the record itself shows (the gate recomputes it)
+    fields["aut_model_attribution_reasons"] = ["non_aut_role_on_aut_router", "shared_router"]
+    return {**fields, "llm_calls": {"1": router}}
+
+
 def _mock_63c_fields(index: int, cap: int) -> dict:
     """What a 63c phase's report adds: the script's content pin and S2''s serving fields on the one router."""
     served = f"/tmp/o19-home-mock/models/LLM/{v.MODEL_GGUF}"
     entry = {"n": cap, "identity_source": "local_file", "identity": v.EXP63C_GGUF_SHA256, "seed_honoured": False,
-             "backend_kind": "peer", "served_id": served}  # fmt: skip
+             "backend_kind": "peer", "served_id": served, **_MOCK_CHAT_FORMAT}  # fmt: skip
     calls = {"1": {**_mock_b0_fields(index, cap)["llm_calls"]["1"], "entries": [entry]}}
     return {"scenario_content_sha256": v.EXP63C_CONTENT_PINS[index], "llm_calls": calls}
 
@@ -1121,22 +1323,46 @@ def exp63_attempt_problems(exp: str, data_root: Path, sessions: list, *, smoke: 
 
 
 def append_row(rows_file: Path, row: dict) -> None:
-    """Append one row, with SIGTERM/SIGHUP blocked for the write (#1031): a signal mid-write used to lose the row or
-    leave a torn JSON line, which a later attempt's within-campaign check cannot read. A signal that arrives while
-    blocked is delivered right after, so the harness still unwinds through its normal path."""
-    import signal  # noqa: PLC0415
-
+    """Append one row, with the operator's signals held for the write (#1031): a signal mid-write used to lose the row
+    or leave a torn JSON line, which a later attempt's within-campaign check cannot read. A signal that arrives
+    meanwhile is delivered right after, so the harness still unwinds through its normal path."""
     rows_file.parent.mkdir(parents=True, exist_ok=True)
-    blocked = {signal.SIGTERM, signal.SIGHUP}
-    previous = signal.pthread_sigmask(signal.SIG_BLOCK, blocked) if hasattr(signal, "pthread_sigmask") else None
+    with operator_signals_held(), rows_file.open("a", encoding="utf-8") as f:
+        f.write(json.dumps(row, sort_keys=True) + "\n")
+        f.flush()
+        os.fsync(f.fileno())
+
+
+def check_not_settled(exp: str) -> None:
+    """No attempt on a campaign whose data can no longer count (#1173): one with its verdict on ``origin/main``, or one
+    a redaction record there retires, itself or through a predecessor. Read from ``origin/main`` only (fetched by
+    :func:`check_on_main`), never the working tree. A preflight that saves rig time; the evidence gate is the
+    authority. What cannot be read refuses: a retirement cannot be ruled out."""
+    import _evidence_records as R  # noqa: PLC0415
+
+    verdict = f"{v.data_dir(exp)}/verdict.json"
+    if v._git("ls-tree", "--name-only", "origin/main", "--", verdict).strip():
+        raise Refused(f"campaign {exp} already has its verdict on origin/main ({verdict})")
+    raw = v._git_bytes("show", f"origin/main:{EXCEPTIONS}")
     try:
-        with rows_file.open("a", encoding="utf-8") as f:
-            f.write(json.dumps(row, sort_keys=True) + "\n")
-            f.flush()
-            os.fsync(f.fileno())
-    finally:
-        if previous is not None:
-            signal.pthread_sigmask(signal.SIG_SETMASK, previous)
+        entries = json.loads(raw) if raw is not None else None
+    except ValueError as exc:  # JSONDecodeError and UnicodeDecodeError
+        raise Refused(f"origin/main:{EXCEPTIONS} is not JSON ({exc}): a retirement cannot be ruled out") from exc
+    if not isinstance(entries, list) or not all(isinstance(e, dict) for e in entries):
+        raise Refused(f"origin/main:{EXCEPTIONS} is not a readable list of records: a retirement cannot be ruled out")
+    repo, records = R.Repo(REPO_ROOT), R.redaction_records(entries)
+    try:
+        nowhere = [e.get("id") for e in records if not R.retired_dirs(repo, "origin/main", [e])]
+        retired = R.retired_dirs(repo, "origin/main", records)
+    except (R.GateError, R._lint_git.GitUnavailable) as exc:
+        raise Refused(f"origin/main's judge cannot be read ({exc}): a retirement cannot be ruled out") from exc
+    if nowhere:
+        raise Refused(
+            f"redaction records {nowhere} on origin/main name no data directory: a retirement cannot be ruled out"
+        )
+    for key in (exp, *v.predecessors(exp)):
+        if hit := R.retired_by(retired, v.data_dir(key)):
+            raise Refused(f"campaign {key}'s data directory {hit[0]} is retired by redaction record {hit[1]}")
 
 
 def check_campaign(exp: str) -> None:
@@ -1148,6 +1374,7 @@ def check_campaign(exp: str) -> None:
         raise Refused(f"the campaign table is unsound: {problems}")
     if exp in (closed := v.closed_keys()):
         raise Refused(f"campaign {exp} is closed (superseded by {closed[exp]}): run --exp {closed[exp]}")
+    check_not_settled(exp)
     sup = v.PROTOCOL[exp].get("supersedes")
     if sup is not None:
         # #1059 S7: the preflight half of the strict successor gate (the evidence gate stays the authority): no FAILED
@@ -1250,6 +1477,7 @@ def prepare(args: argparse.Namespace, exp: str, mock: bool):
         if not mock:
             gguf = check_model_config(home, exp, run_id=run_id)["model_path"]
             check_gguf_identity(exp, gguf)
+            check_chat_format(home, exp, gguf, run_id=run_id)
             check_port_free(v.SIM_PORT)
             read_served = served_reader()
     except BaseException:  # any refusal or failure before the marker: the fresh home goes too (E2)
@@ -1276,28 +1504,32 @@ def run(args: argparse.Namespace) -> int:
         # Nothing is pushed yet: any failure here is a refusal (2), never "attempt aborted" (1).
         print(f"REFUSED: {type(exc).__name__}: {exc}", file=sys.stderr)
         return 2
-    import signal  # noqa: PLC0415
-
     # Installed BEFORE the marker push (#1031): a signal between the push returning and the attempt starting used to
     # kill the harness outright (no cleanup, the temp home left behind). It now unwinds through the finally below.
-    saved = {sig: signal.signal(sig, _raise_signal) for sig in (signal.SIGTERM, signal.SIGHUP)}
     try:
-        try:
-            if args.command == "preflight":
-                if not mock:
-                    push_marker(exp, k, run_id, dry_run=True)
-                print(f"preflight ok: attempt {k} of Exp {exp} may start (nothing spawned, no marker pushed)")
-                return 0
-            marker = None if mock else push_marker(exp, k, run_id, dry_run=False)
-        except Refused as exc:
-            print(f"REFUSED: {exc}", file=sys.stderr)
-            return 2
-        except HarnessSignal as exc:
-            return _interrupted_at_the_marker(args, exp, k, run_id, mock, exc)
-        return run_attempt(args, exp, mock, rows_file, provenance, run_id, k, home, gguf, read_served, marker, stamps)
+        with operator_signals():
+            try:
+                if args.command == "preflight":
+                    if not mock:
+                        push_marker(exp, k, run_id, dry_run=True)
+                    print(f"preflight ok: attempt {k} of Exp {exp} may start (nothing spawned, no marker pushed)")
+                    return 0
+                marker = None if mock else push_marker(exp, k, run_id, dry_run=False)
+            except MarkerUnknown as exc:
+                print(
+                    f"ABORTED before the first phase: {exc}. If it landed, attempt {k} reads as aborted",
+                    file=sys.stderr,
+                )
+                return 1
+            except Refused as exc:
+                print(f"REFUSED: {exc}", file=sys.stderr)
+                return 2
+            except HarnessSignal as exc:
+                return _interrupted_at_the_marker(args, exp, k, run_id, mock, exc)
+            return run_attempt(
+                args, exp, mock, rows_file, provenance, run_id, k, home, gguf, read_served, marker, stamps
+            )
     finally:
-        for sig, handler in saved.items():
-            signal.signal(sig, handler)
         shutil.rmtree(home, ignore_errors=True)  # every exit path, not only a refusal (#1031's temp-home leak)
         if lock is not None:
             lock.close()
@@ -1327,10 +1559,7 @@ def _interrupted_at_the_marker(args, exp: str, k: int, run_id: str, mock: bool, 
 def run_attempt(
     args, exp, mock, rows_file, provenance, run_id, k, home, gguf, read_served, marker, stamps=None, *, smoke=False
 ) -> int:
-    import signal  # noqa: PLC0415
-
-    saved = {sig: signal.signal(sig, _raise_signal) for sig in (signal.SIGTERM, signal.SIGHUP)}
-    try:
+    with operator_signals():
         return _run_phases(
             args,
             exp,
@@ -1346,16 +1575,13 @@ def run_attempt(
             stamps or {},
             smoke=smoke,
         )
-    finally:
-        for sig, handler in saved.items():
-            signal.signal(sig, handler)  # only while this attempt runs (a test process must get its own back)
 
 
 def _run_phases(
     args, exp, mock, rows_file, provenance, run_id, k, home, gguf, read_served, marker, stamps, *, smoke=False
 ) -> int:
     data_root = rows_file.parent
-    print(f"attempt {k} of Exp {exp}: run {run_id}, marker {marker}, rows {rows_file}")
+    say(f"attempt {k} of Exp {exp}: run {run_id}, marker {marker}, rows {rows_file}")
     phase1_session: str | None = None
     phase1_source: dict[str, str] = {}
     phase1_stores: set[str] = set()
@@ -1364,6 +1590,8 @@ def _run_phases(
         base = {"harness": HARNESS, "exp": exp, "attempt_k": k, "phase_index": index, "marker": marker}
         row: dict = {**base, **stamps, "ts": time.time(), "provenance": provenance}
         problems: list[str] = []
+        live: dict = {}
+        recorded = False
         try:
             if index == 2 and phase1_session and tree_digests(home / "sim_reports" / phase1_session) != phase1_source:
                 problems.append("phase 1's session changed before phase 3")
@@ -1372,7 +1600,7 @@ def _run_phases(
                 start_host = socket.gethostname()  # a needle for the copy check, never recorded (#1166 S3)
                 sdir, report, fields, run_log, console, error = phase(
                     exp, index, home=home, run_id=run_id, resume=resume, provenance=provenance,
-                    gguf=gguf, timeout_s=args.timeout_s, read_served=read_served,
+                    gguf=gguf, timeout_s=args.timeout_s, read_served=read_served, live=live,
                 )  # fmt: skip
                 row.update(fields)
                 if sdir is not None:
@@ -1397,26 +1625,36 @@ def _run_phases(
                 last = index == len(v.PROTOCOL[exp]["phases"]) - 1
                 if not problems and last and v.experiment_of(exp) in ("63", "63b", "63c") and sdir is not None:
                     problems += exp63_attempt_problems(exp, data_root, [phase1_session, sdir.name], smoke=smoke)
+            with operator_signals_held():  # inside the try, so no stop falls between the phase and its row
+                row["sim_started"] = bool(live)  # Exp 09b: a started attempt without its report bars every later one
+                if problems:
+                    row["status"] = "failed"
+                    row["reason"] = row.get("reason") or problems[0]
+                    row["complete_problems"] = problems
+                _provenance.stamp_harness_row(row, mock=mock)
+                assert row["record_kind"] == "harness_row"
+                recorded = True  # before the write: one that fails half way is not tried again
+                append_row(rows_file, row)
         except BaseException as exc:
+            if recorded:
+                raise
             # The attempt counts once its marker is pushed: an interrupted or crashed phase still writes its row.
-            reason = f"harness interrupted: {type(exc).__name__}: {exc}"[:500]
-            problems.append(reason)
-            row.update({"status": "failed", "reason": reason, "complete_problems": problems})
-            append_row(rows_file, _provenance.stamp_harness_row(row, mock=mock))
+            with operator_signals_held():  # from here on, not only for the write: one more press must not lose the row
+                reason = f"harness interrupted: {type(exc).__name__}: {exc}"[:500]
+                problems.append(reason)
+                if live and isinstance(exc, (HarnessSignal, KeyboardInterrupt)):
+                    row["stopped_by_hand"] = True
+                row.update(
+                    {"sim_started": bool(live), "status": "failed", "reason": reason, "complete_problems": problems}
+                )
+                append_row(rows_file, _provenance.stamp_harness_row(row, mock=mock))
             raise
-        if problems:
-            row["status"] = "failed"
-            row["reason"] = row.get("reason") or problems[0]
-            row["complete_problems"] = problems
-        _provenance.stamp_harness_row(row, mock=mock)
-        assert row["record_kind"] == "harness_row"
-        append_row(rows_file, row)
         name = v.PROTOCOL[exp]["phases"][index][0]
-        print(f"  phase {index} ({name}): {row['status']}" + (f" — {problems}" if problems else ""))
+        say(f"  phase {index} ({name}): {row['status']}" + (f" — {problems}" if problems else ""))
         if problems:
             return 1
     if not mock and not smoke:
-        print(
+        say(
             "Next: commit the rows file and the copied sessions to main (a merge-committed data PR); keep the rig here."
         )
     return 0
@@ -1476,8 +1714,12 @@ def smoke_checks(
 
     problems = [p for r in rows for p in r.get("complete_problems") or []]
     complete = len(rows) == len(v.PROTOCOL[exp]["phases"]) and all(r.get("status") == "ok" for r in rows)
-    check("C1-C4'' hold on both phases (complete_problems)", complete, "; ".join(problems))
+    check("C1-C4'' hold on every phase (complete_problems)", complete, "; ".join(problems))
     if not complete:
+        return checks, reported
+    if v.experiment_of(exp) == "09b":
+        smoke_checks_09b(_copied_phase(data_root, rows[0]["session_id"])["lines"], check)
+        smoke_checks_outputs(exp, data_root, rows, check)
         return checks, reported
     base, gate = (_copied_phase(data_root, r["session_id"]) for r in rows)
     goal = v.PROTOCOL[exp]["phases"][1][1]
@@ -1520,13 +1762,27 @@ def smoke_checks(
     check("select_arc_for_goal(goal) is None", arc is None, repr(arc))
     stores = ((gate["report"].get("provenance") or {}).get("resume") or {}).get("stores") or {}
     check("phase 2's resume.stores.hippocampus reads loaded", stores.get("hippocampus") == "loaded", repr(stores))
+    smoke_checks_outputs(exp, data_root, rows, check)
+    if v.experiment_of(exp) == "63c":
+        smoke_checks_63c([base, gate], check, reported)
+    return checks, reported
+
+
+def smoke_checks_outputs(exp: str, data_root: Path, rows: list[dict], check) -> None:
+    """The checks every smoke ends with: the evidence gate's own, and the secret scan over what would be committed."""
     reasons = _smoke_sim_reasons(rows)
     check("every row's sim passes the evidence gate's judge_sim_fields", not reasons, "; ".join(reasons))
     leaks = _smoke_leak_locations(exp, data_root)
     check("lint_secrets finds nothing in the outputs", not leaks, "; ".join(leaks))
-    if v.experiment_of(exp) == "63c":
-        smoke_checks_63c([base, gate], check, reported)
-    return checks, reported
+
+
+def smoke_checks_09b(lines: list[dict], check) -> None:
+    """Exp 09b's smoke: the log carries what the FAIL reading and the reported values read. Never a gate, a firing count
+    or an intensity: a smoke must not show a result before the first marker."""
+    traces = [r for _i, r in v._aut_traces(lines)]
+    fields = ("cue_text", "reflexes_evaluated", "predictions", "t")
+    bad = [i for i, r in enumerate(traces) if any(k not in r for k in fields)]
+    check("every agent trace carries the fields the FAIL reading reads", traces and not bad, f"traces without: {bad}")
 
 
 _NARRATOR_SUBMIT = ("LLM submit", "LLM proposes")  # the narrator's own sim_exec lines (63b's run log)
@@ -1612,13 +1868,23 @@ def smoke_checks_63c(phases: list[dict], check, reported: list[str]) -> None:
     reported.append(f"phase 2 hippocampus_size by turn (the arrival plus the AUT's records): {sizes}")
 
 
+def _smoke_arc(exp: str, home: Path, run_id: str) -> str | None:
+    """The scripted arc the sim would pick for the goal (its repr), or None."""
+    probe = (
+        "import json\nfrom maxim.simulation.arcs import select_arc_for_goal\n"
+        f"print(json.dumps({{'arc': repr(select_arc_for_goal({v.PROTOCOL[exp]['phases'][1][1]!r}))}}))\n"
+    )
+    arc = run_probe(probe, _probe_environment(exp, home=home, run_id=run_id), "arc").get("arc")
+    return None if arc == "None" else arc
+
+
 def smoke(args: argparse.Namespace) -> int:
-    """``smoke --exp 63b``: the protocol's argv at 8 turns from a throwaway home, rows and copies in a temp directory,
+    """``smoke --exp 63b`` (or 63c, 09b): the protocol's argv at 8 turns from a throwaway home, rows and copies in a temp directory,
     no marker and nothing under ``docs/experiments/data/``: one per candidate commit, never an attempt. Exit 0 only
     when every check holds; then ``preflight`` at the merged commit."""
     exp, mock = args.exp, bool(args.mock)
-    if v.experiment_of(exp) not in ("63b", "63c"):
-        print("REFUSED: the smoke is Exp 63b's and 63c's pre-marker instrument check", file=sys.stderr)
+    if v.experiment_of(exp) not in ("09b", "63b", "63c"):
+        print("REFUSED: the smoke is Exp 09b's, 63b's and 63c's pre-marker instrument check", file=sys.stderr)
         return 2
     if args.write_experiment_results:
         print("REFUSED: a smoke writes no committed evidence", file=sys.stderr)
@@ -1635,17 +1901,15 @@ def smoke(args: argparse.Namespace) -> int:
             check_scripts(exp)
             check_keying(exp)
             check_host_identity()
-            stamps = {"memory_strategy": check_memory_strategy(home, exp, run_id=run_id)}
-            probe = (
-                "import json\nfrom maxim.simulation.arcs import select_arc_for_goal\n"
-                f"print(json.dumps({{'arc': repr(select_arc_for_goal({v.PROTOCOL[exp]['phases'][1][1]!r}))}}))\n"
-            )
-            arc_repr = run_probe(probe, _probe_environment(exp, home=home, run_id=run_id), "arc").get("arc")
-            arc = None if arc_repr == "None" else arc_repr
+            stamps, arc = {}, None
+            if v.experiment_of(exp) != "09b":  # Exp 63's C4' and its arc check
+                stamps = {"memory_strategy": check_memory_strategy(home, exp, run_id=run_id)}
+                arc = _smoke_arc(exp, home, run_id)
             gguf, read_served = "", None
             if not mock:
                 gguf = check_model_config(home, exp, run_id=run_id)["model_path"]
                 check_gguf_identity(exp, gguf)
+                check_chat_format(home, exp, gguf, run_id=run_id)
                 check_port_free(v.SIM_PORT)
                 read_served = served_reader()
         except _provenance.ProvenanceError as exc:

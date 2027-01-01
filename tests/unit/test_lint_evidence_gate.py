@@ -88,6 +88,12 @@ class Rig:
         _git(self.root, "commit", "-q", "-m", msg, date=date)
         return _git(self.root, "rev-parse", "HEAD")
 
+    def mark(self, ref: str, commit: str, start: int) -> dict:
+        """Push an attempt's start marker as the harness does (an annotated tag dated ``start``), and return the marker
+        fields the writer reads back from it."""
+        _git(self.root, "tag", "-a", "-m", "start", ref.removeprefix("refs/tags/"), commit, date=f"@{start} +0000")
+        return {"ref": ref, "object": _git(self.root, "rev-parse", ref), "peeled": commit, "tagger_date": float(start)}
+
     def base(self, text: str) -> str:
         self.write(LEDGER, text)
         self.base_sha = self.commit("base", BASE_DATE)
@@ -146,6 +152,11 @@ def o19_attempt(rig: Rig, exp: str, executed: str, *, monkeypatch, rows_edit=Non
     rows_path.write_text("".join(json.dumps(r, sort_keys=True) + "\n" for r in rows))
     if rows_edit:
         rows_edit(rig)
+    if first:  # the earlier attempt lands before the next one starts, as the harness requires
+        both = rows_path.read_text().splitlines(keepends=True)
+        rows_path.write_text("".join(both[: len(first.splitlines())]))
+        rig.commit(f"o19 {exp}: attempt 1's rows land", BASE_DATE)
+        rows_path.write_text("".join(both))
     if side_branch:
         _git(rig.root, "checkout", "-q", "-b", "side")
     landed = rig.commit(f"o19 {exp}: the attempt's rows land", BASE_DATE)
@@ -165,9 +176,11 @@ def o19_attempt(rig: Rig, exp: str, executed: str, *, monkeypatch, rows_edit=Non
     bound = {
         p: _git(rig.root, "rev-parse", f"{landed}:{p}") for p in (R.O19_JUDGE, R.O19_RERUN, v.PROTOCOL[exp]["prereg"])
     }
+    start = int(min(r["ts"] for r in rows)) - 1
     markers = [
-        {"run_id": a["run_id"], "k": a["k"], "ref": f"{v.MARKER_NAMESPACE}/{exp}/attempt-{a['k']}-{a['run_id']}",
-         "peeled": executed}
+        {"run_id": a["run_id"], "k": a["k"],
+         **rig.mark(f"{v.MARKER_NAMESPACE}/{exp}/attempt-{a['k']}-{a['run_id']}", executed,
+                    int(min((r["ts"] for r in a["rows"]), default=start)) - 1)}
         for a in ordered
     ]  # fmt: skip
     out.update(
@@ -2304,7 +2317,15 @@ def _close_campaign_1(rig: Rig, monkeypatch, *, rows_edit=None, record_edit=None
     out.update(
         apparatus_checked=True,
         apparatus={
-            "markers": [{"run_id": rid, "k": 1, "ref": f"{v.MARKER_NAMESPACE}/10/attempt-1-{rid}", "peeled": executed}]
+            "markers": [
+                {
+                    "run_id": rid,
+                    "k": 1,
+                    **rig.mark(
+                        f"{v.MARKER_NAMESPACE}/10/attempt-1-{rid}", executed, int(min(r["ts"] for r in rows)) - 1
+                    ),
+                }
+            ]
         },  # fmt: skip
         bound_files={
             p: _git(rig.root, "rev-parse", f"{landed}:{p}")
@@ -3045,6 +3066,7 @@ def test_the_real_pass_table_scopes_match_each_rows_current_head() -> None:
             "T3-9 is STALE (owner 2026-12-30, #2071: its only usable run was prompted in the wrong chat format); "
             "exp09_verdict targets the move out of it, not a re-date at STALE"
         ),
+        ("exp09b_verdict", "T3-9"): "T3-9 is STALE; exp09b_verdict targets the move out of it, not a re-date at STALE",
         # B4 prerequisite 7 (docs/plans/b4_prereq7_evidence_approach.md §1): T1-2 is STALE until B4's confirmatory
         # fire; leaving STALE is a move to the kinds' targets, never a re-date at STALE, and the pilot kind moves no row.
         ("b4_verdict", "T1-2"): "T1-2 is STALE; b4_verdict targets the move out of it, not a re-date at STALE",
@@ -3182,8 +3204,7 @@ def test_a_maintained_after_a_clean_earlier_attempt_is_supported(rig, monkeypatc
 
 
 def test_a_rowless_earlier_marker_bars_the_deciding_attempt(rig, monkeypatch) -> None:
-    """D1: a start marker whose rows never landed cannot be judged, so it bars (writer-enforced: the writer reads
-    origin's markers; the gate trusts the record's, design pass S3)."""
+    """D1: a start marker whose rows never landed cannot be judged, so it bars."""
     failures = _t11_within(rig, monkeypatch, rowless_first=True)
     assert any("(#1079)" in f and "rowless" in f for f in failures), failures
 
@@ -3191,7 +3212,7 @@ def test_a_rowless_earlier_marker_bars_the_deciding_attempt(rig, monkeypatch) ->
 def test_a_record_that_drops_a_rowless_marker_and_renumbers_is_refused(rig, monkeypatch) -> None:
     """Exec S1: dropping attempt 1's (rowless) start marker and renumbering the deciding attempt to k = 1 would make
     the within-campaign trigger vacuous. The rows the harness stamped still name attempt 2 and its marker, so the
-    gate refuses the record unless the rows are forged too (that residue: #1168)."""
+    gate refuses the record; when the rows are forged too, the tags show it (#1168, below)."""
 
     def renumber(record):
         (_dropped, deciding) = record["apparatus"]["markers"]
@@ -4033,3 +4054,206 @@ def test_a_matched_apparatus_waiver_is_an_allowance(rig) -> None:
 def test_a_clean_apparatus_check_is_clean_support(rig) -> None:
     j = _judge_rows(rig, "w7", lambda: _row(rig, apparatus_record_check=_arc()))
     assert j.status == G.ESTABLISHED and not j.allowed_dirty, j.reasons
+
+
+# ── #1168: the gate re-checks a campaign's rows history and start markers ─────────────────────────────────
+
+O19_09 = f"{DATA}/rerun_exp09_o19"
+FORGED = "refs/tags/o19/09/attempt-2-" + "e" * 32
+
+
+def _retag(
+    rig: Rig, record: dict, commit: str | None = None, *, start: int | None = None, annotated: bool = True
+) -> None:
+    """Replace the record's one start marker in this clone, leaving the record as it was."""
+    m = record["apparatus"]["markers"][0]
+    name = m["ref"].removeprefix("refs/tags/")
+    _git(rig.root, "tag", "-d", name)
+    if annotated:
+        rig.mark(m["ref"], commit or m["peeled"], int(start or m["tagger_date"]))
+    else:
+        _git(rig.root, "tag", name, commit or m["peeled"])
+
+
+def _drop_tag(rig: Rig, record: dict) -> None:
+    _git(rig.root, "tag", "-d", record["apparatus"]["markers"][0]["ref"].removeprefix("refs/tags/"))
+
+
+@pytest.mark.parametrize(
+    "tamper, expected",
+    [
+        (_drop_tag, "is not a tag in this clone (fetch: git fetch --prune --force"),
+        (lambda rig, r: rig.mark(FORGED, r["apparatus"]["markers"][0]["peeled"], 1), "a start marker the verdict does not record"),
+        (lambda rig, r: rig.mark("refs/tags/o19/09/deep/er", r["apparatus"]["markers"][0]["peeled"], 1), "does not record"),
+        (lambda rig, r: _retag(rig, r, annotated=False), "not an annotated tag on a commit"),
+        (lambda rig, r: _retag(rig, r, start=1_000_000_000), "not the tag object and commit"),
+        (lambda rig, r: _retag(rig, r, _git(rig.root, "rev-parse", "HEAD")), "not the tag object and commit"),
+    ],
+)  # fmt: skip
+def test_the_start_markers_are_the_tags_in_this_clone(rig, monkeypatch, tamper, expected) -> None:
+    record = _t39_move(rig, monkeypatch)
+    assert rig.run()[0] == []
+    tamper(rig, record)
+    failures = rig.run()[0]
+    assert any(expected in f for f in failures), failures
+
+
+def test_another_campaigns_tags_are_not_this_ones(rig, monkeypatch) -> None:
+    _t39_move(rig, monkeypatch)
+    rig.mark("refs/tags/o19/09b/attempt-1-" + "e" * 32, rig.base_sha, 1)
+    assert rig.run()[0] == []
+
+
+def test_a_forged_marker_date_is_refused(rig, monkeypatch) -> None:
+    _t39_move(rig, monkeypatch, verdict_edit=lambda r: r["apparatus"]["markers"][0].update(tagger_date=1.0))
+    failures = rig.run()[0]
+    assert any("is dated" in f and "not 1.0" in f for f in failures), failures
+
+
+def test_an_attempt_that_starts_before_its_marker_is_refused(rig, monkeypatch) -> None:
+    def late(record):
+        _retag(rig, record, start=4_000_000_000)
+        m = record["apparatus"]["markers"][0]
+        m.update(object=_git(rig.root, "rev-parse", m["ref"]), tagger_date=4_000_000_000.0)
+
+    _t39_move(rig, monkeypatch, verdict_edit=late)
+    failures = rig.run()[0]
+    assert any("precedes its own marker" in f for f in failures), failures
+
+
+def test_an_attempt_not_on_main_before_the_next_marker_is_refused(rig, monkeypatch) -> None:
+    def early(record):
+        m = record["apparatus"]["markers"][1]
+        _git(rig.root, "tag", "-d", m["ref"].removeprefix("refs/tags/"))
+        m.update(rig.mark(m["ref"], m["peeled"], 1_000_000_000))  # long before attempt 1's rows landed
+
+    failures = _t11_within(rig, monkeypatch, earlier=_clean_attempt_1, record_edit=early)
+    assert any("attempt 1's rows were not on main before attempt 2's marker" in f for f in failures), failures
+
+
+def _rewritten_history(rig: Rig, monkeypatch) -> None:
+    """Main once held other rows at the campaign's path: a bad attempt, edited away before the verdict."""
+
+    def rewrite(rg: Rig) -> None:
+        path = rg.root / O19_09 / "rows.jsonl"
+        kept = path.read_bytes()
+        path.write_text(json.dumps({"status": "failed", "provenance": {"harness_run_id": "e" * 32}}) + "\n")
+        rg.commit("an earlier version of the rows", BASE_DATE)
+        path.write_bytes(kept)
+
+    _t39_move(rig, monkeypatch, rows_edit=rewrite)
+
+
+def test_a_rows_file_rewritten_on_main_is_refused(rig, monkeypatch) -> None:
+    _rewritten_history(rig, monkeypatch)
+    failures = rig.run()[0]
+    assert any("the rows file was rewritten on main" in f for f in failures), failures
+
+
+def test_a_replace_ref_cannot_hide_a_rewrite(rig, monkeypatch) -> None:
+    _rewritten_history(rig, monkeypatch)
+    _git(rig.root, "replace", "--graft", rig.base_sha)  # the landing commit, with its parents hidden
+    assert "earlier version" not in _git(rig.root, "log", "--format=%s", rig.base_sha)
+    failures = rig.run()[0]  # every git call of the gate must see the real parents, its ancestry checks included
+    assert any("the rows file was rewritten on main" in f for f in failures), failures
+    assert "GIT_NO_REPLACE_OBJECTS" not in os.environ and "GIT_GRAFT_FILE" not in os.environ
+
+
+def test_a_grafts_file_cannot_hide_a_rewrite(rig, monkeypatch) -> None:
+    _rewritten_history(rig, monkeypatch)
+    grafts = rig.root / ".git" / "info" / "grafts"
+    grafts.parent.mkdir(exist_ok=True)
+    grafts.write_text(f"{rig.base_sha}\n")
+    assert "earlier version" not in _git(rig.root, "log", "--format=%s", rig.base_sha)
+    failures = rig.run()[0]
+    assert any("the rows file was rewritten on main" in f for f in failures), failures
+
+
+def _two_branch_rows(root: Path) -> tuple[Path, str]:
+    """A repository whose main holds one row and a branch of it, with a second row then landed on main."""
+    _git(root, "init", "-q", "-b", "main")
+    rows = root / "rows.jsonl"
+    rows.write_text("{}\n")
+    _git(root, "add", "-A")
+    _git(root, "commit", "-q", "-m", "one row", date=BASE_DATE)
+    _git(root, "branch", "old")
+    rows.write_text("{}\n{}\n")
+    _git(root, "commit", "-q", "-am", "two rows", date=BASE_DATE)
+    return rows, _git(root, "rev-parse", "HEAD")
+
+
+def test_a_merge_that_takes_the_older_rows_is_a_rewrite(tmp_path) -> None:
+    """git's default history walk follows the parent whose file is the same, and would never show the dropped row."""
+    rows, landed = _two_branch_rows(tmp_path)
+    tree = _git(tmp_path, "rev-parse", "old^{tree}")
+    merge = _git(tmp_path, "commit-tree", tree, "-p", landed, "-p", "old", "-m", "merge", date=BASE_DATE)
+    versions = R._rows_versions(R.Repo(tmp_path), merge, rows.name)
+    assert len(versions) == 3
+    assert "rewritten on main" in R._rows_history_problems(versions, versions[-1][0])[0]
+
+
+def test_a_rows_file_deleted_and_restored_is_refused(tmp_path) -> None:
+    rows, _ = _two_branch_rows(tmp_path)
+    kept = rows.read_text()
+    rows.unlink()
+    _git(tmp_path, "commit", "-q", "-am", "gone", date=BASE_DATE)
+    rows.write_text(kept)
+    _git(tmp_path, "add", "-A")
+    _git(tmp_path, "commit", "-q", "-m", "back", date=BASE_DATE)
+    with pytest.raises(R.GateError):
+        R._rows_versions(R.Repo(tmp_path), "HEAD", rows.name)
+
+
+def test_every_committed_campaigns_record_holds() -> None:
+    """#1168 on the REAL evidence. Needs full history and the ``o19`` tags: CI's unit-tests job has both."""
+    repo = R.Repo(REPO)
+    if repo.is_shallow() or not repo.git("tag", "-l", "o19/*").strip():
+        pytest.skip("this clone has no full history or no o19 tags")
+    ctx = R.Ctx(repo=repo, base="HEAD", ref="HEAD", legacy={}, prereg={}, table={}, retired={})
+    seen = []
+    for path in sorted((REPO / DATA).glob("*/verdict.json")):
+        rec = json.loads(path.read_text())
+        if rec.get("kind") in R.O19_KINDS:
+            rows = R.json_lines(repo.blob("HEAD", rec["data"]))
+            assert R.campaign_record_problems(rec, rows, rec["data"], ctx) == [], path
+            seen.append(rec["experiment"])
+    assert {"09", "10", "10c2", "63", "63b", "63c"} <= set(seen)
+
+
+def test_rows_appended_after_the_verdict_are_refused(rig, monkeypatch) -> None:
+    record = _t39_move(rig, monkeypatch)
+    ctx = _ctx(rig)
+    raw = R.Repo(rig.root).blob(rig.base_sha, record["data"])
+    versions = [("a" * 40, 1, raw), ("b" * 40, 2, raw + b"{}\n")]
+    assert R._rows_history_problems(versions[:1], record["data_sha256"]) == []
+    assert "no longer the bytes judged" in R._rows_history_problems(versions, record["data_sha256"])[0]
+    assert R._rows_history_problems([], record["data_sha256"]) == ["the rows file has no history on main"]
+    assert R.campaign_record_problems(record, R.json_lines(raw), record["data"], ctx) == []
+
+
+def test_a_git_error_fails_and_never_skips(rig, monkeypatch) -> None:
+    _t39_move(rig, monkeypatch)
+    monkeypatch.setattr(R, "_campaign_git", _raise_git)
+    failures = rig.run()[0]
+    assert any("history or markers do not hold: cannot be read (GitUnavailable" in f for f in failures), failures
+
+
+def test_a_shallow_clone_is_refused(rig, monkeypatch) -> None:
+    record = _t39_move(rig, monkeypatch)
+    monkeypatch.setattr(R.Repo, "is_shallow", lambda self: True)
+    rows = R.json_lines((rig.root / record["data"]).read_bytes())
+    assert "shallow" in R.campaign_record_problems(record, rows, record["data"], _ctx(rig))[0]
+
+
+def _raise_git(*_a, **_k):
+    raise R._lint_git.GitUnavailable("git is gone")
+
+
+def test_a_missing_tag_does_not_switch_off_the_evidence_ratchet(rig, monkeypatch) -> None:
+    """The base record cannot be judged without its tag: it must read as unjudged, never as merely not established."""
+    record = _t39_move(rig, monkeypatch)
+    path = f"{O19_09}/verdict.json"
+    assert R.judge_entry(path, _ctx(rig)).status == R.ESTABLISHED
+    _drop_tag(rig, record)
+    j = R.judge_entry(path, _ctx(rig))
+    assert j.status == R.NOT_ESTABLISHED and R.unjudged(j), j.reasons
