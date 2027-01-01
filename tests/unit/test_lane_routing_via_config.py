@@ -266,10 +266,11 @@ class TestTheMigrationFollowsTheWriterLock:
         assert done.returncode == 0, done.stderr
         assert done.stdout.split()[-3:] == expected, done.stdout
 
-    def test_a_read_that_owes_no_migration_imports_neither_the_writer_nor_role_detection(self, fake_home):
-        """With no peer.yml, the first config read of a process decides "not applicable" before it imports the config
-        writer or role detection, as it did before the migration moved under the lock: those imports inside a run's
-        first read broke the loop's step-clock goldens (``tests/unit/_loop_harness.py::_PREIMPORT``)."""
+    def test_a_read_that_owes_no_migration_imports_no_runtime_module(self, fake_home):
+        """With no peer.yml, the first config read of a process decides "not applicable" before it imports any
+        ``maxim.runtime`` module (the config writer and role detection among them), as it did before the migration
+        moved under the lock: those imports inside a run's first read broke the loop's step-clock goldens
+        (``tests/unit/_loop_harness.py::_PREIMPORT``)."""
         code = (
             "import sys\n"
             "from maxim.runtime.config_loader import load_config\n"
@@ -993,6 +994,62 @@ class TestTheMigrationFollowsTheWriterLock:
             peer_yml.chmod(0o600)
         cfg = load_config()
         assert cfg.llm.n_ctx == 6144 and cfg.role is None
+
+    def test_a_leader_with_a_looping_peer_yml_symlink_still_reads_writes_and_is_a_leader(self, fake_home):
+        """A peer.yml that cannot even be stat'd (a symlink to itself) is left to the leader check: on a leader the
+        migration never applies, so config reads, writes and role detection carry on."""
+        from maxim.runtime import config_writer as cw
+        from maxim.runtime.role import detect_role
+
+        _write_cloudflared(fake_home)
+        peer_yml = fake_home / "maxim" / "peer.yml"
+        peer_yml.parent.mkdir(parents=True, exist_ok=True)
+        peer_yml.symlink_to(peer_yml)
+        cw.set_field("llm.n_ctx", "6144")
+        assert load_config().llm.n_ctx == 6144
+        assert detect_role()[0] == "leader"
+
+    def test_a_looping_peer_yml_symlink_refuses_a_write_and_warns_a_read(self, fake_home, caplog):
+        """Not on a leader, a peer.yml that cannot be stat'd is a peer.yml that cannot be read (owner ruling
+        2026-12-30): a write refuses, naming the OS error but not the host path, and a read warns; neither ends the
+        migration."""
+        from maxim.exceptions import PeerYmlMigrationUnavailable
+        from maxim.runtime import config_writer as cw
+
+        peer_yml = fake_home / "maxim" / "peer.yml"
+        peer_yml.parent.mkdir(parents=True, exist_ok=True)
+        peer_yml.symlink_to(peer_yml)
+        with pytest.raises(PeerYmlMigrationUnavailable, match="peer.yml exists but cannot be read") as raised:
+            cw.set_field("llm.n_ctx", "6144")
+        assert str(fake_home) not in str(raised.value)
+        assert not config_path().exists()
+        with caplog.at_level(logging.WARNING, logger="maxim.runtime.config_loader"):
+            assert load_config() == MaximConfig()
+        assert any("could not be prepared" in r.getMessage() for r in caplog.records)
+        peer_yml.unlink()
+        _write_peer_yml(fake_home)
+        cw.set_field("llm.n_ctx", "6144")
+        cfg = load_config()
+        assert cfg.role == "peer" and cfg.llm.n_ctx == 6144
+
+    def test_a_peer_yml_removed_after_its_presence_check_reads_as_absent(self, fake_home, monkeypatch):
+        """peer.yml deleted between the reader's presence check and its read is absent, like a missing one: never a
+        refusal over a file that is gone."""
+        import maxim.utils.paths as paths
+        from maxim.peer.config import read_peer_config_or_raise
+
+        _write_peer_yml(fake_home)
+        peer_yml = fake_home / "maxim" / "peer.yml"
+        real = paths.config_file_present
+
+        def present_then_gone(path):
+            found = real(path)
+            if Path(path).name == "peer.yml" and found:
+                peer_yml.unlink()
+            return found
+
+        monkeypatch.setattr(paths, "config_file_present", present_then_gone)
+        assert read_peer_config_or_raise() is None
 
     def test_a_peer_yml_that_is_not_utf8_refuses_a_write(self, fake_home):
         """A peer.yml that cannot be decoded cannot be read either (owner ruling 2026-12-30): a write refuses and

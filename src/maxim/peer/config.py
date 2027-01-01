@@ -70,7 +70,10 @@ def read_peer_config_or_raise() -> PeerConfig | None:
     path = peer_config_path()
     if not config_file_present(path):  # an unreadable config dir raises, never reads as "no peer.yml" (#1403)
         return None
-    content = path.read_text(encoding="utf-8")  # what write_peer_config writes, whatever the locale
+    try:
+        content = path.read_text(encoding="utf-8")  # what write_peer_config writes, whatever the locale
+    except FileNotFoundError:  # removed since the check above: absent, like a missing one
+        return None
     fields: dict[str, str] = {}
     for line in content.splitlines():
         stripped = line.strip()

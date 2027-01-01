@@ -2089,13 +2089,18 @@ def _peer_yml_owed(target: Path) -> Any:
         _migration_attempted = True
         return
 
-    # No peer.yml: not applicable, decided before anything else is imported (the common case; an unreadable
-    # config dir raises ConfigDirUnreadable here, #1403).
+    # No peer.yml: not applicable, decided before anything else is imported (the common case). lstat, not stat: only
+    # a definitely missing entry counts here; a symlink (even a looping one) or an entry that cannot be lstat'd goes
+    # on to the leader check and the reader below, so a leader never refuses over a peer.yml it cannot read.
     from maxim.peer.config import peer_config_path, read_peer_config_or_raise
 
-    if not config_file_present(peer_config_path()):
+    try:
+        os.lstat(peer_config_path())
+    except (FileNotFoundError, NotADirectoryError):
         _migration_attempted = True
         return
+    except OSError as e:
+        logger.debug("config: peer.yml cannot be lstat'd (%s); the leader check and the reader decide", e)
 
     # Cloudflared check (preserves leader case), BEFORE peer.yml is read: on a leader the migration never
     # applies, so a stale peer.yml it cannot read must not refuse its config writes.
@@ -2114,12 +2119,19 @@ def _peer_yml_owed(target: Path) -> Any:
     # Read peer.yml (a file removed since the check above reads as absent below)
     try:
         peer = read_peer_config_or_raise()
-    except (OSError, UnicodeDecodeError) as e:
+    except (OSError, UnicodeDecodeError, ConfigDirUnreadable) as e:
         # Owed but unreadable, not UTF-8 included (owner decision 2026-12-30): a write refuses, never ends the
-        # migration unread.
+        # migration unread. ConfigDirUnreadable here is peer.yml itself failing its stat (a looping symlink): the
+        # config dir was searched above. The reason names the OS error, never the host path.
+        cause = e.__cause__ if isinstance(e, ConfigDirUnreadable) else e
+        if isinstance(cause, UnicodeDecodeError):
+            reason = "it is not UTF-8 text"
+        elif isinstance(cause, OSError):
+            reason = cause.strerror or type(cause).__name__
+        else:
+            reason = type(e).__name__
         raise PeerYmlMigrationUnavailable(
-            "peer.yml exists but cannot be read for the peer.yml → config.json migration: "
-            f"{'it is not UTF-8 text' if isinstance(e, UnicodeDecodeError) else e.strerror or type(e).__name__}"
+            f"peer.yml exists but cannot be read for the peer.yml → config.json migration: {reason}"
         ) from e
     except Exception as e:
         logger.debug("config: peer.yml read failed during migration check: %s", e)
