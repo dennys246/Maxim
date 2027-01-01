@@ -2089,6 +2089,14 @@ def _peer_yml_owed(target: Path) -> Any:
         _migration_attempted = True
         return
 
+    # No peer.yml: not applicable, decided before anything else is imported (the common case; an unreadable
+    # config dir raises ConfigDirUnreadable here, #1403).
+    from maxim.peer.config import peer_config_path, read_peer_config_or_raise
+
+    if not config_file_present(peer_config_path()):
+        _migration_attempted = True
+        return
+
     # Cloudflared check (preserves leader case), BEFORE peer.yml is read: on a leader the migration never
     # applies, so a stale peer.yml it cannot read must not refuse its config writes.
     # (It handles an unreadable candidate itself, like role detection's rank 4; a failure here is a defect, never
@@ -2103,9 +2111,7 @@ def _peer_yml_owed(target: Path) -> Any:
         _migration_attempted = True  # definitive — leader case
         return
 
-    # Read peer.yml; bail if absent (an in-repo import: a failure is a defect, never "not applicable")
-    from maxim.peer.config import read_peer_config_or_raise
-
+    # Read peer.yml (a file removed since the check above reads as absent below)
     try:
         peer = read_peer_config_or_raise()
     except (OSError, UnicodeDecodeError) as e:
@@ -2185,12 +2191,13 @@ def _maybe_migrate_from_peer_yml(target: Path) -> None:
     tried again by the next config read or write; the caller's read still produces a valid config. Reached while
     this thread holds the config lock it raises :class:`ConfigLockHeld` (``config_writer._config_file_lock``).
     """
-    # Local import to avoid the writer module pulling load_config back into a cycle at module-init time.
-    from maxim.runtime.config_writer import write_migration_seed
-
     try:
         if _peer_yml_owed(target) is None:  # inside the try: an unreadable peer.yml warns on a read
             return
+        # Local import, only once the migration is owed: the writer module would pull load_config back into a cycle
+        # at module-init time, and a read that owes nothing imports nothing.
+        from maxim.runtime.config_writer import write_migration_seed
+
         write_migration_seed(target)
     except PeerYmlMigrationUnavailable as e:
         logger.warning(

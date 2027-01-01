@@ -266,6 +266,21 @@ class TestTheMigrationFollowsTheWriterLock:
         assert done.returncode == 0, done.stderr
         assert done.stdout.split()[-3:] == expected, done.stdout
 
+    def test_a_read_that_owes_no_migration_imports_neither_the_writer_nor_role_detection(self, fake_home):
+        """With no peer.yml, the first config read of a process decides "not applicable" before it imports the config
+        writer or role detection, as it did before the migration moved under the lock: those imports inside a run's
+        first read broke the loop's step-clock goldens (``tests/unit/_loop_harness.py::_PREIMPORT``)."""
+        code = (
+            "import sys\n"
+            "from maxim.runtime.config_loader import load_config\n"
+            "before = set(sys.modules)\n"
+            "load_config()\n"
+            "print(sorted(m for m in set(sys.modules) - before if m.startswith('maxim.runtime')))\n"
+        )
+        done = _run_child(fake_home, code)
+        assert done.returncode == 0, done.stderr
+        assert done.stdout.strip().splitlines()[-1] == "[]", done.stdout
+
     def test_the_migrated_write_is_one_atomic_write_with_its_format_version(self, fake_home):
         """The migration and the write land as ONE ``atomic_write_json`` of a ``_format_version``-stamped file."""
         _write_peer_yml(fake_home)
