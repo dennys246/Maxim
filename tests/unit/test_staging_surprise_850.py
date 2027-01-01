@@ -107,21 +107,33 @@ def _staged_surprise(monkeypatch: pytest.MonkeyPatch, tmp_path: Any, completed: 
     return value
 
 
+def _staging_exec(bus: Any, tmp_path: Any, *, rpe_weight: float) -> Any:
+    """A real ``ExecAgent`` with staging wired and its significance weights set by hand: only surprise counts. Fresh
+    weights are drawn at random, and a random draw decides whether a goal's score passes the 0.5 threshold, and with it
+    whether the sidecar code runs at all."""
+    from maxim.agents import exec_agent
+    from maxim.agents.memory_agent import MemoryAgent
+    from maxim.utils.call_identity import CallRole
+
+    execs = exec_agent.ExecAgent(bus, MemoryAgent(bus), shared_router=None, role=CallRole.AGENT)
+    scn = MagicMock()
+    scn.temporal_anomaly_score.return_value = 0.25
+    execs.wire_staging(str(tmp_path / "short_term_memory"), MagicMock(), scn, weights_path=str(tmp_path / "w.json"))
+    for name, learned in execs._weight_learner.weights.items():
+        learned.weight = rpe_weight if name == "rpe_magnitude" else 0.0
+    return execs
+
+
 def test_a_finished_goal_stages_its_own_calls_surprise(monkeypatch, tmp_path):
     """The red gate, on the shipped path: the real ExecAgent and NAc. Goal a's call was surprising (0.8); goal b's
     call was attributed nothing. Before #850 both staged with their contemplation link's first surprise (0.5)."""
     from maxim.agents import exec_agent
     from maxim.agents.bus import AgentBus
-    from maxim.agents.memory_agent import MemoryAgent
     from maxim.decisions.nac import NAc
-    from maxim.utils.call_identity import CallRole
 
     bus = AgentBus()
-    execs = exec_agent.ExecAgent(bus, MemoryAgent(bus), shared_router=None, role=CallRole.AGENT)
+    execs = _staging_exec(bus, tmp_path, rpe_weight=0.75)
     execs.wire_nac(NAc())
-    execs.wire_staging(
-        str(tmp_path / "short_term_memory"), MagicMock(), MagicMock(), weights_path=str(tmp_path / "w.json")
-    )
     staged: list[float] = []
     real_context = exec_agent.CycleContext
 
@@ -138,6 +150,33 @@ def test_a_finished_goal_stages_its_own_calls_surprise(monkeypatch, tmp_path):
         _run_call(agent, rpe=rpe)
     assert [c.goal_id for c in agent.completed] == ["a", "b"]
     assert staged == [pytest.approx(0.8), 0.0]
+
+
+@pytest.mark.parametrize("rpe_weight, staged", [(0.75, True), (0.7, False)], ids=["just-above", "just-below"])
+def test_a_goal_is_staged_only_above_the_threshold(tmp_path, rpe_weight, staged):
+    """A surprising goal is written to short-term memory with its own surprise; one that scores just
+    under the threshold is not (0.8 scores 0.517 and 0.483 under these weights)."""
+    import json
+
+    from maxim.agents.bus import AgentBus
+
+    bus = AgentBus()
+    execs = _staging_exec(bus, tmp_path, rpe_weight=rpe_weight)
+
+    agent = _goal_agent(bus=bus)
+    execs._record_contemplation_meta("a", contemplated=True, refined=False)
+    agent.propose("a")
+    _run_call(agent, rpe=0.8)
+
+    sidecars = [json.loads(path.read_text()) for path in (tmp_path / "short_term_memory").glob("*.json")]
+    assert len(sidecars) == staged
+    if staged:
+        [sidecar] = sidecars
+        assert sidecar["rpe"]["raw"] == pytest.approx(0.8)
+        assert sidecar["significance_score"] > 0.5
+        assert sidecar["active_goal"] == "a"
+        assert sidecar["outcome"] == {"success": True, "valence": 1.0}
+        assert sidecar["temporal"]["anomaly_score"] == 0.25
 
 
 def test_a_goals_staging_reads_its_own_calls_surprise(monkeypatch, tmp_path):
