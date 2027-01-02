@@ -6,6 +6,8 @@ import threading
 import weakref
 from typing import Any
 
+from maxim.exceptions import PromptStyleUnknown
+from maxim.models.language.file_chat_format import PromptFormat, resolve_prompt_format
 from maxim.utils.logging import warn
 from maxim.utils.optional_deps import require_optional_dependency
 
@@ -50,6 +52,8 @@ class _LlamaCppBackend:
         self._llm = None
         self._lock = threading.Lock()
         self.requires_prompt_formatting = True
+        self.prompt_format: PromptFormat | None = None  # decided when the model file is known (#2097)
+        self._format_refusal: PromptStyleUnknown | None = None  # remembered until unload(), so later calls fail fast
         # A missing model this backend may not download (#1343): asked once, then every later call fails fast.
         self._download_refused = False
         self._security_refusal: BaseException | None = None  # a remembered SECURITY_REFUSALS refusal (#1315 item 10b)
@@ -126,6 +130,16 @@ class _LlamaCppBackend:
                     warn("LLM model_path still not found after download: %s", model_path)
                     return False
 
+            # Before the load, and outside its try: a refusal is typed and reaches the caller (#2097).
+            if self._format_refusal is not None:
+                raise self._format_refusal.with_traceback(None)
+            try:
+                self.prompt_format = resolve_prompt_format(
+                    model_path, self.cfg.prompt_style, style_omitted=self.cfg.prompt_style_omitted
+                )
+            except PromptStyleUnknown as refusal:
+                self._format_refusal = refusal
+                raise
             try:
                 # Sanity-check n_ctx against model name hints to avoid
                 # GGML_ASSERT crashes from over-sized KV cache allocations.
@@ -173,6 +187,33 @@ class _LlamaCppBackend:
         """Pre-load the model. Call at startup to avoid first-request latency."""
         return self._ensure()
 
+    def complete_chat(
+        self, system: str, user: str, *, max_tokens: int, temperature: float, stop: tuple[str, ...]
+    ) -> str:
+        """The reply to one system and one user text, in the format this model file was found to use (#2097). The
+        format is not known before the file is, so callers never build the prompt for this backend."""
+        if not self._ensure():
+            return ""
+        chosen = self.prompt_format
+        assert chosen is not None  # _ensure sets it before it loads the model
+        return self.complete(
+            chosen.build(system, user),
+            max_tokens=max_tokens,
+            temperature=temperature,
+            stop=tuple(dict.fromkeys((*stop, *chosen.stop))),
+        )
+
+    @staticmethod
+    def _without_second_bos(llm: Any, prompt: str) -> str | list[int]:
+        """``prompt``, or its tokens without the start token it wrote itself when llama.cpp adds one too: a model
+        prompted with two of them replies worse (#2097). llama-cpp-python adds none to a prompt given as tokens."""
+        start = [llm.token_bos()]
+        added = list(llm.tokenize(b"", add_bos=True, special=True))  # what this vocabulary puts around any text
+        if added[:1] != start:
+            return prompt
+        tokens = list(llm.tokenize(prompt.encode("utf-8"), add_bos=False, special=True))
+        return tokens + added[1:] if tokens[:1] == start else prompt
+
     def complete(
         self,
         prompt: str,
@@ -210,15 +251,19 @@ class _LlamaCppBackend:
         elif hasattr(self.cfg, "repeat_penalty"):
             gen_kwargs["repeat_penalty"] = float(self.cfg.repeat_penalty)
 
-        out = self._llm(str(prompt), **gen_kwargs)
+        llm = self._llm  # one reference: unload() may drop the backend's own at any time
+        if llm is None:
+            return ""
+        out = llm(self._without_second_bos(llm, str(prompt)), **gen_kwargs)
         try:
             return str(out["choices"][0]["text"])
         except Exception:
             return ""
 
     def unload(self) -> None:
-        """Unload the model to free memory."""
+        """Unload the model to free memory. The next load reads the file's chat format again."""
         with self._lock:
+            self._format_refusal = None
             if self._llm is not None:
                 del self._llm
                 self._llm = None

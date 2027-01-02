@@ -752,8 +752,7 @@ def test_the_delta_refuses_an_entry_that_vanished_and_balance_checks_the_entries
 def test_the_in_process_llama_backend_is_the_only_one_that_honours_its_seed() -> None:
     from maxim.models.language.llama_backend import _LlamaCppBackend
 
-    backend = object.__new__(_LlamaCppBackend)
-    backend.cfg = dataclasses.replace(LLMConfig(), model_path="/m/q.gguf", quantization="Q4_K_M", seed=7)
+    backend = _LlamaCppBackend(LLMConfig(model_path="/m/q.gguf", quantization="Q4_K_M", seed=7))
     served = _router()._served_call_for("p", "m", backend, 0.1)
     assert (served.backend_kind, served.endpoint, served.quantization) == ("llama", "/m/q.gguf", "Q4_K_M")
     assert served.seed == 7 and served.seed_honoured is True

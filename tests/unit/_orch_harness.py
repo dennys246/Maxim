@@ -1132,6 +1132,7 @@ def _scripted_llama_backend(fake: FakeRouter, records: list[dict[str, Any]], mod
     from types import SimpleNamespace
 
     from maxim.models.language import call_accounting
+    from maxim.models.language.file_chat_format import PromptFormat
     from maxim.models.language.llama_backend import _LlamaCppBackend
     from maxim.utils.file_digest import BackgroundDigest
 
@@ -1139,6 +1140,7 @@ def _scripted_llama_backend(fake: FakeRouter, records: list[dict[str, Any]], mod
         _SCRIPTED_LLAMA_CLASS = type("_ScriptedLlamaBackend", (_ScriptedBackend, _LlamaCppBackend), {})
     backend = _SCRIPTED_LLAMA_CLASS(fake, records, model)  # _ScriptedBackend.__init__ (first in the MRO)
     backend.cfg = SimpleNamespace(model_path=str(gguf), seed=-1, quantization=None)
+    backend.prompt_format = PromptFormat(name="chatml", source="profile", build=lambda system, user: user)
     call_accounting.record_load_digest(str(gguf), call_accounting.new_load_serial(), BackgroundDigest(str(gguf)))
     return backend
 

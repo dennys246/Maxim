@@ -23,6 +23,7 @@ from types import SimpleNamespace
 import pytest
 
 from maxim.models.language import call_accounting as CA
+from maxim.models.language.config import LLMConfig
 from maxim.runtime.server_chat_format import CHATML
 from maxim.utils.file_digest import file_stat
 from maxim.simulation import serving_provenance as SP
@@ -508,7 +509,7 @@ def test_g10_the_llama_backend_records_its_digest_at_load(tmp_path, monkeypatch)
     fake = SimpleNamespace(Llama=lambda **_k: object())
     monkeypatch.setattr("maxim.models.language.llama_backend.require_optional_dependency", lambda *a, **k: fake)
     monkeypatch.setattr(CA, "_load_digests_requested", True)  # a process that runs sims
-    cfg = SimpleNamespace(model_path=str(gguf), n_ctx=512, model_base="", quantization=None, profile="p", seed=-1)
+    cfg = LLMConfig(model_path=str(gguf), n_ctx=512, model_base="", profile="p")
     backend = _LlamaCppBackend(cfg)
     assert backend._ensure()
     gguf.write_bytes(b"swapped after load, another size")  # a report-time hash would read these bytes
@@ -619,7 +620,7 @@ def test_g10_a_process_that_never_ran_a_sim_records_no_load_digest(tmp_path, mon
     fake = SimpleNamespace(Llama=lambda **_k: object())
     monkeypatch.setattr("maxim.models.language.llama_backend.require_optional_dependency", lambda *a, **k: fake)
     monkeypatch.setattr(CA, "_load_digests_requested", False)
-    cfg = SimpleNamespace(model_path=str(gguf), n_ctx=512, model_base="", quantization=None, profile="p", seed=-1)
+    cfg = LLMConfig(model_path=str(gguf), n_ctx=512, model_base="", profile="p")
     backend = _LlamaCppBackend(cfg)  # held: a collected backend's finalizer would drop a digest and pass vacuously
     assert backend._ensure()
     assert CA.load_digests(str(gguf)) == []

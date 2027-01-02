@@ -224,7 +224,7 @@ def _llama_identity(endpoint: str, deadline: Deadline | None) -> dict[str, Any]:
 
 
 # What the owned server's own launch proves about an entry it served. For every other entry the chat format stays as the
-# router recorded it: the style of a prompt Maxim wrote, else unknown, since another program applied it (#2096).
+# router recorded it: the format of a prompt Maxim wrote, else unknown, since another program applied it (#2096).
 _OWNED_FIELDS = ("identity", "identity_source", "kv_quant", "chat_format", "chat_format_source")
 
 

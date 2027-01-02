@@ -1032,9 +1032,25 @@ class PromptStyleUnknown(LLMRoutingConfigInvalid):
 
     fix_hint = (
         "Use one of the listed names in the setting named above. Remove the setting only if the model's profile has a "
-        "prompt style of its own; without one, the Mistral format is used."
+        "prompt style of its own, or the model file has a chat template."
     )
     event = "prompt_style_unknown"  # the CLI's warning event for this refusal (CONFIG_REFUSALS)
+
+
+class ChatFormatRefused(PromptStyleUnknown):
+    """No chat format is known for a model file run in this process (#2097): the file has no usable chat template and
+    nothing sets a prompt style, or its template can't carry the system and the user text.
+
+    Raised by ``models/language/file_chat_format.py`` before the model is loaded. A :class:`PromptStyleUnknown`, so the
+    router re-raises it and never tries the next provider. Unlike the other config refusals it is only known once the
+    model file is read, so ``LLMRouter.wait_ready`` re-raises it to a run that waits for its model.
+    """
+
+    fix_hint = (
+        "Set MAXIM_LLM_PROMPT_STYLE, or prompt_style next to the model in llm.json or profiles.yml, to the format the "
+        "model was trained on, or use a model file that includes a chat template."
+    )
+    event = "chat_format_refused"  # the CLI's warning event for this refusal (CONFIG_REFUSALS)
 
 
 class CloudBudgetInvalid(InvalidConfigError):
@@ -1364,6 +1380,7 @@ __all__ = [
     "MissingConfigError",
     "InvalidConfigError",
     "LLMRoutingConfigInvalid",
+    "ChatFormatRefused",
     "PromptStyleUnknown",
     "CloudLaneUnserved",
     "CloudBudgetInvalid",

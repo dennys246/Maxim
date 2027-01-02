@@ -54,8 +54,8 @@ class ServedCall:
     and endpoint (``backend_kind`` ``"llama"`` = the in-process llama backend, ``endpoint`` its model path;
     ``"peer"`` = a Maxim/llama.cpp server, ``endpoint`` its base URL, ``served_id`` its ``/v1/models`` id as
     cached then; else ``"other"``), the backend's seed and whether it honours it, the backend's quantization
-    when it loads the file itself, and the call's temperature. ``chat_format`` is the style Maxim wrote the prompt in
-    (#2096), ``None`` with source ``"unknown"`` when another program applied the format. Every field is part of the entry key, so a
+    when it loads the file itself, and the call's temperature. ``chat_format`` is the format Maxim wrote the prompt in,
+    from the profile or the model file (#2096, #2097), ``None`` with source ``"unknown"`` when another program applied the format. Every field is part of the entry key, so a
     served id discovered between calls splits the entry rather than merging. Runtime-ephemeral (never
     persisted as a dataclass)."""
 

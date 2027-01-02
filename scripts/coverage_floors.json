@@ -3,8 +3,8 @@
   "band": 1.0,
   "min_package_statements": 200,
   "overall": {
-    "percent": 79.6,
-    "missing": 23117
+    "percent": 80.6,
+    "missing": 22437
   },
   "packages": {
     "maxim/<root>": {
@@ -112,8 +112,8 @@
       "missing": 737
     },
     "maxim/models": {
-      "percent": 74.4,
-      "missing": 1833
+      "percent": 75.5,
+      "missing": 1794
     },
     "maxim/modes": {
       "percent": 80.6,

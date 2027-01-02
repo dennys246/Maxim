@@ -120,6 +120,18 @@ def test_a_file_that_is_not_chatml_wins_over_a_profile_that_says_so(tmp_path, ca
     assert "r1-qwen.gguf" in caplog.text and "ChatML" in caplog.text
 
 
+def test_phi4_is_not_chatml(tmp_path):
+    """It opens a turn as ChatML does, then writes ``<|im_sep|>`` where ChatML has a line break (#2097)."""
+    pytest.importorskip("llama_cpp.llama_chat_format")
+    template = (
+        "{% for m in messages %}{{ '<|im_start|>' + m['role'] + '<|im_sep|>' + m['content'] + '<|im_end|>' }}"
+        "{% endfor %}{% if add_generation_prompt %}{{ '<|im_start|>assistant<|im_sep|>' }}{% endif %}"
+    )
+    fmt = resolve_server_chat_format(write_gguf(tmp_path / "phi-4.gguf", template), "chatml")
+    assert fmt.source == "model_file"
+    assert render(fmt, template, MESSAGES).startswith("<|im_start|>system<|im_sep|>SYS<|im_end|>")
+
+
 @pytest.mark.parametrize(
     ("style", "template", "source", "expected"),
     [

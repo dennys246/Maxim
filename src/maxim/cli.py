@@ -1828,9 +1828,9 @@ def _start_server_llm(logger: logging.Logger) -> str | None:
     """Server mode's LLM: ``None`` once it is ready, else why it is not (#1338: never "ready" when it is not).
 
     A refusal (``RUN_REFUSALS``: a leader or offline refusal, or an llm.json the build cannot apply, #1601) propagates:
-    neither is "run without the LLM".
+    neither is "run without the LLM". A model file with no usable chat format is a reason, not a refusal to serve.
     """
-    from maxim.exceptions import RUN_REFUSALS
+    from maxim.exceptions import RUN_REFUSALS, ChatFormatRefused
 
     try:
         from maxim.runtime.lane_backends import build_primary_router
@@ -1848,6 +1848,8 @@ def _start_server_llm(logger: logging.Logger) -> str | None:
                 "no model server is running on this leader, so peers get no model; if auto-spawn was tried, its log "
                 "line says why (it is skipped without a GPU, with a remote or cloud model, or when turned off)"
             )
+    except ChatFormatRefused as refused:  # one model file's, so a leader stays up for its peers to change it (#2097)
+        return f"{refused}. {refused.fix_hint}"
     except RUN_REFUSALS:
         raise
     except Exception as _srv_err:
