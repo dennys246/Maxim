@@ -12,8 +12,8 @@ without inheriting from it. The Protocol exists so that:
 
 The router uses two dispatch paths:
   Path A (requires_prompt_formatting=True): calls complete() with a pre-formatted
-    prompt string. Used by the transformers backend. The llama.cpp backend picks its format from the model file
-    (#2097), so the router hands it the system and user text instead: _LlamaCppBackend.complete_chat().
+    prompt string. Both in-process backends pick their format from the model's own template (#2097, #2106), so the
+    router hands them the system and user text instead: complete_chat().
   Path B (requires_prompt_formatting=False): calls complete_with_usage() with
     structured system/user messages. Used by cloud backends (Anthropic, OpenAI).
   Path C (fallback): calls complete() if complete_with_usage is missing.

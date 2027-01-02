@@ -40,7 +40,6 @@ from maxim.models.language.prompt_formats import (
     _build_prompt,
     require_prompt_style,
     set_by_hand,
-    warn_style_never_set,
 )
 from maxim.models.language.json_parser import _extract_json_object
 from maxim.models.language.llama_backend import _LlamaCppBackend
@@ -219,6 +218,11 @@ _IN_PROCESS_TYPES = frozenset(LLAMA_CPP_PROVIDER_TYPES + _TORCH_TYPES)
 def _model_loaded(cfg: LLMConfig, provider_type: str) -> str:
     """What an in-process backend loads for ``cfg``: transformers reads ``model_base``, llama.cpp ``model_path``."""
     return cfg.model_base if provider_type in _TORCH_TYPES else cfg.model_path or cfg.model_base
+
+
+def _picks_its_format(backend: Any) -> bool:
+    """Whether ``backend`` is an in-process one that builds its own prompt, from the system and the user text."""
+    return hasattr(type(backend), "complete_chat")
 
 
 def _style_never_set(built: LLMConfig, provider: dict[str, Any], session: LLMConfig, provider_type: str) -> bool:
@@ -720,10 +724,7 @@ class LLMRouter:
             **(provider_cfg.get(RESOLVED_MODEL_KEY) or {}),
         )
         provider_type = self._provider_type(provider_cfg)
-        never_set = _style_never_set(built, provider_cfg, self.cfg, provider_type)
-        if never_set and provider_type in _TORCH_TYPES:  # llama.cpp asks the model file instead (#2097)
-            warn_style_never_set(_model_loaded(built, provider_type), built.prompt_style)
-        return replace(built, prompt_style_omitted=never_set)
+        return replace(built, prompt_style_omitted=_style_never_set(built, provider_cfg, self.cfg, provider_type))
 
     def _default_provider(self) -> str:
         if self._routing_policy.provider_priority:
@@ -1536,7 +1537,7 @@ class LLMRouter:
                 provider_cfg = self._providers.get(provider_key, {})
                 kind, endpoint, served = "other", str(provider_cfg.get("base_url") or ""), ""
             chat_format, chat_format_source = None, "unknown"
-            if isinstance(backend, _LlamaCppBackend):  # the format it chose from the model file (#2097)
+            if _picks_its_format(backend):  # from the model's own template (#2097, #2106)
                 if backend.prompt_format is not None:
                     chat_format, chat_format_source = backend.prompt_format.name, backend.prompt_format.source
             elif getattr(backend, "requires_prompt_formatting", True):  # the prompt _invoke_backend built (#2096)
@@ -2095,7 +2096,7 @@ class LLMRouter:
                 "temperature": temperature,
                 "stop": tuple(getattr(prompt_cfg, "stop", ("</s>",))),
             }
-            if isinstance(backend, _LlamaCppBackend):  # it picks the format, once the model file is known (#2097)
+            if _picks_its_format(backend):  # once the model's own template is known (#2097, #2106)
                 text = backend.complete_chat(redacted_system, redacted_user, **limits)
             else:
                 text = backend.complete(_build_prompt(prompt_cfg, redacted_system, redacted_user), **limits)

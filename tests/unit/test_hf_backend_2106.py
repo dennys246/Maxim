@@ -2,7 +2,7 @@
 
 ``torch`` and ``transformers`` are small fakes: numpy arrays for tensors, a one-character-per-token tokenizer, and a
 model that writes a scripted reply and asks the stopping criteria after each token, as ``generate`` does.
-``test_with_the_real_libraries`` runs the same backend on a tiny random model where they are installed.
+``test_hf_backend_real_libraries_2106.py`` runs the same backend on a tiny random model where they are installed.
 """
 
 from __future__ import annotations
@@ -15,12 +15,25 @@ from types import ModuleType, SimpleNamespace
 import numpy as np
 import pytest
 
+from maxim.exceptions import ChatFormatRefused, PromptStyleUnknown
+from maxim.models.language import call_accounting
 from maxim.models.language.config import LLMConfig
+from maxim.models.language.prompt_formats import _build_prompt
 from maxim.models.language.router import LLMRouter
 from maxim.models.language.transformers_backend import _PyTorchTransformersBackend
 from maxim.models.language.types import BackendContextOverflow
+from maxim.utils.optional_deps import OptionalDependencyError
+from tests.unit.test_server_chat_format_2071 import CHATML_FILE, DEEPSEEK, GEMMA, LLAMA2, LLAMA3, MISTRAL, PHI3
 
 SPECIALS = ("<s>", "</s>", "<|im_start|>", "<|im_end|>")
+TEMPLATES = {
+    "chatml": CHATML_FILE,
+    "llama3_instruct": LLAMA3,
+    "llama2_chat": LLAMA2,
+    "mistral_instruct": MISTRAL,
+    "gemma": GEMMA,
+    "phi3": PHI3,
+}
 CHATML_PROMPT = "<|im_start|>system\nSYS<|im_end|>\n<|im_start|>user\nUSR<|im_end|>\n<|im_start|>assistant\n"
 
 
@@ -29,8 +42,19 @@ class _Tokenizer:
 
     bos_token, bos_token_id, eos_token, eos_token_id = "<s>", 0, "</s>", 1
 
-    def __init__(self, adds_bos: bool = False) -> None:
-        self.adds_bos = adds_bos
+    def __init__(self, chat_template: str | dict | None = CHATML_FILE, adds_bos: bool = False) -> None:
+        self.chat_template, self.adds_bos = chat_template, adds_bos
+
+    def apply_chat_template(self, messages, *, chat_template, tokenize, add_generation_prompt) -> str:
+        """Rendered as ``transformers`` renders it."""
+        from jinja2.sandbox import ImmutableSandboxedEnvironment
+
+        assert tokenize is False and add_generation_prompt is True
+        env = ImmutableSandboxedEnvironment(trim_blocks=True, lstrip_blocks=True)
+        env.globals["raise_exception"] = _refuse
+        return env.from_string(chat_template).render(
+            messages=messages, add_generation_prompt=True, bos_token=self.bos_token, eos_token=self.eos_token
+        )
 
     def __call__(self, text, *, return_tensors=None, add_special_tokens=True, truncation=False, max_length=None):
         parts = re.findall("|".join(map(re.escape, SPECIALS)) + "|.", text, re.S)
@@ -42,6 +66,10 @@ class _Tokenizer:
     def decode(self, ids, skip_special_tokens=False) -> str:
         texts = (SPECIALS[i] if i < 100 else chr(i - 100) for i in ids)
         return "".join(t for t in texts if not (skip_special_tokens and t in SPECIALS))
+
+
+def _refuse(message: str) -> None:
+    raise ValueError(message)
 
 
 class _Model:
@@ -129,3 +157,166 @@ def test_the_router_reports_a_prompt_that_is_too_long(caplog) -> None:
     assert router._complete_text("S" * 50, "U", temperature=0.0, max_tokens=8)[0] == ""
     assert "prompt overflows p's context window" in caplog.text
     assert router._provider_states["p"].last_error.startswith("context_overflow")
+
+
+def ask(backend, system: str = "SYS", user: str = "USR", stop: tuple[str, ...] = ()) -> str:
+    return backend.complete_chat(system, user, max_tokens=50, temperature=0.0, stop=stop)
+
+
+def sent(libraries) -> str:
+    """What the model was shown, special tokens included."""
+    return libraries.tokenizer.decode(libraries.model.seen)
+
+
+@pytest.mark.parametrize("adds_bos", [False, True])
+@pytest.mark.parametrize("style", sorted(TEMPLATES))
+def test_a_right_profile_keeps_todays_prompt(libraries, caplog, style, adds_bos) -> None:
+    libraries.tokenizer = _Tokenizer(TEMPLATES[style], adds_bos)
+    backend = backend_for(prompt_style=style)
+    assert ask(backend) == "reply"
+    today = _build_prompt(backend.cfg, "SYS", "USR")
+    assert sent(libraries) == "<s>" * adds_bos + (today.removeprefix("<s>") if adds_bos else today)
+    assert (backend.prompt_format.name, backend.prompt_format.source) == (style, "profile")
+    assert caplog.text == ""
+
+
+def test_two_start_tokens_become_one_on_the_ids_and_the_mask(libraries) -> None:
+    libraries.tokenizer = _Tokenizer(LLAMA2, adds_bos=True)
+    ask(backend_for(prompt_style="llama2_chat"))
+    assert libraries.model.seen[0] == 0 and libraries.model.seen[1] != 0
+    assert libraries.model.mask_len == len(libraries.model.seen)
+
+
+@pytest.mark.parametrize("template", [DEEPSEEK, LLAMA3, {"default": DEEPSEEK, "tool_use": CHATML_FILE}])
+def test_a_wrong_profile_follows_the_tokenizer_and_says_so(libraries, caplog, template) -> None:
+    libraries.tokenizer = _Tokenizer(template, adds_bos=True)
+    backend = backend_for()
+    assert ask(backend) == "reply"
+    own = template["default"] if isinstance(template, dict) else template
+    messages = [{"role": "system", "content": "SYS"}, {"role": "user", "content": "USR"}]
+    rendered = libraries.tokenizer.apply_chat_template(
+        messages, chat_template=own, tokenize=False, add_generation_prompt=True
+    )
+    assert sent(libraries) == rendered and "<|im_start|>" not in rendered  # nothing added around it either
+    assert backend.prompt_format.source == "model_file"
+    assert caplog.text.count("using the tokenizer's") == 1
+
+
+def test_a_template_that_writes_no_start_token_gets_none(libraries) -> None:
+    """A template writes every special token its model needs, as the ``transformers`` guide says."""
+    libraries.tokenizer = _Tokenizer(CHATML_FILE, adds_bos=True)
+    ask(backend_for(prompt_style="gemma"))
+    assert sent(libraries).startswith("<|im_start|>")
+
+
+def test_a_template_ends_the_reply_at_its_own_end_token(libraries) -> None:
+    libraries.tokenizer, libraries.reply = _Tokenizer(DEEPSEEK), "one</s>two"
+    assert ask(backend_for()) == "one"
+    assert libraries.model.written == len("one") + 1
+
+
+def test_a_template_with_no_system_role_gets_it_in_the_user_message(libraries) -> None:
+    libraries.tokenizer = _Tokenizer(GEMMA)
+    backend = backend_for()
+    ask(backend)
+    assert backend.prompt_format.source == "model_file_folded"
+    assert "SYS\n\nUSR" in sent(libraries)
+
+
+def test_a_style_set_by_hand_beats_the_tokenizer(libraries, monkeypatch, caplog) -> None:
+    monkeypatch.setenv("MAXIM_LLM_PROMPT_STYLE", "chatml")
+    libraries.tokenizer = _Tokenizer(LLAMA3)
+    ask(backend_for())
+    assert sent(libraries) == CHATML_PROMPT and "as asked" in caplog.text
+
+
+def test_no_template_uses_the_style_that_was_set_with_a_warning(libraries, caplog) -> None:
+    libraries.tokenizer = _Tokenizer(None)
+    ask(backend_for())
+    assert sent(libraries) == CHATML_PROMPT and "has no chat template" in caplog.text
+
+
+@pytest.mark.parametrize(
+    ("template", "omitted", "why"),
+    [
+        (None, True, "its tokenizer has no chat template"),
+        ({"tool_use": CHATML_FILE}, True, "several chat templates and no default"),
+        ("{{ raise_exception('never') }}", False, "can't carry a system message"),
+        ("{% if %}", False, "can't carry a system message"),
+    ],
+    ids=["none", "no-default", "refuses", "broken"],
+)
+def test_no_usable_format_is_refused_before_the_load_each_time(libraries, template, omitted, why) -> None:
+    libraries.tokenizer = _Tokenizer(template)
+    backend = backend_for(prompt_style_omitted=omitted)
+    for _ in range(2):  # the second call used to be an empty reply
+        with pytest.raises(ChatFormatRefused, match=why):
+            ask(backend)
+    assert libraries.loads == 0
+    libraries.tokenizer = _Tokenizer(CHATML_FILE)
+    backend.unload()
+    assert ask(backend) == "reply"  # unload() forgets the refusal
+
+
+def test_an_unknown_style_is_refused_as_one() -> None:
+    with pytest.raises(PromptStyleUnknown, match="not a prompt style"):
+        ask(backend_for(prompt_style="llama3"))
+
+
+def test_a_load_that_fails_is_still_an_empty_reply(libraries, monkeypatch) -> None:
+    def fail(*_a, **_k):
+        raise OSError("no such model")
+
+    monkeypatch.setattr(sys.modules["transformers"].AutoModelForCausalLM, "from_pretrained", fail)
+    backend = backend_for()
+    assert (ask(backend), ask(backend), backend.warmup()) == ("", "", False)
+
+
+def test_a_failed_load_after_unload_does_not_repeat_an_old_refusal(libraries, monkeypatch) -> None:
+    libraries.tokenizer = _Tokenizer(None)
+    backend = backend_for(prompt_style_omitted=True)
+    with pytest.raises(ChatFormatRefused):
+        ask(backend)
+    backend.unload()
+    monkeypatch.setattr(sys.modules["transformers"].AutoTokenizer, "from_pretrained", lambda *_a, **_k: 1 / 0)
+    assert (ask(backend), ask(backend)) == ("", "")
+
+
+def _router(**entry) -> LLMRouter:
+    provider = {"type": "pytorch", "model_base": "Org/A", **entry}
+    return LLMRouter(LLMConfig(enabled=True, prompt_style="chatml", providers={"p": provider}))
+
+
+def test_a_dispatch_follows_the_tokenizer_and_the_report_names_it(libraries) -> None:
+    libraries.tokenizer = _Tokenizer(LLAMA3)
+    router = _router()
+    before = call_accounting.snapshot()
+    assert router._complete_text("SYS", "USR", temperature=0.0, max_tokens=8)[0] == "reply"
+    assert "<|start_header_id|>system<|end_header_id|>" in sent(libraries)
+    window, _ = call_accounting.delta(before, call_accounting.snapshot())
+    (key,) = window[router.call_serial]["entries"]
+    entry = call_accounting.entry_dict(key, 1)
+    assert (entry["chat_format"], entry["chat_format_source"]) == ("chat_template.default", "model_file")
+
+
+def test_a_refused_format_reaches_the_call_and_the_run_that_waits(libraries) -> None:
+    libraries.tokenizer = _Tokenizer(None)
+    with pytest.raises(ChatFormatRefused):
+        _router()._complete_text("SYS", "USR", temperature=0.0, max_tokens=8)
+    waiting = _router()
+    waiting.warmup()
+    with pytest.raises(ChatFormatRefused):
+        waiting.wait_ready(timeout=10)
+
+
+def test_a_missing_library_is_not_called_a_bad_template(tmp_path, monkeypatch) -> None:
+    """The shared rules compile a template in a ``try``: llama.cpp's missing library must pass through it."""
+    from maxim.models.language import file_chat_format
+    from tests.unit.test_server_chat_format_2071 import write_gguf
+
+    def missing(*_a, **_k):
+        raise OptionalDependencyError("llama_cpp", extra="llm-llama", feature="x")
+
+    monkeypatch.setattr(file_chat_format, "require_optional_dependency", missing)
+    with pytest.raises(OptionalDependencyError):
+        file_chat_format.resolve_prompt_format(write_gguf(tmp_path / "m.gguf", DEEPSEEK), "chatml", style_omitted=False)

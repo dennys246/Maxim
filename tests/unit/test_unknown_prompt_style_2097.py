@@ -15,7 +15,8 @@ from maxim.models.language.config import _BUILTIN_PROFILES, LLMConfig, load_llm_
 from maxim.models.language.llama_backend import _LlamaCppBackend
 from maxim.models.language.prompt_formats import _build_prompt, list_prompt_styles
 from maxim.models.language.profile_loader import _VALID_PROMPT_STYLES
-from maxim.models.language.router import LLMRouter
+from maxim.models.language.router import LLMRouter, _model_loaded
+from maxim.models.language.transformers_backend import _PyTorchTransformersBackend
 from maxim.runtime.lane_models import require_valid_llm_routing
 from tests._child_env import maxim_overrides
 
@@ -165,41 +166,36 @@ def test_a_blank_provider_setting_uses_the_sessions_own() -> None:
 
 
 @pytest.fixture
-def style_warnings(monkeypatch, caplog):
-    monkeypatch.setattr("maxim.models.language.prompt_formats._warned_models", set())
-    caplog.set_level(logging.WARNING)
-
+def unstyled():
     def build(cfg: LLMConfig) -> list[str]:
-        """What a router finds with no style of its own when it builds each of its backends (no model is loaded): a
-        transformers model is warned about, and a llama.cpp one carries the mark that makes its file decide."""
-        caplog.clear()
+        """The models a router finds with no style of their own when it builds its backends (none is loaded). Each
+        carries the mark that makes its own chat template decide."""
         router = LLMRouter(dataclasses.replace(cfg, enabled=True))
         backends = [router._get_backend_for_provider(key) for key in router._providers]
-        said = [r.getMessage() for r in caplog.records if "No prompt_style is set" in r.getMessage()]
-        marked = [b.cfg for b in backends if isinstance(b, _LlamaCppBackend) and b.cfg.prompt_style_omitted]
-        assert not any(c.model_path in line for c in marked for line in said)  # never told it uses the default
-        return said + [f"{c.model_path} has no style, only {c.prompt_style!r} by default" for c in marked]
+        return [
+            f"model {_model_loaded(b.cfg, kind)}, only {b.cfg.prompt_style!r} by default"
+            for b in backends
+            for cls, kind in ((_LlamaCppBackend, "llama_cpp"), (_PyTorchTransformersBackend, "pytorch"))
+            if isinstance(b, cls) and b.cfg.prompt_style_omitted
+        ]
 
     return build
 
 
-def test_a_transformers_model_with_no_style_is_warned_about_once(llm_json, style_warnings) -> None:
+def test_a_transformers_model_with_no_style_is_marked_for_its_backend(llm_json, unstyled) -> None:
     llm_json({"profiles": {"mine": {"backend": "pytorch", "model_base": "Org/A"}}})
-    cfg = load_llm_config(profile_override="mine")
-    (said,) = style_warnings(cfg)
-    assert "Org/A" in said and "'mistral_instruct'" in said and "chatml" in said
-    assert style_warnings(cfg) == []
+    assert unstyled(load_llm_config(profile_override="mine")) == ["model Org/A, only 'mistral_instruct' by default"]
 
 
-def test_a_model_file_with_no_style_is_marked_for_its_backend(llm_json, style_warnings) -> None:
+def test_a_model_file_with_no_style_is_marked_for_its_backend(llm_json, unstyled) -> None:
     llm_json({"profiles": {"mine": {"model_path": "/m/mine.gguf"}}})
-    (said,) = style_warnings(load_llm_config(profile_override="mine"))
+    (said,) = unstyled(load_llm_config(profile_override="mine"))
     assert "/m/mine.gguf" in said
 
 
-def test_a_provider_with_its_own_file_and_no_style_is_marked_for_its_backend(llm_json, style_warnings) -> None:
+def test_a_provider_with_its_own_file_and_no_style_is_marked_for_its_backend(llm_json, unstyled) -> None:
     llm_json({"providers": {"own": {"type": "llama_cpp", "model_path": "/m/own.gguf"}}})
-    (said,) = style_warnings(load_llm_config(profile_override=_profile("chatml")))
+    (said,) = unstyled(load_llm_config(profile_override=_profile("chatml")))
     assert "/m/own.gguf" in said and "'chatml'" in said
 
 
@@ -221,19 +217,19 @@ def test_a_provider_with_its_own_file_and_no_style_is_marked_for_its_backend(llm
     ],
     ids=["default", "typo", "own-style", "root-style", "provider-style", "served"],
 )
-def test_no_style_warning_when_the_format_is_right_or_unused(llm_json, style_warnings, payload, profile) -> None:
+def test_no_style_warning_when_the_format_is_right_or_unused(llm_json, unstyled, payload, profile) -> None:
     llm_json(payload)
-    assert style_warnings(load_llm_config(profile_override=profile)) == []
+    assert unstyled(load_llm_config(profile_override=profile)) == []
 
 
-def test_the_warning_is_about_the_model_the_backend_loads(llm_json, style_warnings, monkeypatch, tmp_path) -> None:
+def test_the_warning_is_about_the_model_the_backend_loads(llm_json, unstyled, monkeypatch, tmp_path) -> None:
     """llama.cpp loads model_path, transformers model_base: comparing or naming the other one is a false warning."""
     session = load_llm_config(profile_override=_profile("chatml"))
     session = dataclasses.replace(session, model_path=str(tmp_path / "sess.gguf"))
     monkeypatch.chdir(tmp_path)
 
     def said(**providers) -> list[str]:
-        return style_warnings(dataclasses.replace(session, providers=providers))
+        return unstyled(dataclasses.replace(session, providers=providers))
 
     assert said(p={"type": "llama_cpp", "model_base": "other"}) == []
     assert said(p={"type": "llama_cpp", "model_path": "sess.gguf"}) == []
@@ -247,29 +243,25 @@ def test_the_warning_is_about_the_model_the_backend_loads(llm_json, style_warnin
     assert "model Org/A," in first and "model Org/B," in second
 
 
-def test_the_same_file_through_home_or_a_link_is_the_same_model(
-    llm_json, style_warnings, monkeypatch, tmp_path
-) -> None:
+def test_the_same_file_through_home_or_a_link_is_the_same_model(llm_json, unstyled, monkeypatch, tmp_path) -> None:
     monkeypatch.setenv("HOME", str(tmp_path))
     (tmp_path / "blob").touch()
     (tmp_path / "m.gguf").symlink_to(tmp_path / "blob")
     session = load_llm_config(profile_override=_profile("chatml"))
     session = dataclasses.replace(session, model_path=str(tmp_path / "m.gguf"))
     provider = {"type": "llama_cpp", "model_path": "~/m.gguf"}
-    assert style_warnings(dataclasses.replace(session, providers={"p": provider})) == []
-    (said,) = style_warnings(dataclasses.replace(session, prompt_style="mistral_instruct", prompt_style_omitted=True))
+    assert unstyled(dataclasses.replace(session, providers={"p": provider})) == []
+    (said,) = unstyled(dataclasses.replace(session, prompt_style="mistral_instruct", prompt_style_omitted=True))
     assert "m.gguf" in said and "blob" not in said  # named as configured, not by the link's target
 
 
 def test_the_model_base_is_named_when_there_is_no_file() -> None:
-    from maxim.models.language.router import _model_loaded
-
     assert _model_loaded(LLMConfig(model_base="mine", model_path=""), "llama_cpp") == "mine"
 
 
-def test_a_transformers_profile_with_only_a_file_runs_the_default_model_unwarned(llm_json, style_warnings) -> None:
+def test_a_transformers_profile_with_only_a_file_runs_the_default_model_unwarned(llm_json, unstyled) -> None:
     llm_json({"profiles": {"mine": {"backend": "pytorch", "model_path": "/m/unread.gguf"}}})
-    assert style_warnings(load_llm_config(profile_override="mine")) == []
+    assert unstyled(load_llm_config(profile_override="mine")) == []
 
 
 def test_a_transformers_fallback_runs_its_own_model(llm_json) -> None:
@@ -367,10 +359,10 @@ def test_a_fallback_whose_file_is_missing_loads_nothing_else(llm_json, monkeypat
     assert asked == ["mine"] and loaded == []
 
 
-def test_a_style_chosen_later_ends_the_warning(llm_json, style_warnings) -> None:
+def test_a_style_chosen_later_ends_the_warning(llm_json, unstyled) -> None:
     llm_json({"profiles": {"mine": {"model_path": "/m/mine.gguf"}}})
     cfg = load_llm_config(profile_override="mine")
-    assert style_warnings(dataclasses.replace(cfg, prompt_style="chatml")) == []
+    assert unstyled(dataclasses.replace(cfg, prompt_style="chatml")) == []
 
 
 def test_an_llm_agent_with_an_unknown_profile_lets_the_file_decide(llm_json) -> None:
@@ -380,7 +372,7 @@ def test_an_llm_agent_with_an_unknown_profile_lets_the_file_decide(llm_json) -> 
     assert LLMAgent(profile="mine", model_path="/m/mine.gguf")._get_llm_config().prompt_style_omitted
 
 
-def test_a_fallback_placement_keeps_the_omission(llm_json, style_warnings) -> None:
+def test_a_fallback_placement_keeps_the_omission(llm_json, unstyled) -> None:
     from maxim.runtime.lane_backends import _placement_entry_to_provider
     from maxim.runtime.worker_pool import Origin, ProviderPlacement
 
@@ -389,7 +381,7 @@ def test_a_fallback_placement_keeps_the_omission(llm_json, style_warnings) -> No
     provider, is_cloud = _placement_entry_to_provider(placement, "fallback-1")
     assert not is_cloud
     session = load_llm_config(profile_override=_profile("chatml"))
-    (said,) = style_warnings(dataclasses.replace(session, providers={"fallback-1": provider}))
+    (said,) = unstyled(dataclasses.replace(session, providers={"fallback-1": provider}))
     assert "/m/mine.gguf" in said and "'mistral_instruct'" in said
 
 

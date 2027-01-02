@@ -14,6 +14,8 @@ import threading
 from typing import TYPE_CHECKING, Any
 
 from maxim import _offline
+from maxim.exceptions import PromptStyleUnknown
+from maxim.models.language.file_chat_format import PromptFormat, resolve_tokenizer_format
 from maxim.models.language.types import BackendContextOverflow
 from maxim.utils.optional_deps import require_optional_dependency
 
@@ -34,6 +36,8 @@ class _PyTorchTransformersBackend:
         self._lock = threading.Lock()
         self._init_attempted = False
         self.requires_prompt_formatting = True
+        self.prompt_format: PromptFormat | None = None  # decided when the tokenizer is loaded (#2106)
+        self._format_refusal: PromptStyleUnknown | None = None  # remembered until unload(), so later calls fail fast
         self._trust_remote_code = self._get_bool_config("hf_trust_remote_code", False)
         self._require_review = self._get_bool_config("hf_require_review", True)
         self._revision = self._get_str_config("hf_revision", None)
@@ -235,13 +239,13 @@ class _PyTorchTransformersBackend:
         if self._model is not None:
             return True
         if self._init_attempted:
-            return False
+            return self._refused_or_failed()
 
         with self._lock:
             if self._model is not None:
                 return True
             if self._init_attempted:
-                return False
+                return self._refused_or_failed()
 
             self._init_attempted = True
             # Requested-but-missing dependency is a SETUP error: raise loudly
@@ -282,6 +286,11 @@ class _PyTorchTransformersBackend:
                     local_files_only=self._offline_local_files_only(),
                 )
 
+                # Before the model, which is the slow part: a refusal is typed and reaches the caller.
+                self.prompt_format = resolve_tokenizer_format(
+                    self._tokenizer, model_id, self.cfg.prompt_style, style_omitted=self.cfg.prompt_style_omitted
+                )
+
                 # Load model with appropriate dtype/quantization
                 load_kwargs = self._get_load_kwargs()
                 self._model = AutoModelForCausalLM.from_pretrained(
@@ -299,9 +308,22 @@ class _PyTorchTransformersBackend:
                 logger.info(f"Model loaded successfully on {self._device}")
                 return True
 
+            except PromptStyleUnknown as refusal:
+                self._format_refusal = refusal
+                raise
             except Exception as e:
                 logger.error(f"Failed to load PyTorch model: {e}")
                 return False
+
+    def _refused_or_failed(self) -> bool:
+        """What a load that was already tried and failed gives: its refusal again, or ``False``."""
+        if self._format_refusal is not None:
+            raise self._format_refusal.with_traceback(None)
+        return False
+
+    def warmup(self) -> bool:
+        """Pre-load the model, so a run that waits for it learns of a refused chat format before its first call."""
+        return self._ensure()
 
     def _get_model_id(self) -> str:
         """Get HuggingFace model identifier from config."""
@@ -376,6 +398,32 @@ class _PyTorchTransformersBackend:
 
         return kwargs
 
+    def complete_chat(
+        self, system: str, user: str, *, max_tokens: int, temperature: float, stop: tuple[str, ...]
+    ) -> str:
+        """The reply to one system and one user text, in the model's own chat format (#2106). The format is not known
+        before the tokenizer is, so callers never build the prompt for this backend."""
+        if not self._ensure():
+            return ""
+        chosen = self.prompt_format
+        assert chosen is not None  # _ensure sets it before it loads the model
+        return self.complete(
+            chosen.build(system, user),
+            max_tokens=max_tokens,
+            temperature=temperature,
+            stop=tuple(dict.fromkeys((*stop, *chosen.stop))),
+            add_special_tokens=chosen.source == "profile",  # a model's own template writes all it needs
+        )
+
+    def _tokenized(self, prompt: str, add_special_tokens: bool) -> dict[str, Any]:
+        """``prompt`` as the tokenizer's tensors, without the start token it adds when the prompt already has one: a
+        model prompted with two of them replies worse (#2097)."""
+        inputs = self._tokenizer(prompt, return_tensors="pt", add_special_tokens=add_special_tokens)
+        start = self._tokenizer.bos_token_id
+        if start is not None and inputs["input_ids"][0][:2].tolist() == [start, start]:
+            return {k: v[:, 1:] for k, v in inputs.items()}
+        return dict(inputs)
+
     def complete(
         self,
         prompt: str,
@@ -386,6 +434,7 @@ class _PyTorchTransformersBackend:
         top_p: float | None = None,
         top_k: int | None = None,
         repeat_penalty: float | None = None,
+        add_special_tokens: bool = True,
     ) -> str:
         """Generate text completion."""
         if not self._ensure():
@@ -395,7 +444,7 @@ class _PyTorchTransformersBackend:
             import torch
 
             # Never cut (#2106): the end of a prompt is the question and the opening of the reply.
-            inputs = self._tokenizer(prompt, return_tensors="pt")
+            inputs = self._tokenized(prompt, add_special_tokens)
             input_len = inputs["input_ids"].shape[1]
             n_ctx = int(getattr(self.cfg, "n_ctx", 4096))
             if input_len >= n_ctx:
@@ -477,6 +526,8 @@ class _PyTorchTransformersBackend:
             if self._tokenizer is not None:
                 del self._tokenizer
                 self._tokenizer = None
+
+            self._format_refusal = None
 
             # Clear CUDA cache
             try:
