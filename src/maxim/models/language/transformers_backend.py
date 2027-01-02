@@ -405,6 +405,8 @@ class _PyTorchTransformersBackend:
             if self._device == "cuda":
                 inputs = {k: v.to(self._device) for k, v in inputs.items()}
 
+            input_len = inputs["input_ids"].shape[1]
+
             # Build generation kwargs
             gen_kwargs: dict[str, Any] = {
                 "max_new_tokens": max_tokens,
@@ -435,22 +437,24 @@ class _PyTorchTransformersBackend:
                 from transformers import StoppingCriteria, StoppingCriteriaList
 
                 class StopOnTokens(StoppingCriteria):
-                    def __init__(self, stop_strings: tuple[str, ...], tokenizer: Any) -> None:
+                    """Ends the reply at a stop word. The prompt's own end often holds one, so only the reply is read."""
+
+                    def __init__(self, stop_strings: tuple[str, ...], tokenizer: Any, prompt_len: int) -> None:
                         self.stop_strings = stop_strings
                         self.tokenizer = tokenizer
+                        self.prompt_len = prompt_len
 
                     def __call__(self, input_ids: Any, scores: Any, **kwargs: Any) -> bool:
-                        generated = self.tokenizer.decode(input_ids[0][-20:])
+                        generated = self.tokenizer.decode(input_ids[0][self.prompt_len :][-20:])
                         return any(s in generated for s in self.stop_strings)
 
-                gen_kwargs["stopping_criteria"] = StoppingCriteriaList([StopOnTokens(stop, self._tokenizer)])
+                gen_kwargs["stopping_criteria"] = StoppingCriteriaList([StopOnTokens(stop, self._tokenizer, input_len)])
 
             # Generate
             with torch.no_grad():
                 outputs = self._model.generate(**inputs, **gen_kwargs)
 
             # Decode (only new tokens)
-            input_len = inputs["input_ids"].shape[1]
             new_tokens = outputs[0][input_len:]
             text = self._tokenizer.decode(new_tokens, skip_special_tokens=True)
 
