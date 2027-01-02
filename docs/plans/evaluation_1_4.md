@@ -7,8 +7,9 @@ lists what adopting it touches.
 
 **Review:** six parallel design lenses read the first sketch on 2027-01-01 against `origin/main` at `c8662d704`.
 Their reports are kept verbatim in [rationale/evaluation-1-4/](rationale/evaluation-1-4/). Four points of the sketch
-were overturned (§What the review changed). The recall experiment still owes its own four-lens design review before
-any harness ([../experiments/DESIGN_REVIEW.md](../experiments/DESIGN_REVIEW.md)).
+were overturned (§What the review changed). The recall experiment had its own four-lens design review on 2027-01-02
+([../experiments/DESIGN_REVIEW.md](../experiments/DESIGN_REVIEW.md)): all four lenses returned DO-NOT-BUILD on the
+first skeleton, and the fold (v1), with the owner's decisions of 2027-01-02 recorded in it, waits on a delta review.
 
 ## The question
 
@@ -115,7 +116,7 @@ What 1.4.0 already gives it:
 
 | Comparison | What it isolates |
 |---|---|
-| Recall: `full` − keyword-log twin | What the memory stack adds over a plain searchable log |
+| Recall: `full` − keyword-log twin | Maxim's loop with its store against a bare loop with the same keyed log. Forecast zero; a difference belongs to what the twin does not copy, not to a named system (corrected 2027-01-02 by the recall design review) |
 | Recall: twin − `llm_notes`, across the load sweep | An unbounded searchable store against a capped file |
 | B4: `full` − `maxim_notes` | The stored memory, separate from Maxim's prompt scaffolding |
 | Minecraft: the tabular learner keyed on EC clusters − keyed on raw sensors (both ran in B1) | What EC clustering adds |
@@ -151,7 +152,7 @@ moves to DECISIONS.md when T4b is adopted.
 
 | # | Decision | Taken |
 |---|---|---|
-| 1 | Is recall's full-overlap result T1-16's owed notes floor? | Yes. A loss moves T1-16 to `PARTIAL (narrow: floor matched)` |
+| 1 | Is recall's full-overlap result T1-16's owed notes floor? | Yes. A loss moves T1-16 to `PARTIAL (narrow: floor matched)`. Refined 2027-01-02 into the strict mapping in the recall skeleton's §Ledger |
 | 2 | E1 has no recorded outcome by the cut | 1.4.0 waits (the strict option) |
 | 3 | Recall ends inconclusive at its planned size | Shippable, if the size was frozen beforehand and the instrument checks passed. An abort, a short run or a failed check blocks |
 | 4 | Notes cap in recall | Fixed at 256 tokens, with the load sweep; memory tokens rendered per arm are reported |
@@ -177,8 +178,11 @@ Still open:
 3. Recall: a separate shakedown that is never pooled, then freeze, then the run. Not ahead of B4's stages.
 4. B4 and E1 at 1.4.0, as the roadmap already has them.
 
-The recall run rides on work B4 needs anyway. Its own additions are a design review, a prereg, the twin arm, an
-answer-scoring instrument and machine time.
+The recall run rides on the arms B4 needs anyway. Its own additions are larger than this plan first said
+(corrected 2027-01-02): the design review found that the Exp 63c runner cannot carry it, so it needs its own block
+harness and answer judge, and on that runner's goal and model the agent never replied in words. The four-lens
+review is done and folded into the skeleton (v1), which lists the owner decisions and build prerequisites:
+[recall_floors_prereg.md](../experiments/recall_floors_prereg.md).
 
 ## Record edits owed when T4b is adopted
 
