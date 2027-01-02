@@ -116,16 +116,18 @@ def _remote_update_allowed() -> bool:
     ignored (:func:`_warn_legacy_remote_update_env`). A malformed value fails closed.
     """
     from maxim.exceptions import CONFIG_JSON_UNLOADABLE
-    from maxim.runtime.config_loader import ConfigurationError, resolve_setting
+    from maxim.runtime.config_loader import ConfigurationError, config_refusal_display, resolve_setting
 
     try:
         _require_config_json_loads()  # a file edited so it no longer loads refuses, whatever was cached (D1)
         value, _source = resolve_setting("proxy.allow_remote_update")
     except CONFIG_JSON_UNLOADABLE as e:  # the whole file, not this setting (D1)
-        logger.warning("remote update refused: config.json does not load (%s)", e)
+        logger.warning("remote update refused: config.json does not load (%s)", config_refusal_display(e)[0])
         return False
     except ConfigurationError as e:
-        logger.warning("remote update refused: proxy.allow_remote_update is malformed (%s)", e)
+        logger.warning(
+            "remote update refused: proxy.allow_remote_update is malformed (%s)", config_refusal_display(e)[0]
+        )
         return False
     return value is True
 
@@ -2159,11 +2161,13 @@ class _ProxyHandler(BaseHTTPRequestHandler):
         return False
 
     def _send_config_refusal(self, request_id: str, peer_ip: str, exc: BaseException) -> None:
+        from maxim.runtime.config_loader import config_refusal_display
+
         logger.error(
             "Refused request: req=%s peer=%s config.json does not load: %s",
             request_id[:8] if request_id else "none",
             peer_ip,
-            exc,
+            config_refusal_display(exc)[0],  # once per refused request, and it can quote the file: bounded (#974)
         )
         from maxim.runtime.llm_server import CONFIG_JSON_UNLOADABLE_TYPE
 

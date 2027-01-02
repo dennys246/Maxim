@@ -172,7 +172,7 @@ def _config_json_role() -> Role | None:
     """
     try:
         from maxim.exceptions import ConfigurationError
-        from maxim.runtime.config_loader import load_config
+        from maxim.runtime.config_loader import config_refusal_display, load_config
     except Exception as e:
         logger.debug("role: config_loader import failed (%s); falling through", e)
         return None
@@ -186,17 +186,18 @@ def _config_json_role() -> Role | None:
         raise  # a config read under the config lock is a code defect, never a lower rank
     except ConfigurationError as e:
         # Surface the parse failure loudly — operator-visible config
-        # errors must not silently corrupt role detection.
+        # errors must not silently corrupt role detection. It can quote the file: escaped and bounded (#974).
+        shown = config_refusal_display(e)[0]
         logger.warning(
             "role: config.json does not load (%s); its role is not read. Run `maxim doctor` to see the full error.",
-            e,
+            shown,
         )
         try:
             log_structured(
                 logger,
                 logging.WARNING,
                 event="config_parse_error_during_role_detect",
-                data={"error": f"{type(e).__name__}: {e}"},
+                data={"error": f"{type(e).__name__}: {shown}"},
             )
         except Exception:
             pass

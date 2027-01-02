@@ -866,3 +866,48 @@ def test_the_doctor_rows_show_a_quoted_key_escaped_and_bounded(monkeypatch: pyte
     row = checks.check_remote_admin()
     assert row.status == "fail"
     _assert_escaped_and_bounded(row.message)
+
+
+def _assert_logs_bounded(caplog: pytest.LogCaptureFixture, logger_name: str) -> None:
+    records = [r for r in caplog.records if r.name == logger_name]
+    assert records, caplog.records
+    for record in records:
+        text = record.getMessage() + " " + str(getattr(record, "__dict__", {}).get("data", ""))
+        assert "\x1b" not in text
+        assert "A" * 500 not in text  # bounded, not the 5,000-char key
+
+
+def test_the_leader_logs_a_refused_request_bounded(caplog: pytest.LogCaptureFixture) -> None:
+    """Logged once per refused proxied request: a huge key in config.json must not grow the log by its size each time."""
+    import logging as stdlib_logging
+
+    from maxim.runtime import leader_proxy as lp
+
+    _write(_HOSTILE)
+    lp._reset_proxy_context_window_cache_for_test()
+
+    class _Handler:
+        def _send_json(self, status: int, payload: object) -> None:
+            pass
+
+    with caplog.at_level(stdlib_logging.WARNING, logger=lp.logger.name):
+        try:
+            lp._require_config_json_loads()
+        except ConfigJsonInvalid as exc:
+            lp._ProxyHandler._send_config_refusal(_Handler(), "req-1", "127.0.0.1", exc)  # type: ignore[arg-type]
+        else:
+            raise AssertionError("the hostile file loaded")
+        assert lp._remote_update_allowed() is False
+    _assert_logs_bounded(caplog, lp.logger.name)
+    assert len([r for r in caplog.records if r.name == lp.logger.name]) == 2
+
+
+def test_role_detection_logs_a_file_that_does_not_load_bounded(caplog: pytest.LogCaptureFixture) -> None:
+    import logging as stdlib_logging
+
+    from maxim.runtime import role
+
+    _write(_HOSTILE)
+    with caplog.at_level(stdlib_logging.WARNING, logger=role.logger.name):
+        assert role._config_json_role() is None
+    _assert_logs_bounded(caplog, role.logger.name)
