@@ -911,3 +911,19 @@ def test_role_detection_logs_a_file_that_does_not_load_bounded(caplog: pytest.Lo
     with caplog.at_level(stdlib_logging.WARNING, logger=role.logger.name):
         assert role._config_json_role() is None
     _assert_logs_bounded(caplog, role.logger.name)
+
+
+def test_a_malformed_remote_update_setting_is_logged_bounded(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    import logging as stdlib_logging
+
+    from maxim.runtime import leader_proxy as lp
+
+    _write({"_format_version": "1.2"})
+    lp._reset_proxy_context_window_cache_for_test()
+    monkeypatch.setenv("MAXIM_PROXY_ALLOW_REMOTE_UPDATE", _HOSTILE_KEY)  # the setting, not the file: malformed
+    with caplog.at_level(stdlib_logging.WARNING, logger=lp.logger.name):
+        assert lp._remote_update_allowed() is False
+    assert any("is malformed" in r.getMessage() for r in caplog.records)
+    _assert_logs_bounded(caplog, lp.logger.name)
