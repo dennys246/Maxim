@@ -792,3 +792,30 @@ def test_the_refusal_display_escapes_raw_control_text_in_the_message_and_the_fix
     assert message == "bad \\x1b[2J value"
     assert fix == "fix \\u202e it"
     assert config_refusal_display(ConfigurationError("no fix"))[1] is None
+
+
+def test_config_edit_prints_a_quoted_key_escaped_and_bounded(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from maxim.runtime.config_cli import run_config_subcommand
+
+    _write(_HOSTILE)
+    monkeypatch.setenv("EDITOR", "true")  # an editor that saves the file unchanged
+    monkeypatch.delenv("VISUAL", raising=False)
+    assert run_config_subcommand(["edit"]) == 2
+    _assert_escaped_and_bounded(capsys.readouterr().err)
+
+
+def test_the_doctor_rows_show_a_quoted_key_escaped_and_bounded(monkeypatch: pytest.MonkeyPatch) -> None:
+    from maxim.doctor import checks
+    from maxim.runtime import role
+
+    _write(_HOSTILE)
+    failed = [r for r in checks.check_resolved_config() if r.status == "fail" and r.name == "config.json"]
+    assert len(failed) == 1
+    _assert_escaped_and_bounded(failed[0].message)
+    monkeypatch.setattr(role, "resolved_role", lambda *a, **k: ("leader", "test"))
+    reset_config_cache()
+    row = checks.check_remote_admin()
+    assert row.status == "fail"
+    _assert_escaped_and_bounded(row.message)

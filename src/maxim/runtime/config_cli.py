@@ -348,8 +348,10 @@ def _cmd_edit(argv: list[str]) -> int:
     try:
         load_config(target)
     except ConfigurationError as e:
+        from maxim.runtime.config_loader import config_refusal_display
+
         print(
-            f"⚠ saved, but the file has a validation error:\n  {e}\n"
+            f"⚠ saved, but the file has a validation error:\n  {config_refusal_display(e)[0]}\n"
             f"Fix it with `maxim config edit` again: until it loads, every run refuses it.",
             file=sys.stderr,
         )

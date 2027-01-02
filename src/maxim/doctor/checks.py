@@ -440,11 +440,13 @@ def check_resolved_config() -> list["CheckResult"]:
     try:
         cfg = load_config()
     except Exception as e:
+        from maxim.runtime.config_loader import config_refusal_display
+
         results.append(
             CheckResult(
                 name="config.json",
                 status="fail",
-                message=f"failed to load: {e}",
+                message=f"failed to load: {config_refusal_display(e)[0]}",  # can quote the file: escaped, bounded
                 fix=(f"Inspect the file directly:\n  cat {config_path()}\nThen `maxim config edit` to fix syntax."),
             )
         )
@@ -2154,7 +2156,7 @@ def check_remote_admin() -> CheckResult:
     import os
 
     from maxim.exceptions import CONFIG_JSON_UNLOADABLE
-    from maxim.runtime.config_loader import ConfigurationError, resolve_setting
+    from maxim.runtime.config_loader import ConfigurationError, config_refusal_display, resolve_setting
     from maxim.runtime.role import resolved_role
 
     if resolved_role()[0] != "leader":
@@ -2170,7 +2172,8 @@ def check_remote_admin() -> CheckResult:
             else "proxy.allow_remote_update is malformed"
         )
         status: Status = "fail" if isinstance(e, CONFIG_JSON_UNLOADABLE) else "warn"  # as its other rows say
-        return CheckResult(name="Remote admin", status=status, message=f"{what}, so remote admin is refused ({e})")
+        shown = config_refusal_display(e)[0]  # can quote config.json: escaped and bounded (#974)
+        return CheckResult(name="Remote admin", status=status, message=f"{what}, so remote admin is refused ({shown})")
     note = "; MAXIM_ALLOW_REMOTE_UPDATE is set and IGNORED (older leaders set it themselves)" if legacy else ""
     if value is True:
         return CheckResult(

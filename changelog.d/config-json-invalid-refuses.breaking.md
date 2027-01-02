@@ -15,7 +15,8 @@
     (HTTP 503), and every one after, until the file loads again. A peer's request to it fails with that fix ("run
     `maxim doctor` on the leader"), not as a leader that is not responding, and the peer's readiness probe names it.
   - A refusal's message and fix are printed escaped and bounded (control characters shown escaped, at most 400
-    characters each), since a validation error can quote the file's keys and values. That includes the existing
+    characters each), in `maxim doctor` and after `maxim config edit` too, since a validation error can quote the
+    file's keys and values. That includes the existing
     `profiles.yml` and `llm.json` refusals that stop `maxim`, which go through the same printer.
   - **Migration:** run `maxim doctor`. If it reports config.json, run `maxim config edit` and fix (or remove) the
     setting it names; runs start again once the file validates.
