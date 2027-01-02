@@ -675,7 +675,7 @@ def test_the_derived_sites_are_pinned() -> None:
 
 
 def _direct_backend_calls() -> set[tuple[str, str]]:
-    """Every ``<x>.complete(`` / ``<x>.complete_with_usage(`` call outside ``models/language`` (a backend reached
+    """Every ``<x>.complete(``, ``.complete_chat(`` or ``.complete_with_usage(`` call outside ``models/language`` (a backend reached
     without the router's counted dispatch), as (file, enclosing function)."""
     found: set[tuple[str, str]] = set()
     for path in SRC.rglob("*.py"):
@@ -690,7 +690,7 @@ def _direct_backend_calls() -> set[tuple[str, str]]:
                 if (
                     isinstance(node, ast.Call)
                     and isinstance(node.func, ast.Attribute)
-                    and node.func.attr in ("complete", "complete_with_usage")
+                    and node.func.attr in ("complete", "complete_chat", "complete_with_usage")
                     and (node.args or node.keywords)  # a backend call passes its prompt; a trace's complete() does not
                 ):
                     found.add((rel, fn.name))

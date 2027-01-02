@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import logging
+import os
 
 logger = logging.getLogger(__name__)
 
@@ -133,26 +134,37 @@ def require_prompt_style(style: object, source: str) -> str:
     return key
 
 
+def set_by_hand(style: object) -> bool:
+    """Whether ``MAXIM_LLM_PROMPT_STYLE`` names ``style``: an explicit instruction, so it is never "only a default" and
+    a model file's own template never overrides it (#2097, owner decision 2026-12-31)."""
+    named = _style_key(os.getenv("MAXIM_LLM_PROMPT_STYLE"))
+    return bool(named) and named == _style_key(style)
+
+
 DEFAULT_PROMPT_STYLE = "mistral_instruct"
 _warned_models: set[str] = set()
 
 
-def warn_style_never_set(model: str, style: str, where: str = "next to the model") -> None:
-    """Warn, once per model, that a model run in this process is prompted in ``style`` though nothing chose it (#2097).
-    What to do instead (refuse, or follow the file's own template) is still open there."""
+def warn_style_never_set(model: str, style: str) -> None:
+    """Warn, once per model, that a transformers model is prompted in ``style`` though nothing chose it (#2097). Its
+    tokenizer's own template is not read yet (#2106); a llama.cpp model follows its file (``file_chat_format``)."""
     if model in _warned_models:
         return
     _warned_models.add(model)
     logger.warning(
-        "No prompt_style is set for the model %s, so its prompts use the '%s' format. Set prompt_style %s "
+        "No prompt_style is set for the model %s, so its prompts use the '%s' format. Set prompt_style next to the model "
         "if it expects another one (one of %s).",
         model,
         style,
-        where,
         ", ".join(list_prompt_styles()),
     )
 
 
+def build_styled_prompt(style: str, system: str, user: str) -> str:
+    """The prompt in ``style``, a key :func:`require_prompt_style` returned."""
+    return _PROMPT_BUILDERS[style](system, user)
+
+
 def _build_prompt(cfg: object, system: str, user: str) -> str:
     style = require_prompt_style(getattr(cfg, "prompt_style", None), "the model config's prompt_style")
-    return _PROMPT_BUILDERS[style](system, user)
+    return build_styled_prompt(style, system, user)

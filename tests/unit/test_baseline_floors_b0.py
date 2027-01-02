@@ -18,6 +18,7 @@ from maxim.models.language import call_accounting as CA
 from maxim.utils.file_digest import file_stat
 from maxim.models.language.config import LLMConfig
 from maxim.models.language.router import LLMRouter
+from maxim.runtime.server_chat_format import CHATML
 from maxim.simulation import serving_provenance as SP
 from maxim.utils import scenario_inputs
 
@@ -45,6 +46,8 @@ def _served(temp: float = 0.3, model: str = "m") -> CA.ServedCall:
         seed=None,
         seed_honoured=False,
         temp=temp,
+        chat_format=None,
+        chat_format_source="unknown",
     )
 
 
@@ -337,7 +340,7 @@ def test_the_report_carries_the_schema_and_the_b0_fields() -> None:
 
     prov = run_provenance(capture_start_provenance(), llm_worker=None, aut_worker=None, llm_router=None, aut_router=None, finish_reason="completed", resume=None,
                           adopted=False, goal="")  # fmt: skip
-    assert prov["provenance_schema"] == PROVENANCE_SCHEMA == 5
+    assert prov["provenance_schema"] == PROVENANCE_SCHEMA == 6
     assert prov["aut_model_attribution"] == "not_established"  # no routers, no AUT: B0b refuses (its own tests)
     assert prov["aut_model_attribution_reasons"] and "aut_agent_id" in prov
     assert "serving_token" not in prov and "run_evidence_token" not in prov
@@ -426,6 +429,7 @@ class _FakeSpawner:
         self.is_running = True
         self.base_url = "http://127.0.0.1:8100/v1"
         self.kv_cache_type = "q8_0"
+        self.chat_format = CHATML
         # What LocalServerSpawner.start records just before Popen (B0b fold): the file the process was launched on.
         self.prelaunch_stat = file_stat(os.path.realpath(path))
 
@@ -748,8 +752,7 @@ def test_the_delta_refuses_an_entry_that_vanished_and_balance_checks_the_entries
 def test_the_in_process_llama_backend_is_the_only_one_that_honours_its_seed() -> None:
     from maxim.models.language.llama_backend import _LlamaCppBackend
 
-    backend = object.__new__(_LlamaCppBackend)
-    backend.cfg = SimpleNamespace(model_path="/m/q.gguf", quantization="Q4_K_M", seed=7)
+    backend = _LlamaCppBackend(LLMConfig(model_path="/m/q.gguf", quantization="Q4_K_M", seed=7))
     served = _router()._served_call_for("p", "m", backend, 0.1)
     assert (served.backend_kind, served.endpoint, served.quantization) == ("llama", "/m/q.gguf", "Q4_K_M")
     assert served.seed == 7 and served.seed_honoured is True

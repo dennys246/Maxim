@@ -53,15 +53,28 @@ class PeerConfig:
 
 
 def read_peer_config() -> PeerConfig | None:
-    """Load the peer config, or None if missing / malformed."""
+    """Load the peer config, or None if missing / malformed / unreadable (``OSError``). A peer.yml that cannot be
+    stat'd (an unreadable config directory, #1403, or peer.yml itself: a symlink to itself) still raises
+    ``ConfigDirUnreadable``, and a peer.yml that is not UTF-8 raises ``UnicodeDecodeError``."""
+    try:
+        return read_peer_config_or_raise()
+    except OSError:
+        return None
+
+
+def read_peer_config_or_raise() -> PeerConfig | None:
+    """Load the peer config, or None if missing / malformed (or removed since its presence check); a peer.yml that
+    exists but cannot be read raises its ``OSError`` (or ``UnicodeDecodeError`` when it is not UTF-8), and one that
+    cannot be stat'd raises ``ConfigDirUnreadable`` (an unreadable config directory, #1403, or peer.yml itself: a
+    symlink to itself): the peer.yml → config.json migration must not read it as absent."""
     from maxim.utils.paths import config_file_present
 
     path = peer_config_path()
     if not config_file_present(path):  # an unreadable config dir raises, never reads as "no peer.yml" (#1403)
         return None
     try:
-        content = path.read_text()
-    except OSError:
+        content = path.read_text(encoding="utf-8")  # what write_peer_config writes, whatever the locale
+    except FileNotFoundError:  # removed since the check above: absent, like a missing one
         return None
     fields: dict[str, str] = {}
     for line in content.splitlines():
@@ -246,6 +259,7 @@ __all__ = [
     "PeerConfig",
     "peer_config_path",
     "read_peer_config",
+    "read_peer_config_or_raise",
     "write_peer_config",
     "delete_peer_config",
     "apply_peer_config_to_env",

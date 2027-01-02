@@ -194,7 +194,7 @@ def test_the_gguf_is_rehashed_at_preflight(monkeypatch, tmp_path) -> None:
     gguf.write_bytes(b"not the model")
     with pytest.raises(h.Refused, match="not the pinned"):
         h.check_gguf_identity("63c", str(gguf))
-    monkeypatch.setattr(v, "EXP63C_GGUF_SHA256", hashlib.sha256(b"not the model").hexdigest())
+    monkeypatch.setitem(v.PROTOCOL["63c"], "gguf_sha256", hashlib.sha256(b"not the model").hexdigest())
     h.check_gguf_identity("63c", str(gguf))
     with pytest.raises(h.Refused, match="cannot be read"):
         h.check_gguf_identity("63c", str(tmp_path / "absent.gguf"))

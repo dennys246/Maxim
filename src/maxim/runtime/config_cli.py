@@ -324,10 +324,17 @@ def _cmd_edit(argv: list[str]) -> int:
     target.parent.mkdir(parents=True, exist_ok=True)
 
     if not target.is_file():
-        # Seed with a minimal skeleton so the operator sees the shape
-        from maxim.runtime.config_writer import write_config
+        # Seed with a minimal skeleton so the operator sees the shape: nothing chosen yet, {"_format_version": ...},
+        # or the peer.yml migration when it is still owed (a bare write would end it for good).
+        from maxim.runtime.config_writer import mutate_config
 
-        write_config(MaximConfig(), explicit=frozenset())  # nothing chosen yet: {"_format_version": ...}
+        try:
+            mutate_config(lambda current: current, assigned=frozenset())
+        except ConfigurationError as e:
+            return _refused(e)
+        except OSError as e:
+            print(f"✗ failed to write config: {e}", file=sys.stderr)
+            return 1
 
     editor = os.environ.get("VISUAL") or os.environ.get("EDITOR") or "vi"
 

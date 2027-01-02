@@ -919,8 +919,8 @@ class LLMConfig:
     # at the backend stays env > this field, matching CLI > env > config.
     # Never persisted; runtime-ephemeral (config.json stores only refs).
     api_key: str = field(default="", repr=False)  # a credential: never in a repr
-    # No source set a style for the model file this config names, so ``prompt_style`` is only the default (#2097). The
-    # router warns when it builds an in-process backend from it.
+    # No source set a style for the model file this config names, so ``prompt_style`` is only the default (#2097). A
+    # llama.cpp backend then asks the model file, and the router warns when it builds a transformers one.
     prompt_style_omitted: bool = False
 
 

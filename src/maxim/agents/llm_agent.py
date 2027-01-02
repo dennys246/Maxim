@@ -10,11 +10,13 @@ positive control.
 
 from __future__ import annotations
 
+import os
 import threading
 from dataclasses import dataclass
 from typing import Any
 
 from maxim.agents.base import Agent
+from maxim.exceptions import PromptStyleUnknown
 from maxim.models.language.config import (
     DEFAULT_QUANTIZATION,
     LLMConfig,
@@ -28,9 +30,7 @@ from maxim.models.language.json_parser import _extract_json_object
 from maxim.models.language.llama_backend import _LlamaCppBackend
 from maxim.models.language.prompt_formats import (
     DEFAULT_PROMPT_STYLE,
-    _build_prompt,
     list_prompt_styles,
-    warn_style_never_set,
 )
 from maxim.utils.logging import warn
 
@@ -147,7 +147,7 @@ class LLMAgent(Agent):
             )
 
         self._backend: _LlamaCppBackend | None = None
-        self._backend_lock = threading.Lock()
+        self._backend_lock = threading.RLock()  # switch_model holds it and calls _get_backend, which takes it again
         self._llm_config: LLMConfig | None = None
 
         # Conversation history for multi-turn support
@@ -178,10 +178,8 @@ class LLMAgent(Agent):
 
         profile = normalize_llm_profile(self._agent_config.profile)
         builtin = get_profile(profile) or {}
-        prompt_style = builtin.get("prompt_style")
-        if not prompt_style:
-            prompt_style = DEFAULT_PROMPT_STYLE
-            warn_style_never_set(model_path, prompt_style, "in this profile in profiles.yml")  # llm.json's is not read
+        # llm.json's is not read; without one the model file decides (#2097).
+        prompt_style = os.getenv("MAXIM_LLM_PROMPT_STYLE", "").strip() or builtin.get("prompt_style")
         stop = tuple(builtin.get("stop", ["</s>"]))
         n_ctx = builtin.get("n_ctx", self._agent_config.n_ctx)
 
@@ -193,7 +191,8 @@ class LLMAgent(Agent):
             model_base=builtin.get("model_base", profile),
             model_path=model_path,
             quantization=self._agent_config.quantization,
-            prompt_style=prompt_style,
+            prompt_style=prompt_style or DEFAULT_PROMPT_STYLE,
+            prompt_style_omitted=not prompt_style,
             stop=stop,
             n_ctx=n_ctx,
             max_tokens=self._agent_config.max_tokens,
@@ -253,6 +252,9 @@ class LLMAgent(Agent):
 
         Returns:
             The generated response text
+
+        Raises:
+            PromptStyleUnknown: no chat format is known for the model file (#2097); nothing is sent to it
         """
         backend = self._get_backend()
         if backend is None:
@@ -261,12 +263,10 @@ class LLMAgent(Agent):
         cfg = self._get_llm_config()
         sys_prompt = system_prompt or self._agent_config.system_prompt
 
-        # Build prompt
-        prompt = _build_prompt(cfg, sys_prompt, user_input)
-
         try:
-            response = backend.complete(
-                prompt,
+            response = backend.complete_chat(
+                sys_prompt,
+                user_input,
                 max_tokens=max_tokens or self._agent_config.max_tokens,
                 temperature=temperature if temperature is not None else self._agent_config.temperature,
                 stop=cfg.stop,
@@ -281,6 +281,8 @@ class LLMAgent(Agent):
                     self._history.pop(0)
 
             return response.strip()
+        except PromptStyleUnknown:
+            raise  # a config error, as in the router: no reply can be trusted until it is fixed (#2097)
         except Exception as e:
             warn("LLM generation failed: %s", e)
             return ""
@@ -304,6 +306,9 @@ class LLMAgent(Agent):
 
         Returns:
             Parsed JSON dict or None if parsing fails
+
+        Raises:
+            PromptStyleUnknown: as :meth:`generate`
         """
         # Enhance system prompt for JSON output
         sys_prompt = system_prompt or self._agent_config.system_prompt
@@ -448,11 +453,10 @@ class ChatLLMAgent(LLMAgent):
         else:
             history_text = user_input
 
-        prompt = _build_prompt(cfg, sys_prompt, history_text)
-
         try:
-            response = backend.complete(
-                prompt,
+            response = backend.complete_chat(
+                sys_prompt,
+                history_text,
                 max_tokens=max_tokens or self._agent_config.max_tokens,
                 temperature=temperature if temperature is not None else self._agent_config.temperature,
                 stop=cfg.stop,
@@ -466,6 +470,8 @@ class ChatLLMAgent(LLMAgent):
                     self._history.pop(0)
 
             return response.strip()
+        except PromptStyleUnknown:
+            raise  # a config error, as in the router: no reply can be trusted until it is fixed (#2097)
         except Exception as e:
             warn("LLM generation failed: %s", e)
             return ""

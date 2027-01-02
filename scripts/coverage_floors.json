@@ -3,8 +3,8 @@
   "band": 1.0,
   "min_package_statements": 200,
   "overall": {
-    "percent": 79.6,
-    "missing": 23117
+    "percent": 80.6,
+    "missing": 22437
   },
   "packages": {
     "maxim/<root>": {
@@ -16,8 +16,8 @@
       "missing": 8
     },
     "maxim/agents": {
-      "percent": 78.5,
-      "missing": 1526
+      "percent": 79.7,
+      "missing": 1459
     },
     "maxim/analysis": {
       "percent": 86.9,
@@ -112,8 +112,8 @@
       "missing": 737
     },
     "maxim/models": {
-      "percent": 74.4,
-      "missing": 1833
+      "percent": 75.5,
+      "missing": 1794
     },
     "maxim/modes": {
       "percent": 80.6,
@@ -124,8 +124,8 @@
       "missing": 59
     },
     "maxim/peer": {
-      "percent": 74.3,
-      "missing": 646
+      "percent": 76.0,
+      "missing": 615
     },
     "maxim/planning": {
       "percent": 83.5,

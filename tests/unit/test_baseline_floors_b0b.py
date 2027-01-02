@@ -23,6 +23,8 @@ from types import SimpleNamespace
 import pytest
 
 from maxim.models.language import call_accounting as CA
+from maxim.models.language.config import LLMConfig
+from maxim.runtime.server_chat_format import CHATML
 from maxim.utils.file_digest import file_stat
 from maxim.simulation import serving_provenance as SP
 
@@ -31,7 +33,6 @@ sys.path.insert(0, str(REPO / "scripts"))
 
 import _evidence_records as R  # noqa: E402
 import o19_verdict as V  # noqa: E402
-from maxim.runtime.server_chat_format import CHATML
 
 AUT_ID = "sim_aut"
 SHA = "a" * 64
@@ -369,6 +370,8 @@ def _served(endpoint: str, *, kind: str = "llama", served_id: str = "", model: s
         seed=None,
         seed_honoured=kind == "llama",
         temp=0.3,
+        chat_format="chatml" if kind == "llama" else None,
+        chat_format_source="profile" if kind == "llama" else "unknown",
     )
 
 
@@ -506,7 +509,7 @@ def test_g10_the_llama_backend_records_its_digest_at_load(tmp_path, monkeypatch)
     fake = SimpleNamespace(Llama=lambda **_k: object())
     monkeypatch.setattr("maxim.models.language.llama_backend.require_optional_dependency", lambda *a, **k: fake)
     monkeypatch.setattr(CA, "_load_digests_requested", True)  # a process that runs sims
-    cfg = SimpleNamespace(model_path=str(gguf), n_ctx=512, model_base="", quantization=None, profile="p", seed=-1)
+    cfg = LLMConfig(model_path=str(gguf), n_ctx=512, model_base="", profile="p")
     backend = _LlamaCppBackend(cfg)
     assert backend._ensure()
     gguf.write_bytes(b"swapped after load, another size")  # a report-time hash would read these bytes
@@ -520,13 +523,15 @@ class _FakeSpawner:
         self.is_running = True
         self.base_url = "http://127.0.0.1:8100/v1"
         self.kv_cache_type = "q8_0"
+        self.chat_format = CHATML
         # What LocalServerSpawner.start records just before Popen (B0b fold): the file the process was launched on.
         self.prelaunch_stat = file_stat(os.path.realpath(path))
 
 
 def test_g10_an_owned_server_entry_must_serve_the_spawners_file() -> None:
     owned = {"root": "http://127.0.0.1:8100", "model_path": "/models/m.gguf", "identity": SHA,
-             "identity_source": "local_file", "kv_quant": "q8_0"}  # fmt: skip
+             "identity_source": "local_file", "kv_quant": "q8_0", "chat_format": "chatml",
+             "chat_format_source": "profile"}  # fmt: skip
     for served_id, joins in (("/models/m.gguf", True), ("/other/m.gguf", True), ("other.gguf", False), ("", False),
                              ("m-profile", False)):  # fmt: skip
         entry = {"backend_kind": "peer", "endpoint": "http://127.0.0.1:8100/v1", "served_id": served_id, "model": "x"}
@@ -615,7 +620,7 @@ def test_g10_a_process_that_never_ran_a_sim_records_no_load_digest(tmp_path, mon
     fake = SimpleNamespace(Llama=lambda **_k: object())
     monkeypatch.setattr("maxim.models.language.llama_backend.require_optional_dependency", lambda *a, **k: fake)
     monkeypatch.setattr(CA, "_load_digests_requested", False)
-    cfg = SimpleNamespace(model_path=str(gguf), n_ctx=512, model_base="", quantization=None, profile="p", seed=-1)
+    cfg = LLMConfig(model_path=str(gguf), n_ctx=512, model_base="", profile="p")
     backend = _LlamaCppBackend(cfg)  # held: a collected backend's finalizer would drop a digest and pass vacuously
     assert backend._ensure()
     assert CA.load_digests(str(gguf)) == []

@@ -835,6 +835,34 @@ class ConfigDirUnreadable(ConfigurationError):
     """
 
 
+class ConfigLockHeld(MaximError, RuntimeError):
+    """This thread already holds the config file lock and asked for it again: a config read or write reached while
+    a config write is in progress in the same thread.
+
+    A second ``FileLock`` on the same path is a new descriptor, and on Unix its ``flock`` waits on the first one
+    forever, so the nested take is refused instead of hanging. Raised by ``config_writer._config_file_lock`` (a nested
+    write) and ``config_loader.load_config`` (a read that may migrate peer.yml, i.e. write). A code defect, not an
+    operator error, so deliberately NOT a :class:`ConfigurationError`: the handlers that fall past a malformed config
+    (role detection, ``resolve_setting``) must not turn it into a silently wrong value. Under the lock, read the raw
+    file or use the config writer's own read.
+    """
+
+
+class PeerYmlMigrationUnavailable(ConfigurationError):
+    """peer.yml is still to be migrated into config.json, but the migration cannot be prepared: peer.yml exists but
+    cannot be read (not UTF-8 text included), or its API key cannot be written to its key file beside config.json.
+
+    A config write refuses on it and writes nothing (owner decision, 2026-12-30): writing config.json without the
+    migrated leader would end the migration for good. A config read warns and leaves the migration for the next read
+    or write. The message names the key file by name, not by path (the Console returns it in a 400), and the error.
+    """
+
+    fix_hint = (
+        "Make peer.yml readable UTF-8 text (re-save it as UTF-8, or move it aside) and the config directory writable "
+        "(or free disk space), then run the command again."
+    )
+
+
 class UserProfilesInvalid(ConfigurationError):
     """The user's ``profiles.yml`` cannot be loaded (malformed YAML, a schema error, an unreadable file), so no run
     can know which models it may use (#1315 step 0a).
@@ -1004,7 +1032,7 @@ class PromptStyleUnknown(LLMRoutingConfigInvalid):
 
     fix_hint = (
         "Use one of the listed names in the setting named above. Remove the setting only if the model's profile has a "
-        "prompt style of its own; without one, the Mistral format is used."
+        "prompt style of its own, or the model file has a chat template."
     )
     event = "prompt_style_unknown"  # the CLI's warning event for this refusal (CONFIG_REFUSALS)
 
@@ -1046,6 +1074,22 @@ class ConfigJsonUnreadable(ConfigurationError):
 
     fix_hint = "Fix or remove the file named above, then run `maxim doctor` to check it."
     event = "config_json_unreadable"  # the CLI's warning event for this refusal (CONFIG_REFUSALS)
+
+
+class ChatFormatRefused(PromptStyleUnknown):
+    """No chat format is known for a model file run in this process (#2097): the file has no usable chat template and
+    nothing sets a prompt style, or its template can't carry the system and the user text.
+
+    Raised by ``models/language/file_chat_format.py`` before the model is loaded. A :class:`PromptStyleUnknown`, so the
+    router re-raises it and never tries the next provider. Unlike the other config refusals it is only known once the
+    model file is read, so ``LLMRouter.wait_ready`` re-raises it to a run that waits for its model.
+    """
+
+    fix_hint = (
+        "Set MAXIM_LLM_PROMPT_STYLE, or prompt_style next to the model in llm.json or profiles.yml, to the format the "
+        "model was trained on, or use a model file that includes a chat template."
+    )
+    event = "chat_format_refused"  # the CLI's warning event for this refusal (CONFIG_REFUSALS)
 
 
 class CloudBudgetInvalid(InvalidConfigError):
@@ -1381,6 +1425,8 @@ __all__ = [
     "BuiltinControllerTypeTaken",
     "ConfigurationError",
     "ConfigDirUnreadable",
+    "ConfigLockHeld",
+    "PeerYmlMigrationUnavailable",
     "UserProfilesInvalid",
     "RobotsConfigError",
     "CliOptionsRefused",
@@ -1388,6 +1434,7 @@ __all__ = [
     "MissingConfigError",
     "InvalidConfigError",
     "LLMRoutingConfigInvalid",
+    "ChatFormatRefused",
     "PromptStyleUnknown",
     "CloudLaneUnserved",
     "CloudBudgetInvalid",
