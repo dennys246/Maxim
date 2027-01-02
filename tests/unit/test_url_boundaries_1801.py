@@ -12,6 +12,8 @@ import json
 import logging
 import pickle
 import re
+import subprocess
+import sys
 import threading
 from pathlib import Path
 from types import SimpleNamespace
@@ -47,7 +49,25 @@ def _tail_url(total: int) -> str:
 # ─── family 2: sim_log, all six destinations (AB3, AF6) ─────────────────
 
 
-def test_sim_log_reduces_every_destination(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys) -> None:
+@pytest.fixture
+def _restore_root_logging():
+    """Put the root and ``maxim.sim`` loggers back as the test found them. ``configure_logging(force=True)`` adds a
+    console handler bound to pytest's capture stream, which is closed when the test ends; left on the root, it made
+    a later test's ``handler.flush()`` raise ``ValueError: I/O operation on closed file``."""
+    root, bridge = logging.getLogger(), logging.getLogger("maxim.sim")
+    saved = (list(root.handlers), root.level, list(bridge.handlers))
+    yield
+    for logger, keep in ((root, saved[0]), (bridge, saved[2])):
+        for h in [h for h in logger.handlers if h not in keep]:
+            logger.removeHandler(h)
+            h.close()
+        logger.handlers[:] = keep
+    root.setLevel(saved[1])
+
+
+def test_sim_log_reduces_every_destination(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys, _restore_root_logging
+) -> None:
     from maxim.simulation import sim_logger
     from maxim.utils.logging import configure_logging
 
@@ -86,7 +106,7 @@ DOCS_LINK = "https://docs.python.org/3/library/re.html"
 
 @pytest.mark.parametrize("subsystem", ["RESPONSE", "USER"])
 def test_sim_log_conversation_reaches_sinks_whole(
-    subsystem: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys
+    subsystem: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys, _restore_root_logging
 ) -> None:
     """Owner decision 2026-11-25 (code review Wire DO-NOT-MERGE): the conversation (RESPONSE, the agent's reply, and
     USER, the person's input) reaches the sinks (the console's /ws chat) UNREDUCED, so the person sees full links.
@@ -124,6 +144,24 @@ def test_sim_log_conversation_reaches_sinks_whole(
     for where in (json.dumps(trail), sim_jsonl.read_text(), jsonl.read_text(), terminal):
         assert DOCS_LINK not in where and _clean(where)
     assert subsystem in sim_jsonl.read_text() and f"sim_{subsystem.lower()}" in jsonl.read_text()
+
+
+def test_the_sim_log_tests_leave_no_handler_on_a_closed_stream() -> None:
+    """The two sim_log tests above, then a test that flushes every root handler, in one process and in that order:
+    before ``_restore_root_logging`` the console handler they left behind raised ``ValueError: I/O operation on
+    closed file`` in ``test_doctor_advisories``' run-start test."""
+    here = Path(__file__)
+    repo = here.parents[2]
+    victim = "tests/unit/test_doctor_advisories.py::test_the_run_start_warning_reaches_maxim_log_file"
+    leakers = [
+        f"{here.relative_to(repo)}::test_sim_log_reduces_every_destination",
+        f"{here.relative_to(repo)}::test_sim_log_conversation_reaches_sinks_whole",
+    ]
+    args = ["-q", "-p", "no:randomly", "-p", "no:cacheprovider", "-o", "addopts=", *leakers, victim]
+    proc = subprocess.run(
+        [sys.executable, "-m", "pytest", *args], cwd=repo, capture_output=True, text=True, timeout=300, check=False
+    )
+    assert proc.returncode == 0, proc.stdout[-3000:] + proc.stderr[-2000:]
 
 
 def test_console_fanout_keeps_conversation_whole() -> None:
