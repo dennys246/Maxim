@@ -5,6 +5,8 @@ in ``test_hf_backend_2106.py`` cover the same rules there.
 
 from __future__ import annotations
 
+from importlib.util import find_spec
+
 import pytest
 
 from maxim.models.language.config import LLMConfig
@@ -13,22 +15,25 @@ from maxim.models.language.transformers_backend import _own_window, _PyTorchTran
 from maxim.models.language.types import BackendContextOverflow
 from tests.unit.test_server_chat_format_2071 import CHATML_FILE, DEEPSEEK, GEMMA, LLAMA2
 
-torch = pytest.importorskip("torch")
-transformers = pytest.importorskip("transformers")
-tokenizers = pytest.importorskip("tokenizers")
+# The tests skip, not the module: the nightly lanes collect every file and fail on one that skips at import.
+pytestmark = pytest.mark.skipif(
+    any(find_spec(name) is None for name in ("torch", "transformers", "tokenizers")),
+    reason="needs the llm-torch extra",
+)
 
 SPECIALS = ["<s>", "</s>", "<|im_start|>", "<|im_end|>"]
 
 
 def _tokenizer(template: str):
     from tokenizers import Tokenizer, decoders, models, pre_tokenizers, processors
+    from transformers import PreTrainedTokenizerFast
 
     characters = [*map(chr, range(32, 127)), "\n", "\uff5c", "\u2581"]
     vocab = {token: i for i, token in enumerate([*SPECIALS, *characters])}
     raw = Tokenizer(models.WordLevel(vocab, unk_token=" "))
     raw.pre_tokenizer, raw.decoder = pre_tokenizers.Split("", "isolated"), decoders.Fuse()
     raw.post_processor = processors.TemplateProcessing(single="<s> $A", special_tokens=[("<s>", 0)])
-    return transformers.PreTrainedTokenizerFast(
+    return PreTrainedTokenizerFast(
         tokenizer_object=raw,
         bos_token="<s>",
         eos_token="</s>",
@@ -40,6 +45,9 @@ def _tokenizer(template: str):
 
 @pytest.fixture
 def backend_for(monkeypatch):
+    import torch
+    import transformers
+
     monkeypatch.delenv("MAXIM_LLM_PROMPT_STYLE", raising=False)
     monkeypatch.setattr(torch.cuda, "is_available", lambda: False)
 
@@ -102,6 +110,8 @@ def test_a_prompt_longer_than_the_window_is_refused(backend_for) -> None:
 
 @pytest.mark.parametrize(("scaling", "own"), [(None, 32), ({"rope_type": "linear", "factor": 4.0}, None)])
 def test_the_window_is_read_from_a_real_config(scaling, own) -> None:
+    import transformers
+
     shape = {
         "vocab_size": 8,
         "hidden_size": 8,
