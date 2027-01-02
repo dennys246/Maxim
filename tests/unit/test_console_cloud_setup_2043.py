@@ -241,7 +241,9 @@ def test_the_short_spellings_of_the_cloud_switch_still_work(monkeypatch, raw, on
 
 
 def test_a_config_json_that_does_not_load_opens_no_cloud_and_loses_no_cap(monkeypatch, tmp_path) -> None:
-    from maxim.exceptions import CloudBudgetInvalid
+    """A config.json that does not load refuses the build, typed, whatever the env says: no cloud opens and no cap
+    is lost (D1: it used to read the switch as off, and with both set by env, build without the file)."""
+    from maxim.exceptions import ConfigJsonInvalid
     from maxim.models.download import consented_router
     from maxim.models.language.config import load_llm_config
     from maxim.runtime.config_loader import config_path
@@ -249,14 +251,14 @@ def test_a_config_json_that_does_not_load_opens_no_cloud_and_loses_no_cap(monkey
     _config_set("cloud.session_budget_usd", "2")
     config_path().write_text('{"cloud": {"enabled": "flase", "session_budget_usd": 2.0}}')
     _llm_json(monkeypatch, tmp_path, enabled=True, cloud_enabled=True)
-    router, _cause = consented_router(load_llm_config("claude-sonnet"))
-    assert router._cloud_allowed is False
-    monkeypatch.setenv("MAXIM_LLM_CLOUD_ENABLED", "1")  # on by env, but the cap is unknown
-    with pytest.raises(CloudBudgetInvalid):
+    with pytest.raises(ConfigJsonInvalid, match="cloud.enabled"):
         consented_router(load_llm_config("claude-sonnet"))
-    monkeypatch.setenv("MAXIM_CLOUD_SESSION_BUDGET", "2")  # both by env: config.json is not needed
-    router, _cause = consented_router(load_llm_config("claude-sonnet"))
-    assert router._cloud_allowed is True and router._routing_policy.max_session_cost == 2.0
+    monkeypatch.setenv("MAXIM_LLM_CLOUD_ENABLED", "1")  # on by env, but the file still does not load
+    with pytest.raises(ConfigJsonInvalid, match="cloud.enabled"):
+        consented_router(load_llm_config("claude-sonnet"))
+    monkeypatch.setenv("MAXIM_CLOUD_SESSION_BUDGET", "2")  # both by env: still refused, never a build on defaults
+    with pytest.raises(ConfigJsonInvalid, match="cloud.enabled"):
+        consented_router(load_llm_config("claude-sonnet"))
 
 
 def test_an_agent_that_builds_its_own_router_keeps_the_budget_refusal_typed(owned, monkeypatch, tmp_path) -> None:

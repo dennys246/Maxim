@@ -107,6 +107,16 @@ def _print_usage() -> None:
 # ─────────────────────────────────────────────────────────────────────────────
 
 
+def _refused(e: ConfigurationError) -> int:
+    """Print a config refusal and its fix (a config.json that does not validate names `maxim config edit`, D1);
+    exit 2, never a traceback. Both escaped and bounded: the message can quote config.json (#974)."""
+    from maxim.runtime.config_loader import config_refusal_display
+
+    message, fix = config_refusal_display(e)
+    print(f"✗ {message}" + (f"\n  → {fix}" if fix else ""), file=sys.stderr)
+    return 2
+
+
 def _cmd_get(argv: list[str]) -> int:
     """``maxim config get [field-path]``."""
     if argv and argv[0] in ("-h", "--help"):
@@ -115,7 +125,10 @@ def _cmd_get(argv: list[str]) -> int:
         print("  field-path (e.g. llm.profile) → print just that field with source")
         return 0
 
-    config = load_config()
+    try:
+        config = load_config()
+    except ConfigurationError as e:
+        return _refused(e)
 
     if not argv:
         return _print_all_fields(config, as_json=False)
@@ -131,8 +144,7 @@ def _cmd_get(argv: list[str]) -> int:
     try:
         value, source = resolve_setting(field_path, config=config)
     except ConfigurationError as e:
-        print(f"✗ {e}", file=sys.stderr)
-        return 2
+        return _refused(e)
 
     print(f"{field_path}: {_format_value(printable_setting(field_path, value))}  [source={source}]")
     return 0
@@ -145,16 +157,11 @@ def _cmd_list(argv: list[str]) -> int:
         return 0
 
     as_json = "--json" in argv
-    config = load_config()
+    try:
+        config = load_config()
+    except ConfigurationError as e:
+        return _refused(e)
     return _print_all_fields(config, as_json=as_json)
-
-
-def _print_refusal(e: ConfigurationError) -> None:
-    """A refused config write: the reason, and the typed refusal's fix when it names one."""
-    print(f"✗ {e}", file=sys.stderr)
-    fix = getattr(e, "fix_hint", None)
-    if fix:
-        print(f"  → {fix}", file=sys.stderr)
 
 
 def _print_all_fields(config: MaximConfig, *, as_json: bool) -> int:
@@ -251,8 +258,7 @@ def _cmd_set(argv: list[str]) -> int:
         try:
             unset_field(field_path)
         except ConfigurationError as e:
-            _print_refusal(e)
-            return 2
+            return _refused(e)
         except OSError as e:
             print(f"✗ failed to write config: {e}", file=sys.stderr)
             return 1
@@ -262,8 +268,7 @@ def _cmd_set(argv: list[str]) -> int:
     try:
         set_field(field_path, raw_value)
     except ConfigurationError as e:
-        _print_refusal(e)
-        return 2
+        return _refused(e)
     except OSError as e:
         print(f"✗ failed to write config: {e}", file=sys.stderr)
         return 1
@@ -288,8 +293,7 @@ def _cmd_unset(argv: list[str]) -> int:
     try:
         unset_field(field_path)
     except ConfigurationError as e:
-        _print_refusal(e)
-        return 2
+        return _refused(e)
     except OSError as e:
         print(f"✗ failed to write config: {e}", file=sys.stderr)
         return 1
@@ -327,8 +331,7 @@ def _cmd_edit(argv: list[str]) -> int:
         try:
             mutate_config(lambda current: current, assigned=frozenset())
         except ConfigurationError as e:
-            _print_refusal(e)
-            return 2
+            return _refused(e)
         except OSError as e:
             print(f"✗ failed to write config: {e}", file=sys.stderr)
             return 1
@@ -352,9 +355,11 @@ def _cmd_edit(argv: list[str]) -> int:
     try:
         load_config(target)
     except ConfigurationError as e:
+        from maxim.runtime.config_loader import config_refusal_display
+
         print(
-            f"⚠ saved, but the file has a validation error:\n  {e}\n"
-            f"Fix it via `maxim config edit` again or `maxim config set`.",
+            f"⚠ saved, but the file has a validation error:\n  {config_refusal_display(e)[0]}\n"
+            f"Fix it with `maxim config edit` again: until it loads, every run refuses it.",
             file=sys.stderr,
         )
         return 2

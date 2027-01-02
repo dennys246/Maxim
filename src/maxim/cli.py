@@ -1223,6 +1223,44 @@ def _runtime_mode_switch_allowed(requested: str, *, current_operational: str, gr
     return True
 
 
+def _dispatch_subcommands(raw_argv: list[str]) -> int | None:
+    """Route the tool, hivemind and ``config`` subcommands; None if ``raw_argv`` names none (moved out of
+    ``_main_impl`` for rule T, D1)."""
+    _tool_rc = _dispatch_tool_cli(raw_argv)
+    if _tool_rc is not None:
+        return _tool_rc
+    _hivemind_rc = _dispatch_hivemind_cli(raw_argv)
+    if _hivemind_rc is not None:
+        return _hivemind_rc
+    if raw_argv and raw_argv[0] == "config":
+        # `maxim config get/set/list/path/edit` — instance-level operator
+        # config per config_unification.md C2. The verbs write to
+        # ~/.config/maxim/config.json via the canonical writer module.
+        from maxim.runtime.config_cli import run_config_subcommand
+
+        return run_config_subcommand(raw_argv[1:])
+    return None
+
+
+# The commands that repair or report a config.json that does not load: they run against it (D1).
+_CONFIG_REPAIR_COMMANDS = ("doctor", "config")
+
+
+def _require_loadable_config_json(raw_argv: Sequence[str]) -> None:
+    """Refuse a config.json that does not load before any command but the repair ones acts on it (D1, owner
+    decisions 2026-12-30): every run mode, ``serve``, ``roy run`` and every other subcommand, a subcommand's own
+    ``-h`` included (some hand-rolled parsers would run the command). A file that fails validation raises
+    ``ConfigJsonInvalid`` and a newer major format ``ConfigJsonTooNew`` (``CONFIG_REFUSALS``: ``_main_guarded`` exits 2
+    naming the fix). ``maxim doctor``, ``maxim config ...`` and a top-level ``maxim -h``/``--help`` still run."""
+    if raw_argv and raw_argv[0] in _CONFIG_REPAIR_COMMANDS:
+        return
+    if raw_argv[:1] in (["-h"], ["--help"]):  # top-level help only: a subcommand's own -h refuses like it (owner Q4)
+        return
+    from maxim.runtime.config_loader import require_loadable_config
+
+    require_loadable_config()
+
+
 def _require_valid_model_config() -> None:
     """Refuse a broken model config before any run mode starts (``CONFIG_REFUSALS``; ``_main_guarded`` exits 2).
 
@@ -1776,7 +1814,7 @@ def _early_leader_boot() -> int | None:
     that answers without auth) returns 2 with the reason, the role's source and
     the fix (2026-10-14: it used to warn and serve without auth).
     """
-    from maxim.exceptions import SECURITY_REFUSALS, LeaderRefusal
+    from maxim.exceptions import CONFIG_REFUSALS, SECURITY_REFUSALS, LeaderRefusal
 
     detected_role = None
     try:
@@ -1803,6 +1841,8 @@ def _early_leader_boot() -> int | None:
         return 2
     except SECURITY_REFUSALS:
         raise  # an offline refusal (a refused bind or probe): cli.main says why and exits 2, not "port conflict" (#1315)
+    except CONFIG_REFUSALS:
+        raise  # a config that cannot be applied (a config.json that does not load, D1): cli.main exits 2 naming the fix
     except Exception as _e:
         # Only surface to operators when role resolved to leader. Solo users
         # should never see leader-boot noise.
@@ -1987,6 +2027,13 @@ def _report_scenario_validation(
             _json.dump(report, f, indent=2)
         print(f"Report written to {report_path}")
     return passed
+
+
+def _require_config_then_detect_role(raw_argv: list[str]) -> None:
+    """Refuse a config.json that does not load (:func:`_require_loadable_config_json`), then detect the role: role
+    detection acts on disk (the legacy model-file migration), so a command that refuses does so before it (D1)."""
+    _require_loadable_config_json(raw_argv)
+    _detect_role_or_warn(raw_argv)
 
 
 def _detect_role_or_warn(raw_argv: list[str]) -> None:
@@ -2554,7 +2601,7 @@ def _main_impl(argv: Sequence[str] | None = None) -> int:
     # BEFORE subcommand dispatch (so `maxim doctor` / `maxim peer X` both
     # emit the event instead of only the sim loop). See
     # docs/plans/archive/llm_path_typed_errors.md R2a + feedback_subcommand_logging_gap.md.
-    _detect_role_or_warn(raw_argv)
+    _require_config_then_detect_role(raw_argv)
 
     # C7a of config_unification.md: solo + cloud-key auto-detect.
     # Runs AFTER detect_and_apply_role so MAXIM_ROLE is exported and
@@ -2591,19 +2638,9 @@ def _main_impl(argv: Sequence[str] | None = None) -> int:
 
     # Subcommand dispatch — intercepts positional subcommands before argparse.
     _declare_subcommand_mode(raw_argv)
-    _tool_rc = _dispatch_tool_cli(raw_argv)
-    if _tool_rc is not None:
-        return _tool_rc
-    _hivemind_rc = _dispatch_hivemind_cli(raw_argv)
-    if _hivemind_rc is not None:
-        return _hivemind_rc
-    if raw_argv and raw_argv[0] == "config":
-        # `maxim config get/set/list/path/edit` — instance-level operator
-        # config per config_unification.md C2. The verbs write to
-        # ~/.config/maxim/config.json via the canonical writer module.
-        from maxim.runtime.config_cli import run_config_subcommand
-
-        return run_config_subcommand(raw_argv[1:])
+    _subcommand_rc = _dispatch_subcommands(raw_argv)
+    if _subcommand_rc is not None:
+        return _subcommand_rc
 
     if raw_argv and raw_argv[0] == "peer":
         # `peer connect/show/forget` go to the peer config module;
@@ -3562,10 +3599,17 @@ def _main_guarded(argv: Sequence[str] | None = None) -> int:
         if isinstance(e, CONFIG_REFUSALS):  # profiles.yml (#1315 step 0a) or llm.json routing (#1601), refused at start
             from maxim.utils.logging import user_warn
 
+            from maxim.runtime.config_loader import config_refusal_display
+
             logging.getLogger(__name__).debug("model config invalid", exc_info=True)
-            fix = getattr(e, "fix_hint", "Run `maxim doctor` to check it.")  # every class defines both; untyped tuple
+            # Escaped and bounded: config.json, profiles.yml and llm.json text can be quoted (#974).
+            message, fix = config_refusal_display(e)  # every class defines fix_hint and event; untyped tuple
             event = getattr(e, "event", "model_config_invalid")
-            user_warn(f"{type(e).__name__}: {e}\n    → {fix}", source="config", event=event)
+            user_warn(
+                f"{type(e).__name__}: {message}\n    → {fix or 'Run `maxim doctor` to check it.'}",
+                source="config",
+                event=event,
+            )
             return 2
         if isinstance(e, LLMServerPortBusy):  # a port held by a server this process must not kill (#1344 PR 3a)
             from maxim.utils.logging import user_warn

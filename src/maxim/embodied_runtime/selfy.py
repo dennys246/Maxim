@@ -973,7 +973,11 @@ class Maxim(InputHandlerMixin, ConnectionMixin, MovementMixin, VisionStreamMixin
 
 
 if __name__ == "__main__":
-    from maxim.runtime.config_loader import engage_offline_if_configured
+    import sys
 
-    engage_offline_if_configured()  # first, before any subprocess or socket (#1315 item 10b)
+    from maxim.runtime.config_loader import module_main_config_refusal
+
+    refused = module_main_config_refusal()  # first, before any subprocess or socket (#1315 item 10b, D1)
+    if refused is not None:
+        sys.exit(refused)
     conscience = Maxim()

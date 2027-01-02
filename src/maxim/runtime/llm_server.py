@@ -242,6 +242,10 @@ ProbeOutcome = Literal[
 # the ping shows progressing in-flight work), never ``http_5xx``.
 MODELS_UNREAD_TYPE: Final = "models_unread"
 
+# D1: the ``type`` of the leader proxy's 503 when its config.json does not load. Not an outage: a peer reports the
+# leader-side fix (run ``maxim doctor`` on the leader) instead of "not responding".
+CONFIG_JSON_UNLOADABLE_TYPE: Final = "config_json_unloadable"
+
 
 @dataclass(frozen=True)
 class ProbeResult:

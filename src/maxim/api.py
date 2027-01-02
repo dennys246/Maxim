@@ -155,9 +155,9 @@ _LEGACY_API_AGENT_DIR = "sessions"
 def _engage_offline() -> None:
     """Engage the offline latch when config.json sets ``llm.offline`` (#1315 item 10, §6 "Startup order"): the first
     statement of every verb that builds a run, so no subprocess or socket comes before it."""
-    from maxim.runtime.config_loader import engage_offline_if_configured
+    from maxim.runtime.config_loader import engage_offline_and_require_loadable_config
 
-    engage_offline_if_configured()
+    engage_offline_and_require_loadable_config()  # a config.json that does not load refuses here (D1)
 
 
 def _api_home(home_dir: str | None) -> str:
@@ -1318,7 +1318,12 @@ def diagnose(
     Returns:
         DiagnosticReport with structured check results.
     """
-    _engage_offline()  # first, before any subprocess or socket (#1315 item 10)
+    # First, before any subprocess or socket (#1315 item 10). Not the config gate: like `maxim doctor`, diagnose
+    # reports a config.json that fails validation as a FAIL row instead of refusing (D1, owner decision Q7); one that
+    # cannot be read or parsed still refuses here, since whether it means offline is unknowable (V20).
+    from maxim.runtime.config_loader import engage_offline_if_configured
+
+    engage_offline_if_configured()
     from maxim.doctor.platform_detect import detect_platform
     from maxim.doctor.checks import run_all_checks
 

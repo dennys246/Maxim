@@ -440,11 +440,13 @@ def check_resolved_config() -> list["CheckResult"]:
     try:
         cfg = load_config()
     except Exception as e:
+        from maxim.runtime.config_loader import config_refusal_display
+
         results.append(
             CheckResult(
                 name="config.json",
                 status="fail",
-                message=f"failed to load: {e}",
+                message=f"failed to load: {config_refusal_display(e)[0]}",  # can quote the file: escaped, bounded
                 fix=(f"Inspect the file directly:\n  cat {config_path()}\nThen `maxim config edit` to fix syntax."),
             )
         )
@@ -667,6 +669,7 @@ def _check_proxy_context_admission() -> list["CheckResult"]:
     """
     import os as _os
 
+    from maxim.exceptions import CONFIG_JSON_UNLOADABLE
     from maxim.runtime.leader_proxy import (
         _PROXY_CHAR_TO_TOKEN_RATIO,
         _is_admission_enabled,
@@ -688,7 +691,17 @@ def _check_proxy_context_admission() -> list["CheckResult"]:
             )
         ]
 
-    n_ctx = _resolve_proxy_context_window()
+    try:
+        n_ctx = _resolve_proxy_context_window()
+    except CONFIG_JSON_UNLOADABLE as exc:  # not "not configured": the proxy refuses requests until it loads (D1)
+        return [
+            CheckResult(
+                name="proxy.context_admission",
+                status="fail",
+                message=f"config.json does not load ({type(exc).__name__}), so proxied requests are refused",
+                fix="Run `maxim config edit` to fix the setting the config.json row names.",
+            )
+        ]
     if n_ctx is None:
         return [
             CheckResult(
@@ -2142,7 +2155,8 @@ def check_remote_admin() -> CheckResult:
     """Whether this leader accepts remote update/install/restart/llm-swap, and why."""
     import os
 
-    from maxim.runtime.config_loader import ConfigurationError, resolve_setting
+    from maxim.exceptions import CONFIG_JSON_UNLOADABLE
+    from maxim.runtime.config_loader import ConfigurationError, config_refusal_display, resolve_setting
     from maxim.runtime.role import resolved_role
 
     if resolved_role()[0] != "leader":
@@ -2151,11 +2165,15 @@ def check_remote_admin() -> CheckResult:
     try:
         value, source = resolve_setting("proxy.allow_remote_update")
     except ConfigurationError as e:
-        return CheckResult(
-            name="Remote admin",
-            status="warn",
-            message=f"proxy.allow_remote_update is malformed, so remote admin is refused ({e})",
+        # A whole config.json that does not load (D1) is not this setting's fault: name the file, not the field.
+        what = (
+            "config.json does not load"
+            if isinstance(e, CONFIG_JSON_UNLOADABLE)
+            else "proxy.allow_remote_update is malformed"
         )
+        status: Status = "fail" if isinstance(e, CONFIG_JSON_UNLOADABLE) else "warn"  # as its other rows say
+        shown = config_refusal_display(e)[0]  # can quote config.json: escaped and bounded (#974)
+        return CheckResult(name="Remote admin", status=status, message=f"{what}, so remote admin is refused ({shown})")
     note = "; MAXIM_ALLOW_REMOTE_UPDATE is set and IGNORED (older leaders set it themselves)" if legacy else ""
     if value is True:
         return CheckResult(
@@ -3801,7 +3819,7 @@ def check_cloud_endpoints() -> list[CheckResult]:
     """
     import os
 
-    from maxim.exceptions import LLMRoutingConfigInvalid
+    from maxim.exceptions import CONFIG_JSON_UNLOADABLE, LLMRoutingConfigInvalid
     from maxim.models.language import cloud_dispatch as cd
     from maxim.models.language.config import load_llm_config
     from maxim.models.language.router import normalize_provider_type
@@ -3809,6 +3827,14 @@ def check_cloud_endpoints() -> list[CheckResult]:
 
     try:
         cfg = load_llm_config()
+    except CONFIG_JSON_UNLOADABLE as exc:  # doctor reports and never refuses: the config.json row names it (D1)
+        return [
+            CheckResult(
+                name="Cloud endpoints",
+                status="fail",
+                message=f"not checked: config.json does not load ({type(exc).__name__}; the config.json row has it)",
+            )
+        ]
     except (LLMRoutingConfigInvalid, OSError, ValueError) as exc:
         return [
             CheckResult(

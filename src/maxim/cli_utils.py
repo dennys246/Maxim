@@ -359,8 +359,8 @@ def configure_cloud_solo_auto_detect(logger: logging.Logger) -> None:
         return
 
     # An unreadable config.json must not read as "nothing configured": the operator may have pinned a local
-    # model in it, and firing would pick a billed cloud one instead (#1030). resolve_setting swallows a load
-    # failure and falls to defaults, so load it here first.
+    # model in it, and firing would pick a billed cloud one instead (#1030). This runs before every command, the
+    # repair ones too, so a file that does not load skips the auto-detect here; a run then refuses it (D1).
     from maxim.exceptions import ConfigurationError
     from maxim.runtime.config_loader import get_config
 
