@@ -16,7 +16,9 @@ import numpy as np
 import pytest
 
 from maxim.models.language.config import LLMConfig
+from maxim.models.language.router import LLMRouter
 from maxim.models.language.transformers_backend import _PyTorchTransformersBackend
+from maxim.models.language.types import BackendContextOverflow
 
 SPECIALS = ("<s>", "</s>", "<|im_start|>", "<|im_end|>")
 CHATML_PROMPT = "<|im_start|>system\nSYS<|im_end|>\n<|im_start|>user\nUSR<|im_end|>\n<|im_start|>assistant\n"
@@ -103,3 +105,27 @@ def test_a_stop_word_in_the_reply_ends_it(libraries, stop) -> None:
     libraries.reply = f"one{stop}two"
     assert complete(backend_for(), stop=("unused", stop)) == "one"
     assert libraries.model.written == len("one") + (1 if stop == "<|im_end|>" else len(stop))  # not only cut off after
+
+
+def test_a_prompt_that_fills_the_window_is_refused_whole(libraries) -> None:
+    """It used to lose its end, the question and the reply's opening, without a word."""
+    size = len(libraries.tokenizer(CHATML_PROMPT)["input_ids"][0])
+    with pytest.raises(BackendContextOverflow) as refused:
+        complete(backend_for(n_ctx=size))
+    assert (refused.value.requested_tokens, refused.value.context_window) == (size, size)
+    assert libraries.model.seen is None
+
+
+def test_a_long_prompt_is_sent_whole_with_the_room_that_is_left(libraries) -> None:
+    """llama.cpp's rule: the prompt is never cut, the reply gets shorter."""
+    size = len(libraries.tokenizer(CHATML_PROMPT)["input_ids"][0])
+    assert complete(backend_for(n_ctx=size + 3)) == "rep"
+    assert libraries.tokenizer.decode(libraries.model.seen) == CHATML_PROMPT
+
+
+def test_the_router_reports_a_prompt_that_is_too_long(caplog) -> None:
+    provider = {"type": "pytorch", "model_base": "Org/A", "prompt_style": "chatml", "n_ctx": 40}
+    router = LLMRouter(LLMConfig(enabled=True, providers={"p": provider}))
+    assert router._complete_text("S" * 50, "U", temperature=0.0, max_tokens=8)[0] == ""
+    assert "prompt overflows p's context window" in caplog.text
+    assert router._provider_states["p"].last_error.startswith("context_overflow")

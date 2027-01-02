@@ -14,6 +14,7 @@ import threading
 from typing import TYPE_CHECKING, Any
 
 from maxim import _offline
+from maxim.models.language.types import BackendContextOverflow
 from maxim.utils.optional_deps import require_optional_dependency
 
 if TYPE_CHECKING:
@@ -393,23 +394,18 @@ class _PyTorchTransformersBackend:
         try:
             import torch
 
-            # Tokenize
-            n_ctx = getattr(self.cfg, "n_ctx", 4096)
-            max_length = max(1, n_ctx - max_tokens)
-            inputs = self._tokenizer(
-                prompt,
-                return_tensors="pt",
-                truncation=True,
-                max_length=max_length,
-            )
+            # Never cut (#2106): the end of a prompt is the question and the opening of the reply.
+            inputs = self._tokenizer(prompt, return_tensors="pt")
+            input_len = inputs["input_ids"].shape[1]
+            n_ctx = int(getattr(self.cfg, "n_ctx", 4096))
+            if input_len >= n_ctx:
+                raise BackendContextOverflow("transformers", requested_tokens=input_len, context_window=n_ctx)
             if self._device == "cuda":
                 inputs = {k: v.to(self._device) for k, v in inputs.items()}
 
-            input_len = inputs["input_ids"].shape[1]
-
             # Build generation kwargs
             gen_kwargs: dict[str, Any] = {
-                "max_new_tokens": max_tokens,
+                "max_new_tokens": min(max_tokens, n_ctx - input_len),
                 "do_sample": temperature > 0,
                 "pad_token_id": self._tokenizer.eos_token_id,
             }
@@ -466,6 +462,8 @@ class _PyTorchTransformersBackend:
 
             return text.strip()
 
+        except BackendContextOverflow:  # the router reports it and keeps the provider (#1369)
+            raise
         except Exception as e:
             logger.error(f"Generation failed: {e}")
             return ""
