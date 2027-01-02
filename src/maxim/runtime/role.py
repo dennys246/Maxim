@@ -172,7 +172,7 @@ def _config_json_role() -> Role | None:
     """
     try:
         from maxim.exceptions import ConfigurationError
-        from maxim.runtime.config_loader import load_config
+        from maxim.runtime.config_loader import config_refusal_display, load_config
     except Exception as e:
         logger.debug("role: config_loader import failed (%s); falling through", e)
         return None
@@ -186,18 +186,18 @@ def _config_json_role() -> Role | None:
         raise  # a config read under the config lock is a code defect, never a lower rank
     except ConfigurationError as e:
         # Surface the parse failure loudly — operator-visible config
-        # errors must not silently corrupt role detection.
+        # errors must not silently corrupt role detection. It can quote the file: escaped and bounded (#974).
+        shown = config_refusal_display(e)[0]
         logger.warning(
-            "role: config.json failed to parse during role detection (%s); "
-            "falling through to lower ranks. Run `maxim doctor` to see the full error.",
-            e,
+            "role: config.json does not load (%s); its role is not read. Run `maxim doctor` to see the full error.",
+            shown,
         )
         try:
             log_structured(
                 logger,
                 logging.WARNING,
                 event="config_parse_error_during_role_detect",
-                data={"error": f"{type(e).__name__}: {e}"},
+                data={"error": f"{type(e).__name__}: {shown}"},
             )
         except Exception:
             pass
@@ -373,6 +373,21 @@ def detect_and_apply_role(argv: list[str] | None = None) -> Role:
     return role
 
 
+def _config_json_loads() -> bool:
+    """Whether config.json loads (absent counts as loading: it means the defaults). The CLI refused before any other
+    command reached role detection with one that does not (D1); the cached config its gate loaded answers."""
+    from maxim.exceptions import CONFIG_JSON_UNLOADABLE, ConfigDirUnreadable
+    from maxim.runtime.config_loader import get_config
+
+    try:
+        get_config()
+    except ConfigDirUnreadable:
+        raise  # its own refusal, rendered by cli.main (#1403)
+    except CONFIG_JSON_UNLOADABLE:
+        return False
+    return True
+
+
 def _emit_role_divergence_compat_event() -> None:
     """Emit the ``role_divergence`` event as a back-compat shim.
 
@@ -414,7 +429,14 @@ def migrate_persisted_model_file(role: Role) -> None:
     filesystem error during migration is operationally significant.
     Fix #5 (R2 review): checks ``new_path.exists()`` before rename so
     an existing role-specific file is never silently clobbered.
+
+    Renames or deletes nothing while config.json does not load (D1, owner decision Q5): the role was then reached by
+    falling past the file's own, so filing the model memory under it could be wrong. Checked here, not at a caller,
+    so every path that migrates (role detection, ``llm_server``'s lazy first read) keeps the rule.
     """
+    if not _config_json_loads():
+        logger.info("role: legacy model-file migration skipped: config.json does not load")
+        return
     try:
         from maxim.utils.paths import resolve_user_state
 

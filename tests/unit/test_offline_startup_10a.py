@@ -145,6 +145,13 @@ def _calls(stmt: ast.stmt) -> str | None:
 def test_each_api_verb_engages_first(verb: str) -> None:
     tree = ast.parse((REPO / "src" / "maxim" / "api.py").read_text())
     defs = {n.name: n for n in tree.body if isinstance(n, ast.FunctionDef)}
+    if verb == "diagnose":
+        # Like `maxim doctor`, diagnose engages the latch without the config gate: it reports a config.json that does
+        # not load as a FAIL row instead of refusing (D1, owner decision Q7). Its first call after the import.
+        body = [s for s in defs[verb].body[1:] if not isinstance(s, ast.ImportFrom)]
+        first = _calls(body[0])
+        assert first == "engage_offline_if_configured", f"maxim.api.diagnose does not engage first (got {first})"
+        return
     first = _calls(_first_statement_after_docstring(defs[verb]))
     if first == "_run_preflight":
         first = _calls(_first_statement_after_docstring(defs["_run_preflight"]))

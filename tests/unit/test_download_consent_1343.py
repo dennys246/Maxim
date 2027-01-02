@@ -274,7 +274,9 @@ def test_the_env_wins_over_config(monkeypatch) -> None:
 
 
 def test_an_unreadable_config_grants_nothing(monkeypatch) -> None:
-    """A real broken config.json (not a mocked raise): resolve_setting falls back to the default, False."""
+    """A real broken config.json (not a mocked raise) grants nothing: the read refuses, typed, instead of falling
+    back to the default (D1)."""
+    from maxim.exceptions import ConfigurationError
     from maxim.models import download
     from maxim.runtime import config_loader
 
@@ -284,7 +286,8 @@ def test_an_unreadable_config_grants_nothing(monkeypatch) -> None:
     path.write_text("{not json")
     config_loader.reset_config_cache()
     try:
-        assert download._auto_download_enabled() is False
+        with pytest.raises(ConfigurationError, match="invalid JSON"):
+            download._auto_download_enabled()
     finally:
         path.unlink()
         config_loader.reset_config_cache()

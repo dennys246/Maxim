@@ -515,8 +515,8 @@ def _auto_download_enabled() -> bool:
 
     The gate reads config itself (#1343): it used to read only the env var, which config reached only through
     ``build_primary_router``'s lane setup, so a router built any other way (the CLI agentic path, the fallbacks)
-    ignored an operator's config grant. An unreadable config.json grants nothing: ``resolve_setting`` falls back to
-    the field's default, False.
+    ignored an operator's config grant. A config.json that does not load grants nothing: ``resolve_setting``
+    raises it, typed (D1).
     """
     raw = os.environ.get("MAXIM_AUTO_DOWNLOAD_MODELS", "").strip().lower()
     if raw:
@@ -1373,14 +1373,12 @@ def enable_llm_config(
 
 def main() -> int:
     """CLI entry point."""
-    from maxim.exceptions import ConfigurationError
-    from maxim.runtime.config_loader import engage_offline_if_configured
+    from maxim.runtime.config_loader import module_main_config_refusal
 
-    try:
-        engage_offline_if_configured()  # first, before any subprocess or socket (#1315 item 10b)
-    except ConfigurationError as e:  # an unreadable config.json may mean offline: refuse to start (V20)
-        print(f"✗ {e}", file=sys.stderr)
-        return 2
+    # First, before any subprocess or socket (#1315 item 10b); a config.json that does not load refuses (V20, D1).
+    refused = module_main_config_refusal()
+    if refused is not None:
+        return refused
     parser = argparse.ArgumentParser(
         description="Download models for Maxim (LLM, TTS, and Vision)",
         formatter_class=argparse.RawDescriptionHelpFormatter,

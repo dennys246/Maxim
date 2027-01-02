@@ -72,6 +72,47 @@ def test_stage2_ok_returns_ok():
     assert r.outcome == "ok"
 
 
+def test_stage2_names_the_leaders_config_refusal_in_its_detail():
+    """D1: a leader whose config.json does not load answers stage 2 with a typed 503; the probe's detail names the
+    leader-side fix, so doctor's node row and `maxim peer test` show it instead of only "chat endpoint broken"."""
+    import json
+
+    from maxim.runtime.llm_server import CONFIG_JSON_UNLOADABLE_TYPE
+    from maxim.utils.http import Response
+
+    err = _http.HTTPServerError("peer", status=503, fix_hint="upstream may be restarting")
+    body = json.dumps({"error": "config.json on this leader does not load", "type": CONFIG_JSON_UNLOADABLE_TYPE})
+    err.response = Response(status=503, headers={}, content=body.encode(), elapsed_ms=1.0, endpoint="p", request_id="r")
+    with patch.object(_http, "fetch_url", side_effect=err):
+        r = _probe_stage2_readiness("http://127.0.0.1:8080/v1", None, "mistral-7b")
+    assert r.outcome == "inference_broken"
+    assert "config.json does not load" in r.detail and "maxim doctor` on the leader" in r.detail
+    assert "HTTPServerError" not in r.detail
+
+
+@pytest.mark.parametrize(
+    ("status", "body_type"),
+    [(503, "some_other_type"), (500, "config_json_unloadable"), (502, "config_json_unloadable")],
+    ids=["other-typed-503", "config-type-on-500", "config-type-on-502"],
+)
+def test_stage2_reads_the_config_refusal_only_from_a_503_with_its_type(status, body_type):
+    """D1: the refusal is the 503 AND the type together; anything else keeps the generic stage-2 detail."""
+    import json
+
+    from maxim.utils.http import Response
+
+    err = _http.HTTPServerError("peer", status=status, fix_hint="upstream crashed")
+    body = json.dumps({"error": "x", "type": body_type})
+    err.response = Response(
+        status=status, headers={}, content=body.encode(), elapsed_ms=1.0, endpoint="p", request_id="r"
+    )
+    with patch.object(_http, "fetch_url", side_effect=err):
+        r = _probe_stage2_readiness("http://127.0.0.1:8080/v1", None, "mistral-7b")
+    assert r.outcome == "inference_broken"
+    assert "config.json does not load" not in r.detail
+    assert "HTTPServerError" in r.detail
+
+
 def test_stage2_http_500_returns_inference_broken():
     err = _http.HTTPServerError("peer", status=500, fix_hint="upstream crashed")
     with patch.object(_http, "fetch_url", side_effect=err):

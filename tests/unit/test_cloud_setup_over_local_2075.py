@@ -205,8 +205,11 @@ def test_doctor_and_the_model_list_do_not_name_a_remembered_model_the_placement_
     assert active and "claude-sonnet" in active[0]
 
 
-def test_a_malformed_config_does_not_stop_the_projection_restore(tmp_path) -> None:
-    """The restore decides on the config the projection read; it reads none of its own (#2075 review)."""
+def test_a_malformed_config_stops_the_projection_before_any_restore(tmp_path) -> None:
+    """The restore decides on the config the projection read; it reads none of its own (#2075 review). A config.json
+    that does not load stops the projection itself, typed, so no remembered model is restored over it (D1: it used
+    to log the bad file and carry on with the defaults)."""
+    from maxim.exceptions import ConfigurationError
     from maxim.runtime.config_loader import config_path
     from maxim.runtime.lane_backends import _apply_lane_config_to_env
     from maxim.runtime.llm_server import write_persisted_model
@@ -214,7 +217,8 @@ def test_a_malformed_config_does_not_stop_the_projection_restore(tmp_path) -> No
     write_persisted_model(LOCAL)
     Path(config_path()).parent.mkdir(parents=True, exist_ok=True)
     Path(config_path()).write_text("{ not json")
-    _apply_lane_config_to_env(None, restore_persisted=True)  # the projection logs a bad file and carries on
+    with pytest.raises(ConfigurationError, match="invalid JSON"):
+        _apply_lane_config_to_env(None, restore_persisted=True)
 
 
 def test_a_remembered_model_does_not_outrank_the_placement_with_peer_config_disabled(monkeypatch) -> None:

@@ -483,6 +483,9 @@ def _refusals() -> list[BaseException]:
         AdventureStillEnding,
         CloudBudgetInvalid,
         CloudLaneUnserved,
+        ConfigJsonInvalid,
+        ConfigJsonTooNew,
+        ConfigJsonUnreadable,
         ContainmentRootRefused,
         LeaderRefusal,
         LLMRoutingConfigInvalid,
@@ -501,6 +504,9 @@ def _refusals() -> list[BaseException]:
         SandboxUnavailable("no sandbox"),  # #1596
         UserProfilesInvalid("invalid"),
         LLMRoutingConfigInvalid("invalid"),
+        ConfigJsonInvalid("invalid"),  # #2107: config.json's refusals are CONFIG_REFUSALS
+        ConfigJsonTooNew("too new"),
+        ConfigJsonUnreadable("unreadable"),
         CloudLaneUnserved("medium", source="--cloud-lane"),  # #1781
         CloudBudgetInvalid("invalid"),  # #2043
         ResumeStoreUnloadable("not loaded", session="s", failures={"nac": "ValueError: corrupt"}),  # #2066

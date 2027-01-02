@@ -239,7 +239,12 @@ def test_an_admin_restart_does_not_pass_the_default_on() -> None:
 def test_doctor_does_not_call_the_default_a_llm_choice(monkeypatch) -> None:
     from maxim.doctor.checks import check_peer_vs_local_conflict
 
-    monkeypatch.setattr("maxim.peer.config.read_peer_config", lambda: SimpleNamespace(url=URL))
+    # A whole PeerConfig's fields: config.json's first load reads it for the peer.yml migration (and now raises
+    # what it raises, D1, instead of falling back to the defaults).
+    monkeypatch.setattr(
+        "maxim.peer.config.read_peer_config",
+        lambda: SimpleNamespace(url=URL, api_key="", model=None, is_cloud=False),
+    )
     _robot()
     assert check_peer_vs_local_conflict().status == "ok"
     monkeypatch.setenv("MAXIM_LLM_PROFILE", "phi-2")

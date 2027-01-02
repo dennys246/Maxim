@@ -200,6 +200,22 @@ def _context_overflow_counts(payload: object) -> tuple[int | None, int | None] |
     return None
 
 
+_LEADER_CONFIG_REFUSAL_FIX = "The leader's config.json does not load: run `maxim doctor` on the leader and fix it."
+
+
+def _is_leader_config_refusal(e: Any) -> bool:
+    """Whether an HTTP error is the leader proxy's typed 503 for a config.json that does not load (D1): the leader
+    answers but refuses, so it is not down. The one reading of that contract, for dispatch and the readiness probe."""
+    from maxim.runtime.llm_server import CONFIG_JSON_UNLOADABLE_TYPE
+
+    err_body = _json_body(getattr(e, "response", None))
+    return (
+        getattr(e, "status", None) == 503
+        and isinstance(err_body, dict)
+        and err_body.get("type") == CONFIG_JSON_UNLOADABLE_TYPE
+    )
+
+
 def _json_body(response: Any) -> object:
     """The decoded JSON body of an error response, or ``None`` when it has none or it is not JSON."""
     content = getattr(response, "content", None)
@@ -353,6 +369,10 @@ def _probe_stage2_readiness(
         return ProbeResult(url, "other", f"stage2 HTTP {e.status} (rate limited)", round(latency_ms, 1))
     except (_http.HTTPServerError, _http.HTTPClientError) as e:
         latency_ms = (time.monotonic() - start) * 1000
+        if _is_leader_config_refusal(e):
+            # The leader answered but refuses (D1). The detail carries its fix to every reader of the probe (doctor's
+            # node row, `maxim peer test`, the lane log).
+            return ProbeResult(url, "inference_broken", f"stage2: {_LEADER_CONFIG_REFUSAL_FIX}", round(latency_ms, 1))
         return ProbeResult(
             url, "inference_broken", f"stage2: {type(e).__name__} {getattr(e, 'status', '')}", round(latency_ms, 1)
         )
@@ -1415,6 +1435,11 @@ class _MaximPeerBackend:
             self._log_failure("client_error", e, context, start)
             return BackendError(key, status=e.status, fix_hint=e.fix_hint)
         if isinstance(e, HTTPServerError):
+            if _is_leader_config_refusal(e):
+                # The leader answers but refuses: its config.json does not load (D1). Not "not responding".
+                refused = BackendError(key, status=e.status, fix_hint=_LEADER_CONFIG_REFUSAL_FIX)
+                self._log_failure("leader_config_unloadable", refused, context, start)  # its fix, not the 503's
+                return refused
             self._log_failure("down", e, context, start)
             return BackendDown(key, status=e.status)
         if isinstance(e, HTTPTimeout):

@@ -336,14 +336,10 @@ def _preflight_llm() -> tuple[bool, dict[str, Any]]:
     model: str | None = None
     source = "env"
 
-    try:
-        from maxim.runtime.config_loader import (
-            load_config,
-            resolve_api_key_ref,
-            resolve_setting,
-        )
+    from maxim.runtime.config_loader import load_config, resolve_api_key_ref, resolve_setting
 
-        cfg = load_config()
+    cfg = load_config()  # a config.json that does not load refuses the run (D1)
+    try:
         resolved_url, url_source = resolve_setting("lanes.large.remote_url", config=cfg)
         resolved_key_ref, _ = resolve_setting("lanes.large.remote_api_key_ref", config=cfg)
         resolved_model, _ = resolve_setting("lanes.large.remote_model", config=cfg)
