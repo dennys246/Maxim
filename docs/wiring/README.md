@@ -97,6 +97,11 @@ that generalizes belongs here.
   [../plans/engram_formation.md](../plans/engram_formation.md) (#910, #911, #899, #848). (Four-path
   audit, 2026-09-25; E1/E2 done 2026-10-04.)
 
+- [recall-fills-three-places.md](recall-fills-three-places.md) — cross-session recall reaches the prompt as
+  three places filled by the cue, goal and substring routes over the whole store, so "the cue shares no word with
+  the fact" does not mean nothing renders; competitor count is the store's load variable; a scripted sim ends
+  lightweight; the Exp 63c runner produced no spoken reply. (Recall-floors design review, 2027-01-02.)
+
 - [experiment-catalog-candidates.md](experiment-catalog-candidates.md) — a prioritized **backlog** of
   11 reusable wiring lessons harvested from all 92 past experiments (catalog workflow, 2026-09-13);
   each becomes a full page as we next touch that subsystem. Highest-priority: the substrate→LLM
