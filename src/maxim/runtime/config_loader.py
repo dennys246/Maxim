@@ -2369,6 +2369,22 @@ def engage_offline_and_require_loadable_config() -> MaximConfig:
     return require_loadable_config()
 
 
+# The bound #974 gives refusal text (``config downgrade``/``restore-preserved`` print ``_safe(str(e), 400)``).
+_REFUSAL_DISPLAY_LIMIT = 400
+
+
+def config_refusal_display(e: BaseException) -> tuple[str, str | None]:
+    """A config refusal's message and fix, each escaped and bounded for a terminal (#974's rule for text that can
+    quote config.json: a validation error names the file's unknown keys and its offending values)."""
+    from maxim.runtime.config_writer import safe_display  # lazy: config_writer imports this module
+
+    fix = getattr(e, "fix_hint", None)
+    return (
+        safe_display(str(e), _REFUSAL_DISPLAY_LIMIT),
+        safe_display(str(fix), _REFUSAL_DISPLAY_LIMIT) if fix else None,
+    )
+
+
 def module_main_config_refusal() -> int | None:
     """The startup step of a ``python -m`` entry that does not go through ``cli.main`` (``maxim.models.download``,
     ``selfy``): runs :func:`engage_offline_and_require_loadable_config`. On a refusal it prints the error and its fix
@@ -2379,8 +2395,8 @@ def module_main_config_refusal() -> int | None:
     try:
         engage_offline_and_require_loadable_config()
     except ConfigurationError as e:
-        fix = getattr(e, "fix_hint", None)
-        print(f"✗ {e}" + (f"\n  → {fix}" if fix else ""), file=sys.stderr)
+        message, fix = config_refusal_display(e)
+        print(f"✗ {message}" + (f"\n  → {fix}" if fix else ""), file=sys.stderr)
         return 2
     return None
 

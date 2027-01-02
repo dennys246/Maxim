@@ -3597,10 +3597,17 @@ def _main_guarded(argv: Sequence[str] | None = None) -> int:
         if isinstance(e, CONFIG_REFUSALS):  # profiles.yml (#1315 step 0a) or llm.json routing (#1601), refused at start
             from maxim.utils.logging import user_warn
 
+            from maxim.runtime.config_loader import config_refusal_display
+
             logging.getLogger(__name__).debug("model config invalid", exc_info=True)
-            fix = getattr(e, "fix_hint", "Run `maxim doctor` to check it.")  # every class defines both; untyped tuple
+            # Escaped and bounded: config.json, profiles.yml and llm.json text can be quoted (#974).
+            message, fix = config_refusal_display(e)  # every class defines fix_hint and event; untyped tuple
             event = getattr(e, "event", "model_config_invalid")
-            user_warn(f"{type(e).__name__}: {e}\n    → {fix}", source="config", event=event)
+            user_warn(
+                f"{type(e).__name__}: {message}\n    → {fix or 'Run `maxim doctor` to check it.'}",
+                source="config",
+                event=event,
+            )
             return 2
         if isinstance(e, LLMServerPortBusy):  # a port held by a server this process must not kill (#1344 PR 3a)
             from maxim.utils.logging import user_warn

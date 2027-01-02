@@ -732,3 +732,63 @@ def test_the_roy_preflight_refuses_instead_of_probing_the_defaults(monkeypatch: 
     _write(_INVALID)
     with pytest.raises(ConfigJsonInvalid):
         roy_runner._preflight_llm()
+
+
+# ─── a refusal that quotes config.json prints it escaped and bounded (#974) ──
+
+# An unknown key the validation message quotes in full: a terminal control sequence, a bidi override and 5,000 chars.
+_HOSTILE_KEY = "x\x1b[2J\u202e" + "A" * 5000
+_HOSTILE = {"_format_version": "1.2", _HOSTILE_KEY: 1}
+
+
+def _assert_escaped_and_bounded(text: str) -> None:
+    assert "\x1b" not in text and "\u202e" not in text
+    assert "\\x1b" in text  # escaped, not dropped
+    assert "A" * 500 not in text  # bounded at the #974 refusal limit, not the 5,000-char key
+
+
+def test_the_config_verbs_print_a_quoted_key_escaped_and_bounded(capsys: pytest.CaptureFixture[str]) -> None:
+    from maxim.runtime.config_cli import run_config_subcommand
+
+    _write(_HOSTILE)
+    assert run_config_subcommand(["get"]) == 2
+    err = capsys.readouterr().err
+    _assert_escaped_and_bounded(err)
+    assert "maxim config edit" in err
+
+
+def test_the_module_main_step_prints_a_quoted_key_escaped_and_bounded(capsys: pytest.CaptureFixture[str]) -> None:
+    from maxim.runtime.config_loader import module_main_config_refusal
+
+    _write(_HOSTILE)
+    assert module_main_config_refusal() == 2
+    err = capsys.readouterr().err
+    _assert_escaped_and_bounded(err)
+    assert "maxim config edit" in err
+
+
+def test_the_cli_gate_prints_a_quoted_key_escaped_and_bounded(monkeypatch: pytest.MonkeyPatch) -> None:
+    from maxim import cli
+    from maxim.utils import logging as maxim_logging
+
+    _write(_HOSTILE)
+    warned: list[str] = []
+    monkeypatch.setattr(maxim_logging, "user_warn", lambda message, **kw: warned.append(message))
+    _forbid_dispatch(monkeypatch)
+    assert cli.main(["model", "list"]) == 2
+    assert len(warned) == 1
+    _assert_escaped_and_bounded(warned[0])
+    assert "maxim config edit" in warned[0]
+
+
+def test_the_refusal_display_escapes_raw_control_text_in_the_message_and_the_fix() -> None:
+    """Every validation message today quotes file text through repr; the display escapes on its own, so a message
+    that quotes a value as it is cannot reach a terminal raw either."""
+    from maxim.runtime.config_loader import config_refusal_display
+
+    refusal = ConfigurationError("bad \x1b[2J value")
+    refusal.fix_hint = "fix \u202e it"  # type: ignore[attr-defined]
+    message, fix = config_refusal_display(refusal)
+    assert message == "bad \\x1b[2J value"
+    assert fix == "fix \\u202e it"
+    assert config_refusal_display(ConfigurationError("no fix"))[1] is None

@@ -109,9 +109,11 @@ def _print_usage() -> None:
 
 def _refused(e: ConfigurationError) -> int:
     """Print a config refusal and its fix (a config.json that does not validate names `maxim config edit`, D1);
-    exit 2, never a traceback."""
-    fix = getattr(e, "fix_hint", None)
-    print(f"✗ {e}" + (f"\n  → {fix}" if fix else ""), file=sys.stderr)
+    exit 2, never a traceback. Both escaped and bounded: the message can quote config.json (#974)."""
+    from maxim.runtime.config_loader import config_refusal_display
+
+    message, fix = config_refusal_display(e)
+    print(f"✗ {message}" + (f"\n  → {fix}" if fix else ""), file=sys.stderr)
     return 2
 
 
