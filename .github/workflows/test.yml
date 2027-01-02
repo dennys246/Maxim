@@ -7,8 +7,11 @@ on:
     # No `branches:` filter (D63, 2026-10-06): a PR against a sibling branch gets Tests at OPEN, not only after it is
     # retargeted to main. The diff-scoped lints judge it against the merge-base with origin/main, so a stacked PR's
     # verdict includes its parent's commits (e.g. the fix->tests title rule sees parent+child) and can differ from the
-    # verdict after retarget; the required checks on the final PR to main are the gate. Cost: a stacked PR runs at open,
-    # on each push and again on retarget. CodeQL default setup analyses PRs to the default branch only.
+    # verdict after retarget. In an unlinked chain the required checks on the final PR to main are the gate; in a
+    # linked stack (docs/agents/ci-testing.md §4, "Stacked PRs") there is no retarget, and the gate is each member's
+    # own head run, with `strict` applied to every layer against main. Cost: a stacked PR runs at open, on each push
+    # and again on retarget or merge-update. CodeQL default setup analyses every layer of a linked stack
+    # (measured 2026-12-19); a PR on a sibling base outside a linked stack still gets none (docs/bugs/README.md D63).
     #
     # `edited` is here for ONE reason: retargeting a PR's base branch.
     #
@@ -1115,10 +1118,10 @@ jobs:
           # write_mesh_config / mesh_setup.py pattern: operator-
           # explicit one-shot setup verbs only — automatic runtime /
           # admin-API writes to declarative config files are forbidden.
-          CONFIG_WRITER_MATCHES=$(grep -rn --include="*.py" -E "\b(write_config|mutate_config|set_field|unset_field|save_leader|downgrade_config|restore_preserved)\(" src/maxim/ tests/ \
+          CONFIG_WRITER_MATCHES=$(grep -rn --include="*.py" -E "\b(write_config|write_migration_seed|_commit_locked|mutate_config|set_field|unset_field|save_leader|downgrade_config|restore_preserved)\(" src/maxim/ tests/ \
             | grep -vE "^src/maxim/runtime/config_writer\.py:" \
             | grep -vE "^src/maxim/runtime/config_cli\.py:" \
-            | grep -vE "^src/maxim/runtime/config_loader\.py:.*written = write_config" \
+            | grep -vE "^src/maxim/runtime/config_loader\.py:[0-9]+: +write_migration_seed\(target\)$" \
             | grep -vE "^src/maxim/peer/cli\.py:" \
             | grep -vE "^tests/unit/test_config_writer\.py:" \
             | grep -vE "^tests/unit/test_config_cli\.py:" \
@@ -1132,9 +1135,13 @@ jobs:
             | grep -vE "^tests/unit/test_config_sparse_1_2\.py:" \
             | grep -vE "^tests/unit/test_1806_pr2b_ii_embody\.py:" \
             | grep -vE "^tests/unit/test_mesh_setup_over_cloud\.py:" \
+            | grep -vE "^tests/unit/test_cloud_setup_over_local_2075\.py:" \
+            | grep -vE "^tests/unit/test_cpu_default_keeps_leader\.py:" \
+            | grep -vE "^tests/unit/test_leader_report\.py:" \
+            | grep -vE "^tests/unit/test_api_saved_model_2087\.py:" \
             || true)
           if [ -n "$CONFIG_WRITER_MATCHES" ]; then
-            echo "ERROR: new caller of config_writer.write_config / mutate_config / set_field / downgrade_config / restore_preserved detected (config_unification.md IM2)"
+            echo "ERROR: new caller of config_writer.write_config / write_migration_seed / _commit_locked / mutate_config / set_field / unset_field / save_leader / downgrade_config / restore_preserved detected (config_unification.md IM2)"
             echo "$CONFIG_WRITER_MATCHES"
             exit 1
           fi
@@ -1154,6 +1161,12 @@ jobs:
             | grep -vE "^tests/unit/test_lane_env_reprojection_1411\.py:" \
             | grep -vE "^tests/unit/test_console_cloud_setup_2043\.py:" \
             | grep -vE "^tests/unit/test_mesh_setup_over_cloud\.py:" \
+            | grep -vE "^tests/unit/test_cloud_setup_over_local_2075\.py:" \
+            | grep -vE "^tests/unit/test_cpu_default_keeps_leader\.py:" \
+            | grep -vE "^tests/unit/test_leader_report\.py:" \
+            | grep -vE "^tests/unit/test_save_leader_model_2078\.py:" \
+            | grep -vE "^tests/unit/test_lane_routing_via_config\.py:" \
+            | grep -vE "^tests/unit/test_api_saved_model_2087\.py:" \
             || true)
           if [ -n "$SETUP_VERB_MATCHES" ]; then
             echo "ERROR: new caller of apply_mesh_setup / apply_cloud_setup detected (single-writer boundary, post-merge round 2026-07-26)"

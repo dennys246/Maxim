@@ -1,5 +1,10 @@
 from __future__ import annotations
 
+import logging
+import os
+
+logger = logging.getLogger(__name__)
+
 # Separator between the byte-stable cacheable prefix and the dynamic remainder
 # inside a ``TOOL_PROMPT|`` payload. ASCII Record Separator (0x1e) — never
 # appears in human-readable prompt text, so it is an unambiguous split point.
@@ -112,7 +117,54 @@ def list_prompt_styles() -> list[str]:
     return sorted(_PROMPT_BUILDERS.keys())
 
 
+def _style_key(style: object) -> str:
+    return str(style or "").strip().lower().replace("-", "_")
+
+
+def require_prompt_style(style: object, source: str) -> str:
+    """``style``'s builder key, or ``PromptStyleUnknown`` naming ``source`` and the valid styles (#2097). An unknown
+    style used to get the Mistral format, so a model trained on another one was prompted wrongly without a warning."""
+    from maxim.exceptions import PromptStyleUnknown
+
+    key = _style_key(style)
+    if key not in _PROMPT_BUILDERS:
+        raise PromptStyleUnknown(
+            f"{source}: {style!r} is not a prompt style Maxim knows (one of {', '.join(list_prompt_styles())})"
+        )
+    return key
+
+
+def set_by_hand(style: object) -> bool:
+    """Whether ``MAXIM_LLM_PROMPT_STYLE`` names ``style``: an explicit instruction, so it is never "only a default" and
+    a model file's own template never overrides it (#2097, owner decision 2026-12-31)."""
+    named = _style_key(os.getenv("MAXIM_LLM_PROMPT_STYLE"))
+    return bool(named) and named == _style_key(style)
+
+
+DEFAULT_PROMPT_STYLE = "mistral_instruct"
+_warned_models: set[str] = set()
+
+
+def warn_style_never_set(model: str, style: str) -> None:
+    """Warn, once per model, that a transformers model is prompted in ``style`` though nothing chose it (#2097). Its
+    tokenizer's own template is not read yet (#2106); a llama.cpp model follows its file (``file_chat_format``)."""
+    if model in _warned_models:
+        return
+    _warned_models.add(model)
+    logger.warning(
+        "No prompt_style is set for the model %s, so its prompts use the '%s' format. Set prompt_style next to the model "
+        "if it expects another one (one of %s).",
+        model,
+        style,
+        ", ".join(list_prompt_styles()),
+    )
+
+
+def build_styled_prompt(style: str, system: str, user: str) -> str:
+    """The prompt in ``style``, a key :func:`require_prompt_style` returned."""
+    return _PROMPT_BUILDERS[style](system, user)
+
+
 def _build_prompt(cfg: object, system: str, user: str) -> str:
-    style = str(getattr(cfg, "prompt_style", "") or "").strip().lower().replace("-", "_")
-    builder = _PROMPT_BUILDERS.get(style, _mistral_instruct_prompt)
-    return builder(system, user)
+    style = require_prompt_style(getattr(cfg, "prompt_style", None), "the model config's prompt_style")
+    return build_styled_prompt(style, system, user)

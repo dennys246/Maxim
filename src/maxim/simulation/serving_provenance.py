@@ -190,6 +190,8 @@ def _owned_identity(start_spawner: Any | None, deadline: Deadline | None = None)
         "identity": sha,
         "identity_source": ("local_file" if at_spawn else "local_file_late") if sha else "local_file_unhashed",
         "kv_quant": now.kv_cache_type,
+        "chat_format": now.chat_format.name,
+        "chat_format_source": now.chat_format.source,
     }, changed
 
 
@@ -221,6 +223,11 @@ def _llama_identity(endpoint: str, deadline: Deadline | None) -> dict[str, Any]:
     return {"identity": sha, "identity_source": "local_file" if sha else "local_file_unhashed", "kv_quant": None}
 
 
+# What the owned server's own launch proves about an entry it served. For every other entry the chat format stays as the
+# router recorded it: the format of a prompt Maxim wrote, else unknown, since another program applied it (#2096).
+_OWNED_FIELDS = ("identity", "identity_source", "kv_quant", "chat_format", "chat_format_source")
+
+
 def _join_identity(
     entry: dict[str, Any],
     owned: dict[str, Any] | None,
@@ -233,7 +240,7 @@ def _join_identity(
     kind = entry["backend_kind"]
     join = _owned_join(entry, owned) if kind == "peer" else None
     if join == "join" and owned is not None:  # a join implies an owned server; the check narrows the type
-        entry.update({k: owned[k] for k in ("identity", "identity_source", "kv_quant")})
+        entry.update({k: owned[k] for k in _OWNED_FIELDS})
         return None
     if join == "unverified" and owned is not None:
         entry.update({"identity": entry["served_id"] or None, "identity_source": "server_reported", "kv_quant": None})
@@ -350,6 +357,11 @@ def _balanced(router: dict[str, Any]) -> bool:
         return False
 
 
+# One value of each across the AUT's entries, or the record holds more than one model (AT2), or one model prompted in
+# more than one chat format (#2096).
+_ONE_MODEL_FIELDS = ("identity", "identity_source", "model", "served_id", "chat_format", "chat_format_source")
+
+
 def _call_refusals(calls: dict[str, Any], aut_serial: Any, aut_id: Any) -> set[AttributionRefusal]:
     """I7's clauses 1 to 6 over the persisted ``llm_calls``, the identity-sum balance, and AT1 / AT2 on the AUT's
     serial."""
@@ -390,10 +402,7 @@ def _call_refusals(calls: dict[str, Any], aut_serial: Any, aut_id: Any) -> set[A
                 out.add(R.AUT_IDENTITY_ATTESTED)
             if "local_file_late" in sources:
                 out.add(R.AUT_IDENTITY_LATE)
-            models = {
-                (e.get("identity"), e.get("identity_source"), e.get("model"), e.get("served_id")) for e in entries
-            }
-            if len(models) > 1:
+            if len({tuple(e.get(k) for k in _ONE_MODEL_FIELDS) for e in entries}) > 1:
                 out.add(R.MULTIPLE_AUT_IDENTITIES)
     if not completed:
         out.add(R.NO_COMPLETED_AUT_DISPATCH)

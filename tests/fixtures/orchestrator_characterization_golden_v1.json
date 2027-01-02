@@ -510,7 +510,7 @@
      "loop_components_omitted": [],
      "maxim_version": "<MASKED>",
      "model_changed_during_run": false,
-     "provenance_schema": 5,
+     "provenance_schema": 6,
      "python": "<MASKED>",
      "pythonpath": "<MASKED>",
      "run_evidence": {
@@ -828,6 +828,7 @@
     },
     "finish_reason": "completed",
     "goal": "check how the agent answers two short questions",
+    "language_model": "orch-golden-fake",
     "mode": "generative",
     "router_stats": {
      "json_compliance_rate": 1.0,
@@ -1555,7 +1556,7 @@
      "loop_components_omitted": [],
      "maxim_version": "<MASKED>",
      "model_changed_during_run": false,
-     "provenance_schema": 5,
+     "provenance_schema": 6,
      "python": "<MASKED>",
      "pythonpath": "<MASKED>",
      "run_evidence": {
@@ -1880,6 +1881,7 @@
     },
     "finish_reason": "completed",
     "goal": "check how the agent answers two short questions",
+    "language_model": "orch-golden-fake",
     "mode": "generative",
     "router_stats": {
      "json_compliance_rate": 1.0,
@@ -2610,7 +2612,7 @@
      "loop_components_omitted": [],
      "maxim_version": "<MASKED>",
      "model_changed_during_run": false,
-     "provenance_schema": 5,
+     "provenance_schema": 6,
      "python": "<MASKED>",
      "pythonpath": "<MASKED>",
      "run_evidence": {
@@ -2924,6 +2926,7 @@
     },
     "finish_reason": "completed",
     "goal": "check how the agent answers two short questions",
+    "language_model": "orch-golden-fake",
     "mode": "generative",
     "router_stats": {
      "json_compliance_rate": 1.0,
@@ -3608,7 +3611,7 @@
      "loop_components_omitted": [],
      "maxim_version": "<MASKED>",
      "model_changed_during_run": false,
-     "provenance_schema": 5,
+     "provenance_schema": 6,
      "python": "<MASKED>",
      "pythonpath": "<MASKED>",
      "resume": {
@@ -4040,6 +4043,7 @@
     },
     "finish_reason": "completed",
     "goal": "check what the agent says next",
+    "language_model": "orch-golden-fake",
     "mode": "generative",
     "router_stats": {
      "json_compliance_rate": 1.0,
@@ -4757,7 +4761,7 @@
      "loop_components_omitted": [],
      "maxim_version": "<MASKED>",
      "model_changed_during_run": false,
-     "provenance_schema": 5,
+     "provenance_schema": 6,
      "python": "<MASKED>",
      "pythonpath": "<MASKED>",
      "run_evidence": {
@@ -5024,6 +5028,7 @@
     },
     "finish_reason": "completed",
     "goal": "check how the agent answers two short questions",
+    "language_model": "orch-golden-fake",
     "mode": "generative",
     "router_stats": {
      "json_compliance_rate": 1.0,
@@ -5726,7 +5731,7 @@
      "loop_components_omitted": [],
      "maxim_version": "<MASKED>",
      "model_changed_during_run": false,
-     "provenance_schema": 5,
+     "provenance_schema": 6,
      "python": "<MASKED>",
      "pythonpath": "<MASKED>",
      "run_evidence": {
@@ -6094,6 +6099,7 @@
     },
     "finish_reason": "completed",
     "goal": "check how the agent answers two short questions",
+    "language_model": "orch-golden-fake",
     "mode": "generative",
     "router_stats": {
      "json_compliance_rate": 1.0,
@@ -7009,7 +7015,7 @@
      "loop_components_omitted": [],
      "maxim_version": "<MASKED>",
      "model_changed_during_run": false,
-     "provenance_schema": 5,
+     "provenance_schema": 6,
      "python": "<MASKED>",
      "pythonpath": "<MASKED>",
      "run_evidence": {
@@ -7341,6 +7347,7 @@
     },
     "finish_reason": "completed",
     "goal": "check how the agent answers two short questions",
+    "language_model": "orch-golden-fake",
     "mode": "generative",
     "router_stats": {
      "json_compliance_rate": 1.0,
@@ -8171,7 +8178,7 @@
      "loop_components_omitted": [],
      "maxim_version": "<MASKED>",
      "model_changed_during_run": false,
-     "provenance_schema": 5,
+     "provenance_schema": 6,
      "python": "<MASKED>",
      "pythonpath": "<MASKED>",
      "run_evidence": {
@@ -8504,6 +8511,7 @@
     },
     "finish_reason": "cancel",
     "goal": "check how the agent answers two short questions",
+    "language_model": "orch-golden-fake",
     "mode": "generative",
     "router_stats": {
      "json_compliance_rate": 1.0,
@@ -8751,5 +8759,5 @@
    "unsorted_prompts": []
   }
  },
- "generated_at_commit": "e1fca5b62d0e"
+ "generated_at_commit": "af525c425fd6"
 }

@@ -35,7 +35,7 @@ maxim --mode agentic --log-level 2 --display debug
 | Leftover LLM server holding the port | `maxim llm reap` (default port `MAXIM_AUTO_SPAWN_PORT`, else 8100). It acts only on a server a maxim recorded spawning (servers started by maxim 1.3.4 or later) whose identity still matches, and only at a terminal: from a script or pipe it prints the report and exits 2. Connections are a hint: a client between calls holds none, so check nothing still uses the server. Exit 0 stopped or nothing recorded, 1 cancelled, 2 refused (the message says why). |
 | Out of memory | Use `smollm-1.7b` or lower quantization (`Q3_K_M`). Delete unused models: `maxim --delete-model <name>` |
 | Slow inference | Use smaller model (`smollm-1.7b`) or lower quantization |
-| Gibberish output | Check `prompt_style` matches model: `maxim config get llm.profile` |
+| Gibberish output | Look for a chat format warning when the model loads. If the model file has no chat template, check `prompt_style` matches the model: `maxim config get llm.profile` |
 | No LLM response | Ensure `MAXIM_LLM_ENABLED=1` or run `maxim config set llm.enabled true` |
 | Disk space low from models | `maxim --list-models` shows download status. Delete with `maxim --delete-model <name>` or `maxim.delete_model("name")` |
 

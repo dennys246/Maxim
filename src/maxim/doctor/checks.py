@@ -324,14 +324,14 @@ def check_llm_model_active() -> CheckResult:
         # model name, never the live one.
         import maxim.runtime.llm_server as _server_mod
         from maxim.runtime.config_loader import resolve_setting
-        from maxim.runtime.lane_backends import _read_persisted_model
+        from maxim.runtime.lane_backends import persisted_model_in_use
 
         active = _server_mod._active_model
         try:
             configured, configured_source = resolve_setting("llm.profile")
         except Exception:
             configured, configured_source = None, "default"
-        persisted = _read_persisted_model()
+        persisted = persisted_model_in_use()  # not one a saved placement or leader outranks (#2075)
 
         if active:
             return CheckResult(
@@ -597,24 +597,21 @@ def check_resolved_config() -> list["CheckResult"]:
 
 def _lane_placement_rows(cfg) -> list["CheckResult"]:
     """``check_resolved_config``'s per-tier placement rows (moved verbatim for rule T, #1781)."""
-    from maxim.runtime.config_writer import cloud_model_over_leader
+    from maxim.runtime.leader_report import cloud_report
     from maxim.utils.net import redact_urls
 
     results: list[CheckResult] = []
-    cloud_model = cloud_model_over_leader(cfg)
+    cloud_model = cloud_report(cfg)
     if cloud_model is not None:
         results.append(
             CheckResult(
                 name="lanes.large",
                 status="warn",
                 message=(
-                    f"lanes.large can send text to a cloud provider ({cloud_model}) instead of the configured leader: "
-                    f"config.json still names that cloud model"
+                    f"lanes.large can send text to a cloud provider ({cloud_model.model}) instead of the configured "
+                    f"leader: {cloud_model.named_in} names that cloud model"
                 ),
-                fix=(
-                    "If you meant to use the leader, set it up again in the console, or run:\n"
-                    "  maxim peer connect <url>"
-                ),
+                fix=f"If you meant to use only the leader, {cloud_model.fix}",
             )
         )
     # lane_capability_placement_split.md Phase 3c: surface the per-tier
@@ -1280,6 +1277,30 @@ def _check_peer_yml_deprecation() -> list["CheckResult"]:
     ]
 
 
+def _llm_profile_unset_row() -> "CheckResult":
+    """``check_env_config``'s ``llm.profile`` row when no profile is set: the remembered model a build would serve."""
+    # Fallback: check persisted-model file (legacy state)
+    try:
+        from maxim.runtime.lane_backends import persisted_model_in_use
+
+        persisted = persisted_model_in_use()  # not one a saved placement or leader outranks (#2075)
+    except Exception:
+        persisted = None
+    if persisted:
+        return CheckResult(
+            name="llm.profile",
+            status="info",
+            message=f"not set — using persisted model '{persisted}'",
+            fix=f"maxim config set llm.profile {persisted}  # makes it explicit",
+        )
+    return CheckResult(
+        name="llm.profile",
+        status="warn",
+        message="not set and no persisted model — LLM will not start",
+        fix="maxim config set llm.profile qwen2.5-14b  # or your model name",
+    )
+
+
 def check_env_config(info: PlatformInfo, role: str | None = None) -> list["CheckResult"]:
     """Validate critical Maxim environment variables.
 
@@ -1386,31 +1407,7 @@ def check_env_config(info: PlatformInfo, role: str | None = None) -> list["Check
                 )
             )
         else:
-            # Fallback: check persisted-model file (legacy state)
-            try:
-                from maxim.runtime.lane_backends import _read_persisted_model
-
-                persisted = _read_persisted_model()
-            except Exception:
-                persisted = None
-            if persisted:
-                results.append(
-                    CheckResult(
-                        name="llm.profile",
-                        status="info",
-                        message=f"not set — using persisted model '{persisted}'",
-                        fix=f"maxim config set llm.profile {persisted}  # makes it explicit",
-                    )
-                )
-            else:
-                results.append(
-                    CheckResult(
-                        name="llm.profile",
-                        status="warn",
-                        message="not set and no persisted model — LLM will not start",
-                        fix="maxim config set llm.profile qwen2.5-14b  # or your model name",
-                    )
-                )
+            results.append(_llm_profile_unset_row())
 
         # ── llm.n_ctx ────────────────────────────────────────────────────────
         if _rs is not None:
@@ -3253,8 +3250,10 @@ def check_peer_vs_local_conflict() -> CheckResult:
     """
     import os
 
+    from maxim.runtime.lane_backends import cpu_default_exported
+
     profile = os.environ.get("MAXIM_LLM_PROFILE", "").strip()
-    if not profile:
+    if not profile or cpu_default_exported():  # the GPU-less default is not a --llm and displaces no leader
         return CheckResult(
             name="--llm vs peer config",
             status="ok",
@@ -3763,7 +3762,8 @@ def check_user_profiles() -> CheckResult:
 
 
 def check_llm_routing() -> CheckResult:
-    """llm.json's ``tiers``/``functions`` sections, checked the way every run checks them (#1601).
+    """llm.json's ``tiers``/``functions`` sections, and the prompt style in llm.json or ``MAXIM_LLM_PROMPT_STYLE``
+    (#2097), checked the way every run checks them (#1601).
 
     A run refuses up front (``lane_models.require_valid_llm_routing``, raising ``LLMRoutingConfigInvalid``) when
     llm.json does not parse or a routing entry is malformed; doctor is the repair command, so it runs that same check and

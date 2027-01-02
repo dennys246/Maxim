@@ -66,7 +66,8 @@ def _handle_list_models() -> int:
     care about when picking a model.
     """
     from maxim.models.language.config import iter_profiles, profile_aliases
-    from maxim.runtime.lane_backends import _profile_has_local_file, _read_persisted_model
+    from maxim.runtime.config_writer import placement_resolvable
+    from maxim.runtime.lane_backends import _profile_has_local_file, persisted_model_in_use
 
     local_llama: list[str] = []
     local_torch: list[str] = []
@@ -146,8 +147,9 @@ def _handle_list_models() -> int:
         for line in cloud_other:
             print(line)
 
-    persisted = _read_persisted_model()
-    current = os.environ.get("MAXIM_LLM_PROFILE", "") or persisted or "mistral-7b"
+    persisted = persisted_model_in_use()  # not one a saved placement or leader outranks (#2075)
+    _ready, kind, saved_lane = placement_resolvable()  # a saved cloud model or leader, which the default would hide
+    current = os.environ.get("MAXIM_LLM_PROFILE", "") or persisted or (saved_lane if kind != "none" else "mistral-7b")
     print(f"\n═══ Active: {current} ═══")
     print("\nSet model: maxim --llm <model-name>")
     print("Download:  python -m maxim.models.download --llm <model-name>")
@@ -1225,8 +1227,9 @@ def _require_valid_model_config() -> None:
     """Refuse a broken model config before any run mode starts (``CONFIG_REFUSALS``; ``_main_guarded`` exits 2).
 
     Every run mode reads profiles.yml, many through fallbacks that would hide a broken file: refuse it here (#1315
-    step 0a; owner decision 2026-10-30). llm.json's ``tiers``/``functions`` are refused the same way (#1601). The
-    repair commands (doctor, config, model, ...) dispatch before this, so they still run against a broken file."""
+    step 0a; owner decision 2026-10-30). llm.json's ``tiers``/``functions`` (#1601) and an unknown prompt style
+    (#2097) are refused the same way. The repair commands (doctor, config, model, ...) dispatch before this, so they
+    still run against a broken file."""
     from maxim.models.language.config import require_valid_user_profiles
     from maxim.runtime.lane_models import require_valid_llm_routing
 
@@ -1825,9 +1828,9 @@ def _start_server_llm(logger: logging.Logger) -> str | None:
     """Server mode's LLM: ``None`` once it is ready, else why it is not (#1338: never "ready" when it is not).
 
     A refusal (``RUN_REFUSALS``: a leader or offline refusal, or an llm.json the build cannot apply, #1601) propagates:
-    neither is "run without the LLM".
+    neither is "run without the LLM". A model file with no usable chat format is a reason, not a refusal to serve.
     """
-    from maxim.exceptions import RUN_REFUSALS
+    from maxim.exceptions import RUN_REFUSALS, ChatFormatRefused
 
     try:
         from maxim.runtime.lane_backends import build_primary_router
@@ -1845,6 +1848,8 @@ def _start_server_llm(logger: logging.Logger) -> str | None:
                 "no model server is running on this leader, so peers get no model; if auto-spawn was tried, its log "
                 "line says why (it is skipped without a GPU, with a remote or cloud model, or when turned off)"
             )
+    except ChatFormatRefused as refused:  # one model file's, so a leader stays up for its peers to change it (#2097)
+        return f"{refused}. {refused.fix_hint}"
     except RUN_REFUSALS:
         raise
     except Exception as _srv_err:

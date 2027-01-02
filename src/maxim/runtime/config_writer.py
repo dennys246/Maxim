@@ -1,15 +1,17 @@
 """Canonical writer for ``~/.config/maxim/config.json`` (C2 IM2 fold).
 
-This module is the ONLY sanctioned writer surface for ``config.json``.
-CI grep allow-lists this file + its test file as the only callers of
-``atomic_write_json`` against the config-json path, mirroring the
-``mesh_setup.py`` discipline that ``write_mesh_config`` is the only
-sanctioned writer for ``mesh.yml``.
+This module is the ONLY sanctioned writer surface for ``config.json``,
+mirroring the ``mesh_setup.py`` discipline that ``write_mesh_config`` is
+the only sanctioned writer for ``mesh.yml``. No check pins
+``atomic_write_json`` against the config path itself; what CI enforces is
+the caller gate below.
 
 The IM2 caller gate in ``.github/workflows/test.yml`` enumerates the
-sanctioned callers of ``write_config`` / ``mutate_config`` /
-``set_field``: the operator-explicit config verbs (``config_cli``,
-``peer/cli``) plus, test-side, each suite that exercises a real
+sanctioned callers of ``write_config`` / ``write_migration_seed`` /
+``_commit_locked`` / ``mutate_config`` / ``set_field`` / ``unset_field`` /
+``save_leader`` / ``downgrade_config`` / ``restore_preserved``: the operator-explicit config verbs
+(``config_cli``, ``peer/cli``), the loader's peer.yml migration
+(``write_migration_seed`` only), plus, test-side, each suite that exercises a real
 ``config set`` → ``load_config`` round trip. Test files are listed
 individually rather than by a ``tests/`` wildcard so a new test-side
 writer stays visible in review; a section whose round trip is only
@@ -27,6 +29,10 @@ review):
 - Re-read inside the lock (no caching across the lock boundary)
 - Atomic write via :func:`maxim.utils.atomic_io.atomic_write_json`
 - Lock released after the write completes
+- Taken only through :func:`_config_file_lock`, which refuses a nested take in the same thread
+  (``ConfigLockHeld``) instead of hanging; nothing under it reads through ``load_config`` (which
+  refuses there) or writes a second time. The peer.yml migration is part of the locked write
+  (``mutate_config`` starts from its seed; ``write_migration_seed`` writes it create-only).
 
 The lock-acquire-after-read pattern would let a stale in-memory
 dataclass from process A clobber process B's just-written field when
@@ -40,11 +46,13 @@ from __future__ import annotations
 import logging
 import os
 import json
+import secrets
+from contextlib import contextmanager
 from dataclasses import asdict, dataclass
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any, Callable, Iterator
 
-from maxim.exceptions import ConfigurationError
+from maxim.exceptions import ConfigLockHeld, ConfigurationError
 from maxim.runtime.config_loader import (
     CONFIG_FORMAT_VERSION,
     _check_format_version,
@@ -58,7 +66,17 @@ from maxim.runtime.config_loader import (
     explicit_paths_of,
     load_config,
 )
-from maxim.runtime.config_loader import _with_explicit
+from maxim.runtime.config_loader import (
+    _config_lock_held,
+    _config_lock_key,
+    _config_locks_held,
+    _refuse_under_config_lock,
+    _mark_peer_yml_migrated,
+    _peer_yml_migration_seed,
+    _peer_yml_owed,
+    _read_config_without_migration,
+    _with_explicit,
+)
 from maxim.utils.atomic_io import atomic_write_json, atomic_write_secret
 from maxim.utils.format_version import with_format_version
 
@@ -66,8 +84,166 @@ logger = logging.getLogger(__name__)
 
 
 def _lock_path_for(target: Path) -> str:
-    """Return the FileLock path co-located with the config file."""
-    return str(target) + ".lock"
+    """Return the FileLock path for the config file: beside the name a write replaces (its directory's real path plus
+    its own name, ``config_loader._config_lock_key``), so spellings through a symlinked directory share one lock file
+    and one held-lock key, and a symlinked ``config.json``'s lock never lands in its target's directory."""
+    return _config_lock_key(target) + ".lock"
+
+
+@contextmanager
+def _config_file_lock(target: Path) -> Iterator[None]:
+    """Hold ``target``'s config file lock: the one way this module takes it.
+
+    A nested take in the same thread raises :class:`ConfigLockHeld` instead of waiting: a second ``FileLock`` on the
+    same path is a new descriptor, and on Unix its ``flock`` waits on the first forever (the peer.yml migration's
+    write under ``mutate_config``'s lock hung that way). While held, ``load_config`` on ``target`` refuses too
+    (``config_loader._config_lock_held``): its migration may write. Another thread or process waits as usual.
+    """
+    if _config_lock_held(target):
+        _refuse_under_config_lock(
+            target,
+            f"config_writer: this thread already holds the lock on {target}; a second lock on it would wait on "
+            "the first forever (a config write reached inside another config write)",
+        )
+    try:
+        from filelock import FileLock
+    except ImportError as e:
+        raise ConfigurationError(
+            "config_writer: filelock package is required for safe "
+            "concurrent writes. Install via `pip install filelock`."
+        ) from e
+    held: set[str] = getattr(_config_locks_held, "paths", None) or set()
+    _config_locks_held.paths = held
+    key = _config_lock_key(target)
+    with FileLock(_lock_path_for(target)):
+        try:
+            held.add(key)
+            yield
+        finally:
+            held.discard(key)
+            getattr(_config_locks_held, "refused", set()).discard(key)
+
+
+def _commit_locked(
+    target: Path,
+    payload: dict[str, Any],
+    *,
+    carries_migration: bool,
+    before_write: Callable[[], Path | None] | None = None,
+    after_write: Callable[[dict[str, Any]], None] | None = None,
+) -> None:
+    """The one write of ``config.json`` under its held lock (every writer here goes through it).
+
+    Refuses (:class:`ConfigLockHeld`) when a config read or write was refused under this lock: a broad handler may
+    have swallowed that refusal and built this payload on a defaulted read. Refuses to CREATE the file while the
+    peer.yml migration is owed unless the payload carries it (``carries_migration``): a write without the migrated
+    leader would end the migration for good.
+
+    ``before_write`` (a setup verb's key file) runs after every refusal, immediately before the config write, so a
+    refused write writes nothing at all (validate before mutate). The file it returns is removed again when the config
+    write itself fails, so a failed write changes nothing either. ``after_write`` runs once the write succeeded, still
+    under the lock, with the payload written (the superseded key files, :func:`_staged_key_file`).
+    """
+    if _config_lock_key(target) in getattr(_config_locks_held, "refused", ()):
+        raise ConfigLockHeld(
+            f"config_writer: a config read or write was refused under the lock on {target} during this write; "
+            "not writing a config that may have been built on its defaulted result"
+        )
+    if not carries_migration:
+        _refuse_create_while_migration_owed(target)
+    staged = before_write() if before_write is not None else None
+    try:
+        atomic_write_json(str(target), payload)
+    except Exception:  # not BaseException: an interrupt may land after the rename, with the config naming the file
+        if staged is not None:
+            _discard_staged_key_file(staged)
+        raise
+    if after_write is not None:
+        after_write(payload)
+
+
+LEADER_KEY_STEM = "mesh_leader_api_key"  # the leader key the Console's mesh setup writes
+_TOKEN_HEX_DIGITS = 16  # secrets.token_hex(8)
+
+
+def _discard_staged_key_file(staged: Path) -> None:
+    """Remove a key file staged for a config write that then failed: nothing names it."""
+    try:
+        staged.unlink(missing_ok=True)
+    except OSError as e:
+        logger.warning("config_writer: could not remove the unused key file %s (%s); remove it by hand", staged, e)
+
+
+def _staged_key_file(
+    directory: Path, stem: str, content: str
+) -> tuple[Path, Callable[[], Path], Callable[[dict[str, Any]], None]]:
+    """A NEW key file for a setup: ``(path, write, remove_superseded)``, for ``before_write`` / ``after_write``.
+
+    Each setup writes its key to a name no earlier setup used (``<stem>.<random>``) and the config write points at it,
+    so a refused or failed config write leaves the stored key, and the config that names it, as they were. After a
+    successful write the same-stem files the new config no longer names are removed: never another stem, never a file
+    any field of the new config still names (another lane may share it).
+    """
+    path = directory / f"{stem}.{secrets.token_hex(_TOKEN_HEX_DIGITS // 2)}"
+
+    def write() -> Path:
+        _write_secret_ref(path, content)
+        return path
+
+    def remove_superseded(payload: dict[str, Any]) -> None:
+        named = _key_refs_named(payload)
+        try:
+            superseded = [
+                old
+                for old in directory.iterdir()
+                if _is_setup_key_file(old.name, stem) and old != path and os.path.realpath(old) not in named
+            ]
+        except OSError as e:
+            logger.warning("config_writer: could not list %s for superseded key files (%s)", directory, e)
+            return
+        for old in superseded:
+            try:
+                old.unlink()
+            except OSError as e:
+                logger.warning(
+                    "config_writer: could not remove the superseded key file %s (%s); remove it by hand", old, e
+                )
+
+    return path, write, remove_superseded
+
+
+def _is_setup_key_file(name: str, stem: str) -> bool:
+    """A key file a setup wrote: the bare ``stem`` (before staged names) or ``<stem>.<16 hex digits>``; never a user's
+    ``<stem>.bak``."""
+    if name == stem:
+        return True
+    suffix = name[len(stem) + 1 :] if name.startswith(stem + ".") else ""
+    return len(suffix) == _TOKEN_HEX_DIGITS and all(c in "0123456789abcdef" for c in suffix)
+
+
+def _key_refs_named(payload: Any) -> set[str]:
+    """The real paths of every key file a config payload names (any ``*_ref`` string field, at any depth)."""
+    named: set[str] = set()
+    if isinstance(payload, dict):
+        for k, v in payload.items():
+            if k.endswith("_ref") and isinstance(v, str):
+                named.add(os.path.realpath(os.path.expanduser(v)))
+            else:
+                named |= _key_refs_named(v)
+    elif isinstance(payload, (list, tuple)):
+        for item in payload:
+            named |= _key_refs_named(item)
+    return named
+
+
+def _refuse_create_while_migration_owed(target: Path) -> None:
+    """Raise when ``target`` does not exist yet and the peer.yml migration is owed into it: creating the file without
+    the migrated leader would end the migration for good."""
+    if _peer_yml_owed(target) is not None:
+        raise ConfigurationError(
+            f"config_writer: {target} does not exist yet and peer.yml is still to be migrated into it; "
+            "write through mutate_config (`maxim config set`), which carries the migration"
+        )
 
 
 def _serialize_for_json(config: MaximConfig) -> dict[str, Any]:
@@ -156,7 +332,23 @@ def write_config(
     """
     target = path if path is not None else config_path()
     target.parent.mkdir(parents=True, exist_ok=True)
+    payload = _write_payload(config, explicit)
+    with _config_file_lock(target):
+        _commit_locked(target, payload, carries_migration=False)
 
+    # Long-lived processes (maxim serve) re-read config after setup writes —
+    # without this the get_config singleton serves stale config to the next
+    # in-process lane build (post-merge review Exec B2).
+    from maxim.runtime.config_loader import invalidate_config_cache
+
+    invalidate_config_cache()
+    logger.info("config_writer: wrote %s", target)
+    return target
+
+
+def _write_payload(config: MaximConfig, explicit: frozenset[str]) -> dict[str, Any]:
+    """The JSON :func:`write_config` writes for ``config``: its ``explicit`` paths, stamped with this build's
+    ``_format_version``. Refuses an unknown path and a config loaded from a NEWER file (#974)."""
     unknown = set(explicit) - config_field_paths()
     if unknown:
         raise ConfigurationError(f"config_writer: explicit paths {sorted(unknown)} are not config leaf fields")
@@ -176,28 +368,45 @@ def write_config(
             )
     # Post-implementation Architecture #1 fold: route _format_version
     # stamping through the canonical with_format_version helper.
-    payload = with_format_version(payload, CONFIG_FORMAT_VERSION)
+    return with_format_version(payload, CONFIG_FORMAT_VERSION)
 
-    try:
-        from filelock import FileLock
-    except ImportError as e:
-        raise ConfigurationError(
-            "config_writer: filelock package is required for safe "
-            "concurrent writes. Install via `pip install filelock`."
-        ) from e
 
-    lock = FileLock(_lock_path_for(target))
-    with lock:
-        atomic_write_json(str(target), payload)
+def write_migration_seed(target: Path) -> Path | None:
+    """Write the peer.yml migration into ``target`` if it is still owed: the config READ's half of the migration
+    (``config_loader._maybe_migrate_from_peer_yml``).
 
-    # Long-lived processes (maxim serve) re-read config after setup writes —
-    # without this the get_config singleton serves stale config to the next
-    # in-process lane build (post-merge review Exec B2).
+    Create-only: under the config file lock it checks again that ``target`` is absent and writes nothing otherwise,
+    so a config another writer committed after the caller's check is never overwritten. Returns the path written,
+    or None. Raises ``PeerYmlMigrationUnavailable`` when the migration cannot be prepared, and ``OSError`` when the
+    write fails; either way nothing is written and the next read or write tries again.
+    """
+    target.parent.mkdir(parents=True, exist_ok=True)
+    with _config_file_lock(target):
+        peer = _peer_yml_owed(target)
+        if peer is None:
+            return None
+        config, explicit = _peer_yml_migration_seed(peer)
+        _commit_locked(target, _write_payload(config, explicit), carries_migration=True)
     from maxim.runtime.config_loader import invalidate_config_cache
 
     invalidate_config_cache()
-    logger.info("config_writer: wrote %s", target)
+    _mark_peer_yml_migrated(target)
     return target
+
+
+def _current_or_migration_seed(target: Path) -> tuple[MaximConfig, bool]:
+    """The config a write under the held lock starts from, and whether it is the peer.yml migration's seed.
+
+    When ``target`` is absent and the peer.yml migration is owed, the write starts from the migrated config, so the
+    migrated leader and the write land in ONE file under this lock (writing the migration first and then this write
+    took a second lock and hung; writing this write alone would end the migration for good). A migration that cannot
+    be prepared refuses the write (``PeerYmlMigrationUnavailable``, owner decision 2026-12-30): nothing is written.
+    """
+    peer = _peer_yml_owed(target)
+    if peer is None:
+        return _read_config_without_migration(target), False
+    config, explicit = _peer_yml_migration_seed(peer)
+    return _with_explicit(config, explicit), True
 
 
 def mutate_config(
@@ -206,6 +415,8 @@ def mutate_config(
     *,
     assigned: frozenset[str],
     removed: frozenset[str] | Callable[[MaximConfig], frozenset[str]] = frozenset(),
+    before_write: Callable[[], Path | None] | None = None,
+    after_write: Callable[[dict[str, Any]], None] | None = None,
 ) -> tuple[MaximConfig, Path]:
     """Safely apply a mutation to ``config.json`` under the file lock.
 
@@ -227,24 +438,17 @@ def mutate_config(
     set is the file's own explicit set (read by its version) plus ``assigned`` minus ``removed``. A mutator
     that changes a field it did not declare is refused: the change would be silently left out of the file.
     ``removed`` may be a function of the config read under the lock, for a caller whose removals depend on it.
+    ``before_write`` runs once every refusal has passed, right before the write; ``after_write`` once it
+    succeeded (:func:`_commit_locked`).
     """
     target = path if path is not None else config_path()
     target.parent.mkdir(parents=True, exist_ok=True)
 
-    try:
-        from filelock import FileLock
-    except ImportError as e:
-        raise ConfigurationError(
-            "config_writer: filelock package is required for safe "
-            "concurrent writes. Install via `pip install filelock`."
-        ) from e
-
-    lock = FileLock(_lock_path_for(target))
-    with lock:
+    with _config_file_lock(target):
         # A NEWER file: this build would drop the settings it does not know and stamp the file down
         # (#974). Refuse, and name the explicit way out.
         _refuse_if_newer(_read_raw_config(target))
-        current = load_config(target)
+        current, migrated = _current_or_migration_seed(target)
         before = explicit_paths(current) or frozenset()
         dropped = removed(current) if callable(removed) else removed
         new = mutator(current)
@@ -257,9 +461,11 @@ def mutate_config(
             )
         explicit = frozenset(p for p in (before | assigned) - dropped if _walk_dot_path(new, p) is not None)
         payload = with_format_version(_serialize_sparse(new, explicit), CONFIG_FORMAT_VERSION)
-        atomic_write_json(str(target), payload)
+        _commit_locked(target, payload, carries_migration=True, before_write=before_write, after_write=after_write)
         # The returned config resolves exactly as the file just written (replace() inside the mutator dropped it).
         new = _with_explicit(new, explicit)
+    if migrated:
+        _mark_peer_yml_migrated(target)
 
     # Same invalidation as write_config — mutate_config writes directly and
     # does NOT route through write_config (post-merge review Exec B2).
@@ -419,13 +625,11 @@ def downgrade_config(path: Path | None = None) -> DowngradeResult:
     """
     import time
 
-    from filelock import FileLock
-
     from maxim.runtime.config_loader import unknown_config_entries
 
     target = path if path is not None else config_path()
     sidecar = preserved_path(target)
-    with FileLock(_lock_path_for(target)):
+    with _config_file_lock(target):
         raw = _read_raw_config(target)
         if not _is_newer(raw):  # a future MAJOR raises inside: it cannot be downgraded, only upgraded to
             raise ConfigurationError(
@@ -445,10 +649,11 @@ def downgrade_config(path: Path | None = None) -> DowngradeResult:
         }
         _write_preserved(sidecar, record)
 
-        kept = load_config(target)  # the newer file parses with its unknown keys tolerated and dropped
+        # The newer file parses with its unknown keys tolerated and dropped (load_config refuses under the lock).
+        kept = _read_config_without_migration(target)
         # A newer file is >= 1.2 (it is newer than this build), so its keys are the operator's choices.
         payload = with_format_version(_serialize_sparse(kept, explicit_paths_of(raw, kept)), CONFIG_FORMAT_VERSION)
-        atomic_write_json(str(target), payload)
+        _commit_locked(target, payload, carries_migration=False)
 
     from maxim.runtime.config_loader import invalidate_config_cache
 
@@ -560,8 +765,6 @@ def restore_preserved(path: Path | None = None, *, confirm: Callable[[list[Resto
     This is an API, like editing config.json directly; the CLI is what asks a person (it needs an
     interactive terminal and has no flag to skip the question).
     """
-    from filelock import FileLock
-
     from maxim.runtime.config_loader import _parse_config_dict, config_field_paths
 
     target = path if path is not None else config_path()
@@ -569,7 +772,7 @@ def restore_preserved(path: Path | None = None, *, confirm: Callable[[list[Resto
     # A lane tier's `extra` is stored INLINE in the tier on disk, so it is not a restorable leaf; a
     # preserved unknown lane field stays set aside (#974 review).
     leaves = frozenset(p for p in config_field_paths() if not (p.startswith("lanes.") and p.endswith(".extra")))
-    with FileLock(_lock_path_for(target)):
+    with _config_file_lock(target):
         record = _read_preserved(sidecar)
         fields: dict[str, dict[str, Any]] = {}
         superseded: dict[str, int] = {}
@@ -623,12 +826,13 @@ def restore_preserved(path: Path | None = None, *, confirm: Callable[[list[Resto
             )
             for p, e in sorted(restorable.items())
         ]
+        _refuse_create_while_migration_owed(target)  # before the question, so a yes is never refused after it
         if not confirm(rows):
             return []
         payload = with_format_version(
             _serialize_sparse(parsed, current_explicit | frozenset(restorable)), CONFIG_FORMAT_VERSION
         )
-        atomic_write_json(str(target), payload)
+        _commit_locked(target, payload, carries_migration=False)
         # An original entry leaves the sidecar only when EVERY field it holds was restored or is already
         # in effect; otherwise it stays in its original form, so no value is discarded unseen (an older
         # value of a field this build does not know included). Fields it holds that are now in effect
@@ -752,36 +956,60 @@ def apply_mesh_setup(
 
     target = path if path is not None else config_path()
     target.parent.mkdir(parents=True, exist_ok=True)
-    secret_path = _write_secret_ref(target.parent / "mesh_leader_api_key", api_key)
-    return secret_path, save_leader(leader_url, str(secret_path), remote_model, path=path)
+    secret_path, write, remove_superseded = _staged_key_file(target.parent, LEADER_KEY_STEM, api_key)
+    written = save_leader(
+        leader_url, str(secret_path), remote_model, path=path, before_write=write, after_write=remove_superseded
+    )
+    return secret_path, written
 
 
 def _choices_a_leader_replaces(current: MaximConfig) -> frozenset[str]:
-    """The saved settings that would keep text away from a leader chosen now: the large lane's placement, a cloud
-    ``llm.profile``, and with either of those cloud models the ``cloud.enabled=true`` that opened them. An explicit
-    ``cloud.enabled=false`` is the operator's off-switch and stays."""
+    """The saved settings that would keep text away from a leader chosen now: the large lane's placement, any
+    ``llm.profile`` (a cloud one outranks ``remote_url``, and ``lane_backends._apply_local_llm_override`` puts a local
+    one first, #2075, owner decision 2026-12-30), and with a cloud model the ``cloud.enabled=true`` that opened it. An
+    explicit ``cloud.enabled=false`` is the operator's off-switch and stays."""
     from maxim.models.language.config import profile_cloud_flag
 
     paths = {"lanes.large.placement"}
     profile = current.llm.profile
     cloud_profile = profile is not None and profile != "" and profile_cloud_flag(profile) is True
-    if cloud_profile:
+    if profile:
         paths.add("llm.profile")
     if current.cloud.enabled and (cloud_profile or any(p.origin == "cloud" for p in current.lanes.large.placement)):
         paths.add("cloud.enabled")
     return frozenset(paths)
 
 
-def save_leader(leader_url: str, key_ref: str, remote_model: str | None = None, *, path: Path | None = None) -> Path:
+def save_leader(
+    leader_url: str,
+    key_ref: str,
+    remote_model: str | None = None,
+    *,
+    path: Path | None = None,
+    before_write: Callable[[], Path | None] | None = None,
+    after_write: Callable[[dict[str, Any]], None] | None = None,
+) -> Path:
     """Point the large lane at a leader, in one atomic write; returns the config path.
 
     The one writer behind the console's mesh setup and ``maxim peer connect``. A saved placement outranks
     ``remote_url``, so a leader chosen after a cloud setup was ignored and text kept going to the cloud provider: the
-    same write clears what outranks it (:func:`_choices_a_leader_replaces`)."""
+    same write clears what outranks it (:func:`_choices_a_leader_replaces`). With no ``remote_model``, a model saved
+    for another leader is cleared too: calls to the new one asked for the old one's model (#2078). The same leader
+    chosen again, to paste a new key, keeps its model. ``before_write`` writes a setup's key file and ``after_write``
+    removes the ones it supersedes (the Console's are staged by :func:`_staged_key_file`)."""
+
+    def replaced(current: MaximConfig) -> frozenset[str]:
+        from maxim.peer.config import same_leader_url
+
+        paths = set(_choices_a_leader_replaces(current))
+        # The leader, not the spelling: ``peer connect`` saves ``<url>/v1``, the Console the URL as typed (review).
+        if not remote_model and not same_leader_url(current.lanes.large.remote_url, leader_url):
+            paths.add("lanes.large.remote_model")
+        return frozenset(paths)
 
     def mutator(current: MaximConfig) -> MaximConfig:
         new = _apply_field_to_config(current, "role", "peer")
-        for field_path in _choices_a_leader_replaces(current):
+        for field_path in replaced(current):
             new = _apply_field_to_config(new, field_path, _walk_dot_path(MaximConfig(), field_path))
         new = _apply_field_to_config(new, "lanes.large.remote_url", leader_url)
         new = _apply_field_to_config(new, "lanes.large.remote_api_key_ref", key_ref)
@@ -792,7 +1020,14 @@ def save_leader(leader_url: str, key_ref: str, remote_model: str | None = None, 
     assigned = {"role", "lanes.large.remote_url", "lanes.large.remote_api_key_ref"}
     if remote_model:
         assigned.add("lanes.large.remote_model")
-    return mutate_config(mutator, path=path, assigned=frozenset(assigned), removed=_choices_a_leader_replaces)[1]
+    return mutate_config(
+        mutator,
+        path=path,
+        assigned=frozenset(assigned),
+        removed=replaced,
+        before_write=before_write,
+        after_write=after_write,
+    )[1]
 
 
 def _write_secret_ref(secret_path: Path, key: str) -> Path:
@@ -862,7 +1097,7 @@ def apply_cloud_setup(
     target.parent.mkdir(parents=True, exist_ok=True)
     # Sanitize the provider label for the filename (never trust it as a path).
     safe_provider = "".join(c for c in provider if c.isalnum() or c in ("-", "_")) or "cloud"
-    secret_path = _write_secret_ref(target.parent / f"cloud_{safe_provider}_api_key", api_key)
+    secret_path, write, remove_superseded = _staged_key_file(target.parent, f"cloud_{safe_provider}_api_key", api_key)
 
     def mutator(current: MaximConfig) -> MaximConfig:
         placement = LaneTierPlacement(origin="cloud", model=profile, api_key_ref=str(secret_path))
@@ -873,35 +1108,34 @@ def apply_cloud_setup(
             cloud_kwargs["session_budget_usd"] = float(session_budget_usd)
         cloud = replace(current.cloud, **cloud_kwargs)
         # Setting up a model is the choice to run one: the llm.json template's ``enabled: false`` must not undo it.
-        return replace(current, lanes=lanes, cloud=cloud, llm=replace(current.llm, enabled=True))
+        new = replace(current, lanes=lanes, cloud=cloud, llm=replace(current.llm, enabled=True))
+        for field_path in _choices_a_cloud_setup_replaces(current):
+            new = _apply_field_to_config(new, field_path, _walk_dot_path(MaximConfig(), field_path))
+        return new
 
     assigned = {"lanes.large.placement", "cloud.enabled", "cloud.max_lanes", "llm.enabled"}
     if session_budget_usd is not None:
         assigned.add("cloud.session_budget_usd")
-    _, written = mutate_config(mutator, path=path, assigned=frozenset(assigned))
+    _, written = mutate_config(
+        mutator,
+        path=path,
+        assigned=frozenset(assigned),
+        removed=_choices_a_cloud_setup_replaces,
+        before_write=write,
+        after_write=remove_superseded,
+    )
     return secret_path, written
 
 
-def cloud_model_over_leader(config: MaximConfig) -> str | None:
-    """The saved cloud model the large lane can use although a leader is configured, or None: a cloud ``placement``
-    always wins, and a cloud ``llm.profile`` with ``cloud.enabled=true`` wins or takes over when the leader is down.
-    The one rule behind the router's warning, ``maxim doctor`` and ``maxim peer show``.
+def _choices_a_cloud_setup_replaces(current: MaximConfig) -> frozenset[str]:
+    """A local ``llm.profile``: ``lane_backends._apply_local_llm_override`` puts it in front of the cloud placement, so
+    the model set up last did not answer (#2075). A cloud one stays: it never replaces a placement. A remembered
+    ``--llm`` model is not cleared: like a leader's, a saved placement outranks it
+    (``lane_backends._restore_persisted_profile``)."""
+    from maxim.models.language.config import profile_cloud_flag
 
-    Releases up to 1.3.6 left this state when a leader was chosen after a cloud setup. Choosing cloud after a leader
-    writes the same file, so nothing can repair it without asking. The leader may come from the environment. With
-    ``cloud.enabled=false`` no text is sent, so there is nothing to report."""
-    from maxim.models.language.config import cloud_switch, profile_cloud_flag
-    from maxim.runtime.config_loader import resolve_setting
-
-    if not resolve_setting("lanes.large.remote_url", config=config)[0]:
-        return None
-    placement = config.lanes.large.placement
-    if placement:
-        if placement[0].origin != "cloud" or cloud_switch() is False:
-            return None
-        return placement[0].model or "model not named"  # never its URL, which can hold a credential
-    profile = config.llm.profile
-    return profile if profile and profile_cloud_flag(profile) is True and cloud_switch() is True else None
+    profile = current.llm.profile
+    return frozenset({"llm.profile"}) if profile and profile_cloud_flag(profile) is not True else frozenset()
 
 
 def placement_resolvable(tier: str = "large") -> tuple[bool, str, str]:
@@ -936,32 +1170,12 @@ def placement_resolvable(tier: str = "large") -> tuple[bool, str, str]:
     if lane is None:
         return False, "none", f"unknown tier {tier!r} (expected large/medium/small)"
 
-    # 1. Explicit placement wins (the authoritative carrier).
-    placement = getattr(lane, "placement", ()) or ()
-    if placement:
-        primary = placement[0]
-        origin = str(getattr(primary, "origin", "") or "")
-        model = getattr(primary, "model", None)
-        url = getattr(primary, "remote_url", None) or getattr(primary, "url", None)
-        if origin == "peer":
-            return (bool(url), "mesh", f"peer placement → {url}" if url else "peer placement missing a url")
-        if origin == "cloud":
-            from maxim.models.language.config import cloud_switch
+    from maxim.models.language.config import cloud_switch, profile_cloud_flag
 
-            if cloud_switch() is False:
-                return False, "cloud", "cloud placement saved, but cloud.enabled is off"
-            ok = bool(model or url)
-            return ok, "cloud", f"cloud placement → {model or url}" if ok else "cloud placement missing model/url"
-        if origin == "local":
-            return (bool(model), "local", f"local placement → {model}" if model else "local placement missing a model")
-        return False, "none", f"placement has an unrecognized origin {origin!r}"
-
-    # 2. Legacy fields — resolved through `resolve_setting` so the ENV layer of
-    # the canonical CLI > env > config.json > default chain counts. Reading
-    # config.json alone would answer "none" on a box configured via
-    # MAXIM_LANE_LARGE_REMOTE_URL / MAXIM_LLM_PROFILE (the peer-migration and
-    # every documented env setup), pushing a working operator back through the
-    # setup wizard (review finding).
+    # Fields resolved through `resolve_setting` so the ENV layer of the canonical CLI > env > config.json > default
+    # chain counts. Reading config.json alone would answer "none" on a box configured via
+    # MAXIM_LANE_LARGE_REMOTE_URL / MAXIM_LLM_PROFILE (the peer-migration and every documented env setup), pushing a
+    # working operator back through the setup wizard (review finding).
     def _resolved(field_path: str, fallback: Any = None) -> Any:
         try:
             from maxim.runtime.config_loader import resolve_setting
@@ -971,13 +1185,42 @@ def placement_resolvable(tier: str = "large") -> tuple[bool, str, str]:
         except Exception:
             return fallback
 
+    placement = getattr(lane, "placement", ()) or ()
     remote_url = _resolved(f"lanes.{tier}.remote_url", getattr(lane, "remote_url", None))
+    profile = _resolved("llm.profile", getattr(cfg.llm, "profile", None))
+    cloud_profile = bool(profile) and profile_cloud_flag(profile) is True
+
+    # 0. A local profile (--llm, MAXIM_LLM_PROFILE, llm.profile) goes before the large lane's saved placement or
+    # leader: `lane_backends._apply_local_llm_override`. Answering from the saved lane named a model that does not run
+    # (#2075).
+    if tier == "large" and profile and not cloud_profile and (placement or remote_url):
+        return True, "local", f"local profile {profile}, chosen over the saved large lane"
+
+    # 1. Explicit placement wins (the authoritative carrier).
+    if placement:
+        primary = placement[0]
+        origin = str(getattr(primary, "origin", "") or "")
+        model = getattr(primary, "model", None)
+        url = getattr(primary, "remote_url", None) or getattr(primary, "url", None)
+        if origin == "peer":
+            return (bool(url), "mesh", f"peer placement → {url}" if url else "peer placement missing a url")
+        if origin == "cloud":
+            if cloud_switch() is False:
+                return False, "cloud", "cloud placement saved, but cloud.enabled is off"
+            ok = bool(model or url)
+            return ok, "cloud", f"cloud placement → {model or url}" if ok else "cloud placement missing model/url"
+        if origin == "local":
+            return (bool(model), "local", f"local placement → {model}" if model else "local placement missing a model")
+        return False, "none", f"placement has an unrecognized origin {origin!r}"
+
+    # 2. Legacy fields. A cloud profile is classed by its backend, not by the switch: with the switch off it cannot
+    # run, as the placement branch answers (#2046).
     if remote_url:
         return True, "mesh", f"remote lane → {remote_url}"
-    profile = _resolved("llm.profile", getattr(cfg.llm, "profile", None))
-    cloud_enabled = _resolved("cloud.enabled", getattr(cfg.cloud, "enabled", False))
-    if cloud_enabled and profile:
-        return True, "cloud", f"cloud enabled with profile {profile}"
+    if cloud_profile:
+        if cloud_switch() is False:
+            return False, "cloud", f"cloud profile {profile} saved, but cloud.enabled is off"
+        return True, "cloud", f"cloud profile {profile}"
     if profile:
         return True, "local", f"local profile {profile}"
     return False, "none", "no placement, remote_url, or llm.profile configured"

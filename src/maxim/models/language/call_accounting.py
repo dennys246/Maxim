@@ -43,6 +43,10 @@ from typing import Any
 # unbalanced (started > sum of outcomes), which the report stamps as incomplete.
 OUTCOMES = ("success", "exhausted", "budget_reject", "raised")
 
+# Where a call's chat format came from (#2096): the model's profile, the default used when nothing names a style, the
+# model file's own template (as is, or with the system text folded into the user message), or nobody here knows.
+CHAT_FORMAT_SOURCES = frozenset({"profile", "default", "model_file", "model_file_folded", "unknown"})
+
 
 @dataclass(frozen=True)
 class ServedCall:
@@ -50,7 +54,8 @@ class ServedCall:
     and endpoint (``backend_kind`` ``"llama"`` = the in-process llama backend, ``endpoint`` its model path;
     ``"peer"`` = a Maxim/llama.cpp server, ``endpoint`` its base URL, ``served_id`` its ``/v1/models`` id as
     cached then; else ``"other"``), the backend's seed and whether it honours it, the backend's quantization
-    when it loads the file itself, and the call's temperature. Every field is part of the entry key, so a
+    when it loads the file itself, and the call's temperature. ``chat_format`` is the format Maxim wrote the prompt in,
+    from the profile or the model file (#2096, #2097), ``None`` with source ``"unknown"`` when another program applied the format. Every field is part of the entry key, so a
     served id discovered between calls splits the entry rather than merging. Runtime-ephemeral (never
     persisted as a dataclass)."""
 
@@ -63,6 +68,8 @@ class ServedCall:
     seed: int | None
     seed_honoured: bool
     temp: float
+    chat_format: str | None
+    chat_format_source: str
 
     def key(self) -> tuple[Any, ...]:
         return (
@@ -75,6 +82,8 @@ class ServedCall:
             self.seed,
             self.seed_honoured,
             self.temp,
+            self.chat_format,
+            self.chat_format_source,
         )
 
 

@@ -176,12 +176,14 @@ def _config_json_role() -> Role | None:
     except Exception as e:
         logger.debug("role: config_loader import failed (%s); falling through", e)
         return None
-    from maxim.exceptions import ConfigDirUnreadable
+    from maxim.exceptions import ConfigDirUnreadable, ConfigLockHeld
 
     try:
         cfg = load_config()
     except ConfigDirUnreadable:
         raise  # not a malformed file to fall past: no rank below can be read either (#1403)
+    except ConfigLockHeld:
+        raise  # a config read under the config lock is a code defect, never a lower rank
     except ConfigurationError as e:
         # Surface the parse failure loudly — operator-visible config
         # errors must not silently corrupt role detection.

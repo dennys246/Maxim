@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import logging
+import os
 import threading
 import time
 from dataclasses import replace
@@ -11,6 +12,7 @@ from maxim import _offline
 from maxim.utils import call_identity
 from maxim.utils.logging import info, log_swallowed_exception, warn
 from maxim.utils.net import names_private_endpoint, redact_urls
+from maxim.exceptions import PromptStyleUnknown
 from maxim.utils.optional_deps import OptionalDependencyError
 
 logger = logging.getLogger(__name__)
@@ -32,10 +34,17 @@ from maxim.models.language.token_counter import (
     TokenCounter,
     _LazyTokenCounter,
 )
-from maxim.models.language.prompt_formats import PROMPT_SEGMENT_DELIMITER, _build_prompt
+from maxim.models.language.prompt_formats import (
+    PROMPT_SEGMENT_DELIMITER,
+    DEFAULT_PROMPT_STYLE,
+    _build_prompt,
+    require_prompt_style,
+    set_by_hand,
+    warn_style_never_set,
+)
 from maxim.models.language.json_parser import _extract_json_object
 from maxim.models.language.llama_backend import _LlamaCppBackend
-from maxim.models.language.config import LLMConfig, load_llm_config
+from maxim.models.language.config import RESOLVED_MODEL_KEY, LLMConfig, _stop_tokens, load_llm_config
 from maxim.models.language.types import (
     LLMResponse,
     RoutingPolicy,
@@ -207,6 +216,29 @@ _TORCH_TYPES = ("pytorch", "torch", "transformers", "huggingface", "hf")
 _IN_PROCESS_TYPES = frozenset(LLAMA_CPP_PROVIDER_TYPES + _TORCH_TYPES)
 
 
+def _model_loaded(cfg: LLMConfig, provider_type: str) -> str:
+    """What an in-process backend loads for ``cfg``: transformers reads ``model_base``, llama.cpp ``model_path``."""
+    return cfg.model_base if provider_type in _TORCH_TYPES else cfg.model_path or cfg.model_base
+
+
+def _style_never_set(built: LLMConfig, provider: dict[str, Any], session: LLMConfig, provider_type: str) -> bool:
+    """Whether nothing chose the prompt style ``built`` uses for its model (#2097): the entry carries that mark (a
+    placement's fallback), or it sets no style and either names a model of its own or the session's has none. Never for
+    the default model, whose format the default style is, nor for a style ``MAXIM_LLM_PROMPT_STYLE`` set by hand."""
+    if set_by_hand(built.prompt_style):
+        return False
+    loaded, sessions = _model_loaded(built, provider_type), _model_loaded(session, provider_type)
+    if loaded == LLMConfig().model_base and built.prompt_style == DEFAULT_PROMPT_STYLE:
+        return False
+    if (provider.get(RESOLVED_MODEL_KEY) or {}).get("prompt_style_omitted"):
+        return True
+    if str(provider.get("prompt_style") or "").strip():
+        return False
+    if os.path.realpath(os.path.expanduser(loaded)) != os.path.realpath(os.path.expanduser(sessions)):
+        return True
+    return session.prompt_style_omitted and session.prompt_style == DEFAULT_PROMPT_STYLE
+
+
 _segment_split_refused = 0  # tool prompts sent whole to the user message (logged once, then counted)
 
 
@@ -252,6 +284,7 @@ class LLMRouter:
     # Read by wait_ready/is_ready/_get_backend_for_provider; a class default so a router built without __init__
     # (LLMRouter.__new__, as some tests and stand-ins do) reads as not unloaded (#1657).
     _unloaded: bool = False
+    _warmup_refusal: PromptStyleUnknown | None = None  # a config the warmed model refused (#2097); same reason
 
     def __init__(
         self,
@@ -675,24 +708,22 @@ class LLMRouter:
         n_ctx = provider_cfg.get("n_ctx", self.cfg.n_ctx)
         backend = provider_cfg.get("type", self.cfg.backend)
         prompt_style = provider_cfg.get("prompt_style", self.cfg.prompt_style)
-        stop_val = provider_cfg.get("stop", self.cfg.stop)
-        stop: tuple[str, ...]
-        if isinstance(stop_val, (list, tuple)) and stop_val:
-            stop = tuple(str(s) for s in stop_val if isinstance(s, (str, int, float)) and str(s).strip())
-        elif isinstance(stop_val, str) and stop_val.strip():
-            stop = tuple(s.strip() for s in stop_val.split(",") if s.strip())
-        else:
-            stop = tuple(self.cfg.stop)
-        return replace(
+        built = replace(
             self.cfg,
             backend=str(backend or self.cfg.backend),
-            model=str(model or self.cfg.model),
-            model_base=str(model_base or self.cfg.model_base),
-            model_path=str(model_path or self.cfg.model_path),
+            model=str(model or "").strip() or self.cfg.model,
+            model_base=str(model_base or "").strip() or self.cfg.model_base,
+            model_path=str(model_path or "").strip() or self.cfg.model_path,
             n_ctx=int(n_ctx or self.cfg.n_ctx),
-            prompt_style=str(prompt_style or self.cfg.prompt_style),
-            stop=stop,
+            prompt_style=str(prompt_style or "").strip() or self.cfg.prompt_style,
+            stop=_stop_tokens(provider_cfg.get("stop"), tuple(self.cfg.stop)),
+            **(provider_cfg.get(RESOLVED_MODEL_KEY) or {}),
         )
+        provider_type = self._provider_type(provider_cfg)
+        never_set = _style_never_set(built, provider_cfg, self.cfg, provider_type)
+        if never_set and provider_type in _TORCH_TYPES:  # llama.cpp asks the model file instead (#2097)
+            warn_style_never_set(_model_loaded(built, provider_type), built.prompt_style)
+        return replace(built, prompt_style_omitted=never_set)
 
     def _default_provider(self) -> str:
         if self._routing_policy.provider_priority:
@@ -1504,6 +1535,14 @@ class LLMRouter:
             else:
                 provider_cfg = self._providers.get(provider_key, {})
                 kind, endpoint, served = "other", str(provider_cfg.get("base_url") or ""), ""
+            chat_format, chat_format_source = None, "unknown"
+            if isinstance(backend, _LlamaCppBackend):  # the format it chose from the model file (#2097)
+                if backend.prompt_format is not None:
+                    chat_format, chat_format_source = backend.prompt_format.name, backend.prompt_format.source
+            elif getattr(backend, "requires_prompt_formatting", True):  # the prompt _invoke_backend built (#2096)
+                prompt_cfg = getattr(backend, "cfg", self.cfg)
+                chat_format = require_prompt_style(prompt_cfg.prompt_style, "the model's prompt style")
+                chat_format_source = "default" if prompt_cfg.prompt_style_omitted else "profile"
             return call_accounting.ServedCall(
                 provider_key=provider_key,
                 model=str(model or ""),
@@ -1514,6 +1553,8 @@ class LLMRouter:
                 seed=int(seed) if isinstance(seed, int) and seed != -1 else None,
                 seed_honoured=isinstance(backend, _LlamaCppBackend),
                 temp=float(temperature),
+                chat_format=chat_format,
+                chat_format_source=chat_format_source,
             )
         except Exception as e:  # noqa: BLE001 — instrumentation only observes
             log_swallowed_exception(e, site="router.served_call", logger=logger)
@@ -1765,7 +1806,7 @@ class LLMRouter:
             )
             if text:
                 return text, usage, "success"
-        except OptionalDependencyError:
+        except (OptionalDependencyError, PromptStyleUnknown):  # PromptStyleUnknown: a config error, no fallback (#2097)
             # A requested backend's optional dependency is NOT installed. This
             # is a SETUP error, categorically different from the transient
             # BackendError failures below (which all mean "try the next
@@ -2049,14 +2090,15 @@ class LLMRouter:
         # Path A: backend wants pre-formatted prompt (legacy llama-cpp style)
         if getattr(backend, "requires_prompt_formatting", True):
             prompt_cfg = getattr(backend, "cfg", self.cfg)
-            stop = tuple(getattr(prompt_cfg, "stop", ("</s>",)))
-            prompt = _build_prompt(prompt_cfg, redacted_system, redacted_user)
-            text = backend.complete(
-                prompt,
-                max_tokens=max_tokens,
-                temperature=temperature,
-                stop=stop,
-            )
+            limits: dict[str, Any] = {
+                "max_tokens": max_tokens,
+                "temperature": temperature,
+                "stop": tuple(getattr(prompt_cfg, "stop", ("</s>",))),
+            }
+            if isinstance(backend, _LlamaCppBackend):  # it picks the format, once the model file is known (#2097)
+                text = backend.complete_chat(redacted_system, redacted_user, **limits)
+            else:
+                text = backend.complete(_build_prompt(prompt_cfg, redacted_system, redacted_user), **limits)
             if text:
                 self._note_provider_success(provider_key, model=model_override or model, backend=backend)
             return text, None
@@ -2349,6 +2391,10 @@ class LLMRouter:
                 # the next dispatch re-raises it typed. The finally still sets the ready event.
                 self._warmup_failed = True
                 warn("LLM warmup refused: %s", refusal)
+            except PromptStyleUnknown as refusal:  # known only once the model file is read; wait_ready re-raises it
+                self._warmup_failed = True
+                self._warmup_refusal = refusal
+                warn("LLM warmup refused: %s. %s", refusal, refusal.fix_hint)
             except Exception as e:  # a raising warmup is a failed one, never "ready" (it used to kill the thread)
                 self._warmup_failed = True
                 warn("LLM warmup failed: %s", e)
@@ -2428,6 +2474,10 @@ class LLMRouter:
         Returns:
             True if LLM is ready, False if warmup failed, timed out, or a process stop was requested (#1438 PR 1c:
             keyed on the stop request, never on the backend's shutdown event, which every normal sim end also sets).
+
+        Raises:
+            PromptStyleUnknown: the warmed model has no usable chat format (#2097). A config refusal, so a run that
+                waits for its model stops here instead of going on without one.
         """
         from maxim.utils.cancellation import yield_requested
 
@@ -2443,6 +2493,8 @@ class LLMRouter:
             if time.monotonic() >= end:
                 warn("LLM wait_ready timed out after %.1fs", timeout)
                 return False
+        if self._warmup_refusal is not None:
+            raise self._warmup_refusal.with_traceback(None)
         return not self._warmup_failed and not self._unloaded
 
     @property
@@ -2579,8 +2631,8 @@ Return JSON exactly like:
 
         Raises:
             ModelInferenceError: the router is disabled, the dispatch raised, or it produced no text (every provider
-                failed, the session cost ceiling, a held inference lock). ``LeaderRefusal`` and ``OfflineRefusal``
-                propagate as themselves.
+                failed, the session cost ceiling, a held inference lock). ``LeaderRefusal``, ``OfflineRefusal`` and
+                ``PromptStyleUnknown`` propagate as themselves.
             LLMCallStopped: (a ``ModelInferenceError``) no text while a process stop is requested: the call was
                 refused or abandoned at the stop (#1438 PR 1c). A real failure that coincides with a stop reads as
                 one too; the process is stopping either way.
@@ -2598,7 +2650,7 @@ Return JSON exactly like:
                 max_tokens=int(max_tokens),
                 request_context=request_context,
             )
-        except (LeaderRefusal, _offline.OfflineRefusal):
+        except (LeaderRefusal, _offline.OfflineRefusal, PromptStyleUnknown):
             raise
         except Exception as e:
             raise ModelInferenceError(f"LLM inference failed: {e}", model_name=self.model_name) from e

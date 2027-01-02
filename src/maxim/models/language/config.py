@@ -14,7 +14,9 @@ import math
 import os
 import threading
 from dataclasses import dataclass, field, replace
-from typing import Any
+from typing import Any, NamedTuple
+
+from maxim.models.language.prompt_formats import DEFAULT_PROMPT_STYLE
 
 logger = logging.getLogger(__name__)
 
@@ -875,7 +877,7 @@ class LLMConfig:
     model_base: str = "mistral-7b-instruct-v0.2"
     model_path: str = ""  # resolved at runtime via build_model_path()
     quantization: str = "Q4_K_M"
-    prompt_style: str = "mistral_instruct"
+    prompt_style: str = DEFAULT_PROMPT_STYLE
     stop: tuple[str, ...] = ("</s>",)
     n_ctx: int = 16384
     max_tokens: int = 512
@@ -917,6 +919,9 @@ class LLMConfig:
     # at the backend stays env > this field, matching CLI > env > config.
     # Never persisted; runtime-ephemeral (config.json stores only refs).
     api_key: str = field(default="", repr=False)  # a credential: never in a repr
+    # No source set a style for the model file this config names, so ``prompt_style`` is only the default (#2097). A
+    # llama.cpp backend then asks the model file, and the router warns when it builds a transformers one.
+    prompt_style_omitted: bool = False
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -1007,7 +1012,7 @@ def llm_json_routing_sections() -> tuple[dict[str, Any], dict[str, Any]]:
     nothing. Unlike :func:`load_llm_config` (which reads a broken file as empty), this refuses with
     :class:`~maxim.exceptions.LLMRoutingConfigInvalid` an llm.json that exists but does not parse, a root that is not an
     object, and a section that is not an object. The entries are checked by
-    ``runtime/lane_models.py::require_valid_llm_routing``.
+    ``runtime/lane_models.py::require_valid_llm_sections``.
     """
     from maxim.exceptions import LLMRoutingConfigInvalid
 
@@ -1070,6 +1075,25 @@ def cloud_switch() -> bool | None:
     return None if source == "default" else bool(value)
 
 
+class LLMJsonChoices(NamedTuple):
+    """What llm.json itself says, before env and config.json: see :func:`llm_json_choices`."""
+
+    enabled: bool | None
+    cloud_enabled: bool
+    model: str | None
+
+
+def llm_json_choices() -> LLMJsonChoices:
+    """llm.json's own switches and model, by the rules :func:`load_llm_config` reads them (``leader_report``)."""
+    raw = _read_discovered_llm_config()
+    model = raw.get("profile") or raw.get("model")
+    return LLMJsonChoices(
+        enabled=_as_bool(raw.get("enabled")),
+        cloud_enabled=_as_bool(raw.get("cloud_enabled")) is True,
+        model=str(model) if model else None,
+    )
+
+
 def open_for_cloud(llm_config: LLMConfig) -> LLMConfig:
     """``llm_config`` for a router whose placement (or ``--cloud-fallback``) names a cloud model: cloud dispatch on, and
     the LLM with it, unless the operator switched either off (#2043).
@@ -1081,7 +1105,9 @@ def open_for_cloud(llm_config: LLMConfig) -> LLMConfig:
     return replace(llm_config, cloud_enabled=True, enabled=llm_config.enabled or not llm_switched_off())
 
 
-def _resolve_backend(profile_cfg: dict[str, Any], raw: dict[str, Any], builtin: dict[str, Any], default: str) -> str:
+def _resolve_backend(
+    profile_cfg: dict[str, Any], raw: dict[str, Any], builtin: dict[str, Any], default: str, override: str | None = None
+) -> str:
     """The backend a profile runs on: ``MAXIM_LLM_BACKEND``, else its ``provider``, else its ``backend``, each read
     from the profile before llm.json's top level, then the builtin profile's.
 
@@ -1097,7 +1123,7 @@ def _resolve_backend(profile_cfg: dict[str, Any], raw: dict[str, Any], builtin: 
         return None if cloud and local_engine else value
 
     chosen = (
-        process_wide(os.getenv("MAXIM_LLM_BACKEND"))
+        process_wide(os.getenv("MAXIM_LLM_BACKEND") if override is None else override)
         or profile_cfg.get("provider")
         or process_wide(raw.get("provider"))
         or profile_cfg.get("backend")
@@ -1144,14 +1170,116 @@ def with_cloud_settings(llm_config: LLMConfig) -> LLMConfig:
     return replace(llm_config, redaction=redaction, routing=routing)
 
 
-def load_llm_config(profile_override: str | None = None) -> LLMConfig:
+def _saved_profile(raw: dict[str, Any]) -> Any:
+    return raw.get("profile") or raw.get("model") or LLMConfig().profile
+
+
+def _requested_profile(profile_override: str | None, raw: dict[str, Any]) -> Any:
+    """The caller's profile, else ``MAXIM_LLM_PROFILE`` (an empty one counts as set), else llm.json's or the default."""
+    requested = profile_override or os.getenv("MAXIM_LLM_PROFILE")
+    return _saved_profile(raw) if requested is None else requested
+
+
+def saved_llm_profile() -> str:
+    """The profile :func:`load_llm_config` serves when neither its caller nor ``MAXIM_LLM_PROFILE`` names one."""
+    return str(_saved_profile(_read_discovered_llm_config()))
+
+
+def _stop_tokens(value: Any, default: tuple[str, ...]) -> tuple[str, ...]:
+    """A ``stop`` setting as a list or a comma-separated string, else ``default``."""
+    if isinstance(value, (list, tuple)) and value:
+        return tuple(str(s) for s in value if isinstance(s, (str, int, float)) and str(s).strip())
+    if isinstance(value, str) and value.strip():
+        return tuple(s.strip() for s in value.split(",") if s.strip())
+    return tuple(default)
+
+
+def _first_set(env_name: str, key: str, sources: tuple[dict[str, Any], ...]) -> str:
+    """The first value that is set: the env var, then ``key`` in each source (llm.json's profile entry, its root, the
+    built-in profile); "" when none is. A blank, null or false one is not a choice: a blank env var used to replace the
+    profile's own value with a default (#2097)."""
+    choices = (os.getenv(env_name), *(src.get(key) for src in sources))
+    return next((text for c in choices if c and (text := str(c).strip())), "")
+
+
+def _number(kind: type, env_name: str, key: str, sources: tuple[dict[str, Any], ...], fallback: Any) -> Any:
+    """The first number that is set, looked up as :func:`_first_set` does (0 is a choice); ``fallback`` when none is, or
+    when the one set is not a number."""
+    choices = (os.getenv(env_name), *(src.get(key) for src in sources))
+    chosen = next((c for c in choices if c is not None and str(c).strip()), None)
+    try:
+        return kind(chosen)
+    except (TypeError, ValueError, OverflowError):
+        return fallback
+
+
+def _prompt_style(sources: tuple[dict[str, Any], ...]) -> tuple[str, bool]:
+    """The prompt style, and whether it was omitted for a model file the config names: nothing says that file expects
+    the default (Mistral) format. With no file named, the default model is used and the default format is right."""
+    if style := _first_set("MAXIM_LLM_PROMPT_STYLE", "prompt_style", sources):
+        return style, False
+    names_a_file = any(_first_set(f"MAXIM_LLM_{key.upper()}", key, sources) for key in ("model_path", "model_base"))
+    return DEFAULT_PROMPT_STYLE, names_a_file
+
+
+_warned_quantizations: set[str] = set()
+
+
+def _quantization(value: str) -> str:
+    """``value`` as a known level, or the default. An unknown one names a different model file, so it is warned (once)."""
+    level = value.upper().replace("-", "_") or DEFAULT_QUANTIZATION
+    if level in QUANTIZATION_LEVELS:
+        return level
+    if level not in _warned_quantizations:
+        _warned_quantizations.add(level)
+        logger.warning(
+            "Unknown quantization %r: using %s (one of %s)", value, DEFAULT_QUANTIZATION, ", ".join(QUANTIZATION_LEVELS)
+        )
+    return DEFAULT_QUANTIZATION
+
+
+RESOLVED_MODEL_KEY = "_resolved_model"  # set only by Maxim, on a provider entry it built from a loaded config
+
+
+def fallback_provider_entry(cfg: LLMConfig) -> dict[str, Any]:
+    """The in-process provider entry that runs ``cfg``'s model behind another session's. It carries the model's whole
+    identity: the router fills a field left out here with the session's, whose model then ran instead (#2097). Sampling
+    settings stay the session's. The fields an llm.json entry does not take go under :data:`RESOLVED_MODEL_KEY`."""
+    shown = ("model", "model_base", "model_path", "n_ctx", "prompt_style", "stop")
+    resolved = ("profile", "quantization", "prompt_style_omitted")
+    entry = {"type": cfg.backend, **{name: getattr(cfg, name) for name in shown}}
+    return {**entry, RESOLVED_MODEL_KEY: {name: getattr(cfg, name) for name in resolved}}
+
+
+def require_known_prompt_styles() -> None:
+    """Refuse a run whose ``MAXIM_LLM_PROMPT_STYLE`` or llm.json names a prompt style Maxim doesn't know (#2097).
+
+    Raises :class:`~maxim.exceptions.PromptStyleUnknown`. Called by ``runtime/lane_models.py::require_valid_llm_routing``
+    (every run entry point and ``maxim doctor``) and ``models/download.py::consented_router`` (a router built outside a
+    lane manager). ``profiles.yml`` styles are checked when that file loads."""
+    from maxim.models.language.prompt_formats import require_prompt_style
+
+    found: list[tuple[str, Any]] = [("MAXIM_LLM_PROMPT_STYLE", os.getenv("MAXIM_LLM_PROMPT_STYLE"))]
+    raw = _read_discovered_llm_config()
+    found.append(("llm.json prompt_style", raw.get("prompt_style")))
+    for section in ("profiles", "providers"):
+        entries = raw.get(section)
+        for name, entry in (entries if isinstance(entries, dict) else {}).items():
+            if isinstance(entry, dict):
+                found.append((f"llm.json {section}.{name}.prompt_style", entry.get("prompt_style")))
+    for source, style in found:
+        if style is not None and str(style).strip():
+            require_prompt_style(style, source)
+
+
+def load_llm_config(profile_override: str | None = None, *, backend_override: str | None = None) -> LLMConfig:
+    """``backend_override`` is read instead of ``MAXIM_LLM_BACKEND`` ("" for none), for a reader that runs before a
+    router build exports config.json's ``llm.backend``, or after an earlier one did (``leader_report``)."""
     default = LLMConfig()
 
     raw = _read_discovered_llm_config()
 
-    profile_raw = profile_override or os.getenv("MAXIM_LLM_PROFILE")
-    if profile_raw is None:
-        profile_raw = raw.get("profile") or raw.get("model") or default.profile
+    profile_raw = _requested_profile(profile_override, raw)
     profile = _normalize_profile(profile_raw) or default.profile
 
     profiles_raw = raw.get("profiles")
@@ -1174,46 +1302,15 @@ def load_llm_config(profile_override: str | None = None) -> LLMConfig:
     if cloud_enabled is None:
         cloud_enabled = False
 
-    backend = _resolve_backend(profile_cfg, raw, builtin, default.backend)
+    backend = _resolve_backend(profile_cfg, raw, builtin, default.backend, backend_override)
 
-    model = str(
-        os.getenv(
-            "MAXIM_LLM_MODEL",
-            profile_cfg.get("model", raw.get("model", builtin.get("model", default.model))),
-        )
-        or default.model
-    ).strip()
-    # Get quantization level (default Q4_K_M)
-    quantization = (
-        str(
-            os.getenv(
-                "MAXIM_LLM_QUANTIZATION",
-                profile_cfg.get(
-                    "quantization", raw.get("quantization", builtin.get("quantization", default.quantization))
-                ),
-            )
-            or default.quantization
-        )
-        .strip()
-        .upper()
-        .replace("-", "_")
-    )
-    if quantization not in QUANTIZATION_LEVELS:
-        quantization = DEFAULT_QUANTIZATION
-
-    # Get model_base for path construction
-    model_base = str(
-        os.getenv(
-            "MAXIM_LLM_MODEL_BASE",
-            profile_cfg.get("model_base", raw.get("model_base", builtin.get("model_base", default.model_base))),
-        )
-        or default.model_base
-    ).strip()
+    sources = (profile_cfg, raw, builtin)
+    model = _first_set("MAXIM_LLM_MODEL", "model", sources) or default.model
+    quantization = _quantization(_first_set("MAXIM_LLM_QUANTIZATION", "quantization", sources))
+    model_base = _first_set("MAXIM_LLM_MODEL_BASE", "model_base", sources) or default.model_base
 
     # Get model_path - if not explicitly set, build from model_base + quantization
-    explicit_path = os.getenv("MAXIM_LLM_MODEL_PATH")
-    if explicit_path is None:
-        explicit_path = profile_cfg.get("model_path", raw.get("model_path", builtin.get("model_path")))
+    explicit_path = _first_set("MAXIM_LLM_MODEL_PATH", "model_path", sources)
 
     if explicit_path:
         # Resolve the explicit path through the canonical model dir
@@ -1282,60 +1379,21 @@ def load_llm_config(profile_override: str | None = None) -> LLMConfig:
         # Build path from model_base and quantization
         model_path = build_model_path(model_base, quantization)
 
-    def _as_int(env_key: str, raw_key: str, fallback: int) -> int:
-        val = os.getenv(env_key)
-        if val is None:
-            val = profile_cfg.get(raw_key, raw.get(raw_key, builtin.get(raw_key)))
-        try:
-            return int(val)
-        except Exception:
-            return int(fallback)
+    n_ctx = _number(int, "MAXIM_LLM_N_CTX", "n_ctx", sources, default.n_ctx)
+    max_tokens = _number(int, "MAXIM_LLM_MAX_TOKENS", "max_tokens", sources, default.max_tokens)
+    temperature = _number(float, "MAXIM_LLM_TEMPERATURE", "temperature", sources, default.temperature)
+    top_p = _number(float, "MAXIM_LLM_TOP_P", "top_p", sources, default.top_p)
+    top_k = _number(int, "MAXIM_LLM_TOP_K", "top_k", sources, default.top_k)
+    repeat_penalty = _number(float, "MAXIM_LLM_REPEAT_PENALTY", "repeat_penalty", sources, default.repeat_penalty)
+    n_gpu_layers = _number(int, "MAXIM_LLM_N_GPU_LAYERS", "n_gpu_layers", sources, default.n_gpu_layers)
+    seed = _number(int, "MAXIM_LLM_SEED", "seed", sources, default.seed)
+    n_threads = _number(int, "MAXIM_LLM_N_THREADS", "n_threads", sources, None)  # None: auto-detect
 
-    def _as_float(env_key: str, raw_key: str, fallback: float) -> float:
-        val = os.getenv(env_key)
-        if val is None:
-            val = profile_cfg.get(raw_key, raw.get(raw_key, builtin.get(raw_key)))
-        try:
-            return float(val)
-        except Exception:
-            return float(fallback)
+    prompt_style, prompt_style_omitted = _prompt_style(sources)
 
-    n_ctx = _as_int("MAXIM_LLM_N_CTX", "n_ctx", default.n_ctx)
-    max_tokens = _as_int("MAXIM_LLM_MAX_TOKENS", "max_tokens", default.max_tokens)
-    temperature = _as_float("MAXIM_LLM_TEMPERATURE", "temperature", default.temperature)
-    top_p = _as_float("MAXIM_LLM_TOP_P", "top_p", default.top_p)
-    top_k = _as_int("MAXIM_LLM_TOP_K", "top_k", default.top_k)
-    repeat_penalty = _as_float("MAXIM_LLM_REPEAT_PENALTY", "repeat_penalty", default.repeat_penalty)
-    n_gpu_layers = _as_int("MAXIM_LLM_N_GPU_LAYERS", "n_gpu_layers", default.n_gpu_layers)
-    seed = _as_int("MAXIM_LLM_SEED", "seed", default.seed)
-
-    # n_threads: None means auto-detect
-    n_threads_val = os.getenv("MAXIM_LLM_N_THREADS")
-    if n_threads_val is None:
-        n_threads_val = profile_cfg.get("n_threads", raw.get("n_threads", builtin.get("n_threads")))
-    n_threads: int | None = None
-    if n_threads_val is not None:
-        try:
-            n_threads = int(n_threads_val)
-        except Exception:
-            n_threads = None
-
-    prompt_style = str(
-        os.getenv(
-            "MAXIM_LLM_PROMPT_STYLE",
-            profile_cfg.get("prompt_style", raw.get("prompt_style", builtin.get("prompt_style", default.prompt_style))),
-        )
-        or default.prompt_style
-    ).strip()
-
-    stop_val = profile_cfg.get("stop", raw.get("stop", builtin.get("stop")))
-    stop: tuple[str, ...]
-    if isinstance(stop_val, (list, tuple)) and stop_val:
-        stop = tuple(str(s) for s in stop_val if isinstance(s, (str, int, float)) and str(s).strip())
-    elif isinstance(stop_val, str) and stop_val.strip():
-        stop = tuple(s.strip() for s in stop_val.split(",") if s.strip())
-    else:
-        stop = tuple(default.stop)
+    stop = default.stop
+    for src in reversed(sources):
+        stop = _stop_tokens(src.get("stop"), stop)
 
     providers = raw.get("providers") if isinstance(raw.get("providers"), dict) else {}
     routing = raw.get("routing") if isinstance(raw.get("routing"), dict) else {}
@@ -1372,7 +1430,8 @@ def load_llm_config(profile_override: str | None = None) -> LLMConfig:
         model_base=model_base or default.model_base,
         model_path=model_path or default.model_path,
         quantization=quantization,
-        prompt_style=prompt_style or default.prompt_style,
+        prompt_style=prompt_style,
+        prompt_style_omitted=prompt_style_omitted,
         stop=stop or default.stop,
         n_ctx=int(n_ctx),
         max_tokens=int(max_tokens),

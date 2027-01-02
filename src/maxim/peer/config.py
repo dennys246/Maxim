@@ -53,15 +53,28 @@ class PeerConfig:
 
 
 def read_peer_config() -> PeerConfig | None:
-    """Load the peer config, or None if missing / malformed."""
+    """Load the peer config, or None if missing / malformed / unreadable (``OSError``). A peer.yml that cannot be
+    stat'd (an unreadable config directory, #1403, or peer.yml itself: a symlink to itself) still raises
+    ``ConfigDirUnreadable``, and a peer.yml that is not UTF-8 raises ``UnicodeDecodeError``."""
+    try:
+        return read_peer_config_or_raise()
+    except OSError:
+        return None
+
+
+def read_peer_config_or_raise() -> PeerConfig | None:
+    """Load the peer config, or None if missing / malformed (or removed since its presence check); a peer.yml that
+    exists but cannot be read raises its ``OSError`` (or ``UnicodeDecodeError`` when it is not UTF-8), and one that
+    cannot be stat'd raises ``ConfigDirUnreadable`` (an unreadable config directory, #1403, or peer.yml itself: a
+    symlink to itself): the peer.yml → config.json migration must not read it as absent."""
     from maxim.utils.paths import config_file_present
 
     path = peer_config_path()
     if not config_file_present(path):  # an unreadable config dir raises, never reads as "no peer.yml" (#1403)
         return None
     try:
-        content = path.read_text()
-    except OSError:
+        content = path.read_text(encoding="utf-8")  # what write_peer_config writes, whatever the locale
+    except FileNotFoundError:  # removed since the check above: absent, like a missing one
         return None
     fields: dict[str, str] = {}
     for line in content.splitlines():
@@ -206,6 +219,29 @@ def register_leader_endpoint(base_url: str) -> None:
 _MIN_KEY_LEN_FOR_TAIL = 12
 
 
+def _leader_identity(url: str | None) -> tuple[str, str, str] | None:
+    """``url`` as the leader it names: (scheme, host[:port], path), with scheme and host case-folded and a trailing
+    slash and ``/v1`` dropped. None for a URL with no host (``http:good.test`` parses with the host as its path)."""
+    from urllib.parse import urlsplit
+
+    if not url:
+        return None
+    try:
+        parts = urlsplit(url.strip())
+    except ValueError:  # e.g. an unclosed IPv6 bracket: names no leader, so it matches none
+        return None
+    if not parts.netloc:
+        return None
+    path = parts.path.rstrip("/")
+    path = path[: -len("/v1")] if path.endswith("/v1") else path
+    return parts.scheme.lower(), parts.netloc.lower(), path
+
+
+def same_leader_url(a: str | None, b: str | None) -> bool:
+    ident = _leader_identity(a)
+    return ident is not None and ident == _leader_identity(b)
+
+
 def truncate_key(key: str, *, keep: int = 4) -> str:
     """The key as an operator may see it: ``…`` and its last ``keep`` characters, enough to tell two keys apart.
 
@@ -223,6 +259,7 @@ __all__ = [
     "PeerConfig",
     "peer_config_path",
     "read_peer_config",
+    "read_peer_config_or_raise",
     "write_peer_config",
     "delete_peer_config",
     "apply_peer_config_to_env",
