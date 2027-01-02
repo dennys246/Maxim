@@ -9,7 +9,7 @@ import pytest
 
 from maxim.models.language.config import LLMConfig
 from maxim.models.language.prompt_formats import _build_prompt
-from maxim.models.language.transformers_backend import _PyTorchTransformersBackend
+from maxim.models.language.transformers_backend import _own_window, _PyTorchTransformersBackend
 from maxim.models.language.types import BackendContextOverflow
 from tests.unit.test_server_chat_format_2071 import CHATML_FILE, DEEPSEEK, GEMMA, LLAMA2
 
@@ -98,3 +98,16 @@ def test_a_prompt_longer_than_the_window_is_refused(backend_for) -> None:
     with pytest.raises(BackendContextOverflow):
         _ask(backend)
     assert seen == {}
+
+
+@pytest.mark.parametrize(("scaling", "own"), [(None, 32), ({"rope_type": "linear", "factor": 4.0}, None)])
+def test_the_window_is_read_from_a_real_config(scaling, own) -> None:
+    shape = {
+        "vocab_size": 8,
+        "hidden_size": 8,
+        "intermediate_size": 8,
+        "num_hidden_layers": 1,
+        "num_attention_heads": 1,
+    }
+    config = transformers.LlamaConfig(max_position_embeddings=32, rope_scaling=scaling, **shape)
+    assert _own_window(transformers.LlamaForCausalLM(config)) == own

@@ -24,7 +24,7 @@ from maxim.models.language.config import LLMConfig
 from maxim.models.language.llama_backend import _LlamaCppBackend
 from maxim.models.language.prompt_formats import _build_prompt
 from maxim.models.language.router import LLMRouter, _picks_its_format
-from maxim.models.language.transformers_backend import _PyTorchTransformersBackend
+from maxim.models.language.transformers_backend import _own_window, _PyTorchTransformersBackend
 from maxim.models.language.types import BackendContextOverflow
 from maxim.utils.optional_deps import OptionalDependencyError
 from tests.unit.test_server_chat_format_2071 import CHATML_FILE, DEEPSEEK, GEMMA, LLAMA2, LLAMA3, MISTRAL, PHI3
@@ -146,6 +146,7 @@ def test_a_prompt_that_fills_the_window_is_refused_whole(libraries) -> None:
     size = len(libraries.tokenizer(CHATML_PROMPT)["input_ids"][0])
     with pytest.raises(BackendContextOverflow) as refused:
         complete(backend_for(n_ctx=size))
+    assert "raise llm.n_ctx" in refused.value.fix_hint
     assert (refused.value.requested_tokens, refused.value.context_window) == (size, size)
     assert libraries.model.seen is None
 
@@ -299,14 +300,25 @@ def test_a_call_made_during_the_load_waits_for_it(libraries, monkeypatch) -> Non
         return load(*args, **kwargs)
 
     monkeypatch.setattr(sys.modules["transformers"].AutoModelForCausalLM, "from_pretrained", slow)
-    backend, replies = backend_for(), []
+    backend, replies, waiting = backend_for(), [], threading.Event()
+    lock = backend._lock
+
+    class Watched:
+        def __enter__(self) -> None:
+            if threading.current_thread() is calling:
+                waiting.set()
+            lock.acquire()
+
+        def __exit__(self, *_exc) -> None:
+            lock.release()
+
+    backend._lock = Watched()
+    calling = threading.Thread(target=lambda: replies.append(ask(backend)), daemon=True)
     warming = threading.Thread(target=backend.warmup, daemon=True)
     warming.start()
     assert loading.wait(10)
-    calling = threading.Thread(target=lambda: replies.append(ask(backend)), daemon=True)
     calling.start()
-    calling.join(0.2)
-    assert calling.is_alive() and replies == []
+    assert waiting.wait(10) and replies == []  # it reached the lock the load holds
     go.set()
     warming.join(10)
     calling.join(10)
@@ -338,10 +350,28 @@ def test_the_models_own_window_limits_a_larger_n_ctx(libraries, caplog, window, 
     libraries.window = window
     backend = backend_for(n_ctx=4096)
     assert backend.warmup() and backend._n_ctx == used
-    assert ("more than the model's own 20" in caplog.text) == (window == 20)
+    assert ("Set llm.n_ctx to 20" in caplog.text) == (window == 20)
     if window == 20:
-        with pytest.raises(BackendContextOverflow):
+        with pytest.raises(BackendContextOverflow) as refused:
             complete(backend)
+        assert "set llm.n_ctx to 20" in refused.value.fix_hint and "raise" not in refused.value.fix_hint
+
+
+@pytest.mark.parametrize(
+    ("rope", "own"),
+    [
+        (None, 20),
+        ({"rope_type": "yarn", "factor": 4.0}, 20),  # already counted in
+        ({"rope_type": "linear", "factor": 4.0}, None),
+        ({"type": "dynamic", "factor": 4.0}, None),  # the older spelling
+        ({"full_attention": {"rope_type": "linear"}, "sliding_attention": {"rope_type": "default"}}, None),
+    ],
+)
+def test_a_length_before_scaling_is_not_the_window(rope, own) -> None:
+    text = SimpleNamespace(max_position_embeddings=20, rope_scaling=rope)
+    assert _own_window(SimpleNamespace(config=text)) == own
+    nested = SimpleNamespace(get_text_config=lambda: text)  # an image model keeps its text settings one level down
+    assert _own_window(SimpleNamespace(config=nested)) == own
 
 
 def test_every_in_process_backend_picks_its_own_format() -> None:

@@ -25,6 +25,17 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 
+def _own_window(model: Any) -> int | None:
+    """The most tokens ``model`` can read, from its config, or ``None`` when that does not say. With linear or dynamic
+    rope scaling the config often gives the length before scaling, so it is not taken for the window."""
+    config: Any = getattr(model, "config", None)
+    text = config.get_text_config() if hasattr(config, "get_text_config") else config  # an image model nests it
+    rope = getattr(text, "rope_scaling", None) or {}
+    kinds = {r.get("rope_type", r.get("type")) for r in (rope, *rope.values()) if isinstance(r, dict)}
+    own = getattr(text, "max_position_embeddings", None)
+    return own if isinstance(own, int) and own > 0 and not kinds & {"linear", "dynamic"} else None
+
+
 class _PyTorchTransformersBackend:
     """HuggingFace Transformers backend with PyTorch inference."""
 
@@ -317,12 +328,12 @@ class _PyTorchTransformersBackend:
                 return False
 
     def _context_size(self, model: Any) -> int:
-        """The configured ``n_ctx``, or the model's own window when that is smaller: past it a model fails or writes
-        nonsense."""
-        n_ctx, own = int(self.cfg.n_ctx), getattr(getattr(model, "config", None), "max_position_embeddings", None)
-        if not isinstance(own, int) or not 0 < own < n_ctx:
+        """The configured ``n_ctx``, or the model's own window when that is known and smaller: past it a model fails or
+        writes nonsense."""
+        n_ctx, own = int(self.cfg.n_ctx), _own_window(model)
+        if own is None or own >= n_ctx:
             return n_ctx
-        logger.warning("n_ctx=%d is more than the model's own %d; using %d", n_ctx, own, own)
+        logger.warning("n_ctx=%d is more than the model's own window; using %d. Set llm.n_ctx to %d.", n_ctx, own, own)
         return own
 
     def _refused_or_failed(self) -> bool:
@@ -457,7 +468,13 @@ class _PyTorchTransformersBackend:
             inputs = self._tokenized(prompt, add_special_tokens)
             input_len = inputs["input_ids"].shape[1]
             if input_len >= self._n_ctx:
-                raise BackendContextOverflow("transformers", requested_tokens=input_len, context_window=self._n_ctx)
+                hint = f"Shrink the prompt, or set llm.n_ctx to {self._n_ctx}, the most this model can read."
+                raise BackendContextOverflow(
+                    "transformers",
+                    fix_hint=hint if self._n_ctx < int(self.cfg.n_ctx) else "",  # raising n_ctx would not help
+                    requested_tokens=input_len,
+                    context_window=self._n_ctx,
+                )
             if self._device == "cuda":
                 inputs = {k: v.to(self._device) for k, v in inputs.items()}
 

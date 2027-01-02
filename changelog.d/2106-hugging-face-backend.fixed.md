@@ -8,7 +8,8 @@
   the prompt, which holds one in the ChatML, Llama 3, Phi-3 and Gemma formats.
 - **A prompt that is too long for a Hugging Face model is refused instead of cut** (#2106): it used to lose its end, the
   question itself, without a warning. The next provider is tried if there is one. The limit is the smaller of `n_ctx`
-  and the model's own window. A prompt that leaves only a little room now gets a shorter reply.
+  and the model's own window, where its config gives one. A prompt that leaves only a little room now gets a
+  shorter reply.
 - **A call made while a Hugging Face model loads now waits for it** (#2106): it used to get an empty reply, and the
   router then skipped the model for a while. A model that fails to load is now reported as not ready, and a missing
   package is named on every call, not only the first.
