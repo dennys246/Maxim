@@ -1,10 +1,11 @@
-"""The chat format of a local model file, from the template stored in it (#2071, #2097).
+"""The chat format of a local model, from the template stored in its file or tokenizer (#2071, #2097, #2106).
 
 Two paths share the reading and the checks here: ``runtime/server_chat_format.py`` turns a template into a server's
-command line, and :func:`resolve_prompt_format` picks how a model in this process is prompted. That one keeps the
-profile's own prompt, byte for byte, when the file's template is the same format, and otherwise follows the file.
+command line, and :func:`resolve_prompt_format` (llama.cpp) and :func:`resolve_tokenizer_format` (Hugging Face) pick how
+a model in this process is prompted, by one set of rules. They keep the profile's own prompt, byte for byte, when the
+model's template is the same format, and otherwise follow the model.
 
-A template is the model file's own program: llama-cpp-python renders it in Jinja's sandbox, with no time limit.
+A template is the model's own program: its library renders it in Jinja's sandbox, with no time limit.
 """
 
 from __future__ import annotations
@@ -15,6 +16,7 @@ import os
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 from maxim.exceptions import ChatFormatRefused, GGUFHeaderError
@@ -25,7 +27,7 @@ from maxim.models.language.prompt_formats import (
     require_prompt_style,
     set_by_hand,
 )
-from maxim.utils.optional_deps import require_optional_dependency
+from maxim.utils.optional_deps import OptionalDependencyError, require_optional_dependency
 
 logger = logging.getLogger(__name__)
 
@@ -115,7 +117,8 @@ def carries_both(formatter: Any) -> tuple[bool, str]:
 @dataclass(frozen=True)
 class PromptFormat:
     """How a model in this process is prompted. In-process only, so CC3 does not apply. ``name`` and ``source``
-    (``profile``, ``model_file`` or ``model_file_folded``) are what a sim report says (#2096); ``stop`` is added to the
+    (``profile``, ``model_file`` or ``model_file_folded``; a tokenizer's template counts as the model file's) are what a
+    sim report says (#2096); ``stop`` is added to the
     config's stop words."""
 
     name: str
@@ -130,6 +133,19 @@ def _styled(style: str) -> PromptFormat:
     )
 
 
+@dataclass(frozen=True)
+class _Model:
+    """A model as the rules below see it. In-process only, so CC3 does not apply. ``place`` is where its template is
+    kept, for messages, and ``missing`` is why ``file`` has none. ``compiled`` turns a template into a formatter called
+    with ``messages=``, whose result has the text as ``.prompt`` (``transformers`` only parses it on the first call)."""
+
+    name: str
+    file: FileTemplate
+    place: str
+    missing: str
+    compiled: Callable[[str], Any]
+
+
 def resolve_prompt_format(
     model_path: str | os.PathLike[str], prompt_style: str, *, style_omitted: bool
 ) -> PromptFormat:
@@ -138,64 +154,97 @@ def resolve_prompt_format(
 
     Raises :class:`~maxim.exceptions.ChatFormatRefused` when neither the file nor the config names a format, or the
     file's own can't carry both texts, and ``PromptStyleUnknown`` for a style that does not exist."""
-    name = Path(model_path).name
     style = require_prompt_style(prompt_style, "the model config's prompt_style")
-    by_hand = set_by_hand(style)
-    chosen = by_hand or not style_omitted
     try:
-        file, why = read_file_template(model_path), "it has no chat template in its file"
+        file, missing = read_file_template(model_path), "it has no chat template in its file"
     except (GGUFHeaderError, OSError) as e:
         logger.warning("chat format: can't read the header of %s: %s", model_path, e)
-        file, why = FileTemplate("", "", ""), "its header can't be read"
+        file, missing = FileTemplate("", "", ""), "its header can't be read"
+
+    def compiled(template: str) -> Any:
+        formats = require_optional_dependency(
+            "llama_cpp.llama_chat_format", extra="llm-llama", feature="Local llama.cpp backend"
+        )
+        return formats.Jinja2ChatFormatter(template=template, eos_token=file.eos, bos_token=file.bos)
+
+    return _choose(_Model(Path(model_path).name, file, "file", missing, compiled), style, style_omitted)
+
+
+def resolve_tokenizer_format(tokenizer: Any, model: str, prompt_style: str, *, style_omitted: bool) -> PromptFormat:
+    """The same choice for a Hugging Face ``model``, whose template is its tokenizer's (#2106). The tokenizer renders
+    it, in the sandbox of ``transformers``. Raises as :func:`resolve_prompt_format` does."""
+    style = require_prompt_style(prompt_style, "the model config's prompt_style")
+    template, missing = getattr(tokenizer, "chat_template", None), "its tokenizer has no chat template"
+    if isinstance(template, dict):
+        template, missing = template.get("default"), "its tokenizer has several chat templates and no default one"
+    text = template if isinstance(template, str) and template.strip() else ""
+    file = FileTemplate(text=text, bos=str(tokenizer.bos_token or ""), eos=str(tokenizer.eos_token or ""))
+
+    def compiled(template: str) -> Any:
+        def formatter(*, messages: list[dict[str, str]]) -> Any:
+            text = tokenizer.apply_chat_template(
+                messages, chat_template=template, tokenize=False, add_generation_prompt=True
+            )
+            return SimpleNamespace(prompt=text)
+
+        return formatter
+
+    return _choose(_Model(model, file, "tokenizer", missing, compiled), style, style_omitted)
+
+
+def _choose(model: _Model, style: str, style_omitted: bool) -> PromptFormat:
+    """The rules both backends share; ``style`` is a builder key."""
+    by_hand = set_by_hand(style)
+    chosen = by_hand or not style_omitted
+    name, file, place = model.name, model.file, model.place
     if not file.text:
         if not chosen:
             raise ChatFormatRefused(
-                f"{name}: no chat format is known for this model: {why}, and no prompt_style is set next to it "
-                f"(one of {', '.join(list_prompt_styles())})"
+                f"{name}: no chat format is known for this model: {model.missing}, and no prompt_style is set "
+                f"next to it (one of {', '.join(list_prompt_styles())})"
             )
-        logger.warning("%s: %s, so its prompts use the '%s' format unchecked", name, why, style)
+        logger.warning("%s: %s, so its prompts use the '%s' format unchecked", name, model.missing, style)
         return _styled(style)
     if chosen and file.is_style(style):
         return _styled(style)
     if by_hand:
         logger.warning(
-            "%s: MAXIM_LLM_PROMPT_STYLE says '%s', but the file's own chat template is another format; using '%s' "
+            "%s: MAXIM_LLM_PROMPT_STYLE says '%s', but the %s's own chat template is another format; using '%s' "
             "as asked",
             name,
             style,
+            place,
             style,
         )
         return _styled(style)
     if chosen:
         logger.warning(
-            "%s: its prompt_style is '%s', but the file's own chat template is another format; using the file's",
+            "%s: its prompt_style is '%s', but the %s's own chat template is another format; using the %s's",
             name,
             style,
+            place,
+            place,
         )
-    return _from_template(name, file)
+    return _from_template(model)
 
 
-def _from_template(name: str, file: FileTemplate) -> PromptFormat:
-    formats = require_optional_dependency(
-        "llama_cpp.llama_chat_format", extra="llm-llama", feature="Local llama.cpp backend"
-    )
-
-    def compiled(template: str) -> Any:
-        return formats.Jinja2ChatFormatter(template=template, eos_token=file.eos, bos_token=file.bos)
-
+def _from_template(model: _Model) -> PromptFormat:
+    name, file, compiled = model.name, model.file, model.compiled
     try:
         formatter, folded = compiled(file.text), compiled(FOLD_SYSTEM + file.text)
+    except OptionalDependencyError:  # a missing library, not a bad template
+        raise
     except Exception as e:  # the file's own program: any failure to compile means it can't be used
         logger.warning("the chat template of %s does not compile", name, exc_info=True)
-        raise ChatFormatRefused(f"{name}: the chat template in its file does not compile") from e
+        raise ChatFormatRefused(f"{name}: the chat template in its {model.place} does not compile") from e
     label, source = "chat_template.default", "model_file"
     ok, why = carries_both(formatter)
     if not ok:
         ok, why_folded = carries_both(folded)
         if not ok:
             raise ChatFormatRefused(
-                f"{name}: the chat template in its file can't carry a system message ({why}), nor with it folded into "
-                f"the user message ({why_folded})"
+                f"{name}: the chat template in its {model.place} can't carry a system message ({why}), nor "
+                f"with it folded into the user message ({why_folded})"
             )
         logger.info("%s takes no system message (%s): it is folded into the user message", name, why)
         digest = hashlib.sha256((FOLD_SYSTEM + file.text).encode("utf-8")).hexdigest()[:32]
@@ -210,6 +259,6 @@ def _from_template(name: str, file: FileTemplate) -> PromptFormat:
             return str(formatter(messages=messages).prompt)
         except Exception as e:  # the file's own program: it took the probe's texts and not these
             logger.warning("the chat template of %s failed on a prompt", name, exc_info=True)
-            raise ChatFormatRefused(f"{name}: the chat template in its file failed on a prompt") from e
+            raise ChatFormatRefused(f"{name}: the chat template in its {model.place} failed on a prompt") from e
 
     return PromptFormat(name=label, source=source, build=build, stop=(file.eos,) if file.eos else ())

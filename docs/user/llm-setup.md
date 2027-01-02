@@ -978,4 +978,4 @@ result = agent.generate_json("Extract name and age from: 'John is 25'")
 | Model not found | Run `maxim --list-models` to see download status |
 | Out of memory | Use a smaller model or lower quantization level |
 | Slow inference | Use smaller model (`smollm-1.7b`) or lower quantization (`Q3_K_M`) |
-| Gibberish output | Look for a chat format warning when the model loads. If the model file has no chat template, check that `prompt_style` matches the model family (use `maxim model list` or inspect `~/.config/maxim/profiles.yml`) |
+| Gibberish output | Look for a chat format warning when the model loads. If the model (its file, or its tokenizer for a Hugging Face model) has no chat template, check that `prompt_style` matches the model family (use `maxim model list` or inspect `~/.config/maxim/profiles.yml`) |

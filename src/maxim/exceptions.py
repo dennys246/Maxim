@@ -1032,7 +1032,7 @@ class PromptStyleUnknown(LLMRoutingConfigInvalid):
 
     fix_hint = (
         "Use one of the listed names in the setting named above. Remove the setting only if the model's profile has a "
-        "prompt style of its own, or the model file has a chat template."
+        "prompt style of its own, or the model comes with a chat template."
     )
     event = "prompt_style_unknown"  # the CLI's warning event for this refusal (CONFIG_REFUSALS)
 
@@ -1077,17 +1077,17 @@ class ConfigJsonUnreadable(ConfigurationError):
 
 
 class ChatFormatRefused(PromptStyleUnknown):
-    """No chat format is known for a model file run in this process (#2097): the file has no usable chat template and
-    nothing sets a prompt style, or its template can't carry the system and the user text.
+    """No chat format is known for a model run in this process (#2097, #2106): its file or tokenizer has no usable chat
+    template and nothing sets a prompt style, or its template can't carry the system and the user text.
 
     Raised by ``models/language/file_chat_format.py`` before the model is loaded. A :class:`PromptStyleUnknown`, so the
     router re-raises it and never tries the next provider. Unlike the other config refusals it is only known once the
-    model file is read, so ``LLMRouter.wait_ready`` re-raises it to a run that waits for its model.
+    file or tokenizer is read, so ``LLMRouter.wait_ready`` re-raises it to a run that waits for its model.
     """
 
     fix_hint = (
         "Set MAXIM_LLM_PROMPT_STYLE, or prompt_style next to the model in llm.json or profiles.yml, to the format the "
-        "model was trained on, or use a model file that includes a chat template."
+        "model was trained on, or use a model whose file or tokenizer includes a chat template."
     )
     event = "chat_format_refused"  # the CLI's warning event for this refusal (CONFIG_REFUSALS)
 

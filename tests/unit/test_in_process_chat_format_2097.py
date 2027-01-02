@@ -341,15 +341,12 @@ def test_an_llm_agent_can_switch_its_model(tmp_path) -> None:
     assert agent.generate("USR", system_prompt="SYS") == "reply"
 
 
-def test_a_hand_set_style_is_not_reported_as_unset(tmp_path, monkeypatch, caplog) -> None:
-    monkeypatch.setattr("maxim.models.language.prompt_formats._warned_models", set())
+def test_a_hand_set_style_is_not_marked_as_unset(monkeypatch) -> None:
     entry = {"type": "pytorch", "model_base": "Org/A"}
     router = LLMRouter(LLMConfig(enabled=True, prompt_style="vicuna"))
-    assert router._build_provider_config(entry).prompt_style_omitted and "Org/A" in caplog.text
-    caplog.clear()
+    assert router._build_provider_config(entry).prompt_style_omitted
     monkeypatch.setenv("MAXIM_LLM_PROMPT_STYLE", "vicuna")
-    monkeypatch.setattr("maxim.models.language.prompt_formats._warned_models", set())
-    assert not router._build_provider_config(entry).prompt_style_omitted and caplog.text == ""
+    assert not router._build_provider_config(entry).prompt_style_omitted
 
 
 def test_an_unloaded_router_is_not_ready_rather_than_refused(tmp_path) -> None:
