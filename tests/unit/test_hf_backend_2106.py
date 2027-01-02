@@ -10,16 +10,20 @@ from __future__ import annotations
 import contextlib
 import re
 import sys
+import threading
+from pathlib import Path
 from types import ModuleType, SimpleNamespace
 
 import numpy as np
 import pytest
 
+import maxim.models.language
 from maxim.exceptions import ChatFormatRefused, PromptStyleUnknown
 from maxim.models.language import call_accounting
 from maxim.models.language.config import LLMConfig
+from maxim.models.language.llama_backend import _LlamaCppBackend
 from maxim.models.language.prompt_formats import _build_prompt
-from maxim.models.language.router import LLMRouter
+from maxim.models.language.router import LLMRouter, _picks_its_format
 from maxim.models.language.transformers_backend import _PyTorchTransformersBackend
 from maxim.models.language.types import BackendContextOverflow
 from maxim.utils.optional_deps import OptionalDependencyError
@@ -77,6 +81,7 @@ class _Model:
         self.reply = tokenizer(reply, add_special_tokens=False)["input_ids"][0].tolist()
         self.seen: list[int] | None = None
         self.mask_len = self.written = 0
+        self.config = SimpleNamespace(max_position_embeddings=None)
 
     def generate(self, *, input_ids, attention_mask, max_new_tokens, stopping_criteria=(), **_kw):
         self.seen, self.mask_len, ids = input_ids[0].tolist(), attention_mask.shape[1], input_ids
@@ -90,11 +95,12 @@ class _Model:
 @pytest.fixture(autouse=True)
 def libraries(monkeypatch):
     """The two libraries, and what ``from_pretrained`` finds: set ``tokenizer`` and ``reply`` before the first call."""
-    found = SimpleNamespace(tokenizer=_Tokenizer(), reply="reply", model=None, loads=0)
+    found = SimpleNamespace(tokenizer=_Tokenizer(), reply="reply", model=None, loads=0, window=None)
 
     def load_model(*_a, **_k) -> _Model:
         found.loads += 1
         found.model = _Model(found.tokenizer, found.reply)
+        found.model.config.max_position_embeddings = found.window
         return found.model
 
     torch, transformers = ModuleType("torch"), ModuleType("transformers")
@@ -280,6 +286,74 @@ def test_a_failed_load_after_unload_does_not_repeat_an_old_refusal(libraries, mo
     backend.unload()
     monkeypatch.setattr(sys.modules["transformers"].AutoTokenizer, "from_pretrained", lambda *_a, **_k: 1 / 0)
     assert (ask(backend), ask(backend)) == ("", "")
+
+
+def test_a_call_made_during_the_load_waits_for_it(libraries, monkeypatch) -> None:
+    """It used to get an empty reply, which the router counted as a failure of the model."""
+    loading, go = threading.Event(), threading.Event()
+    load = sys.modules["transformers"].AutoModelForCausalLM.from_pretrained
+
+    def slow(*args, **kwargs):
+        loading.set()
+        assert go.wait(10)
+        return load(*args, **kwargs)
+
+    monkeypatch.setattr(sys.modules["transformers"].AutoModelForCausalLM, "from_pretrained", slow)
+    backend, replies = backend_for(), []
+    warming = threading.Thread(target=backend.warmup, daemon=True)
+    warming.start()
+    assert loading.wait(10)
+    calling = threading.Thread(target=lambda: replies.append(ask(backend)), daemon=True)
+    calling.start()
+    calling.join(0.2)
+    assert calling.is_alive() and replies == []
+    go.set()
+    warming.join(10)
+    calling.join(10)
+    assert replies == ["reply"] and libraries.loads == 1
+
+
+def test_the_model_is_not_offered_before_it_is_on_its_device(libraries, monkeypatch) -> None:
+    torch = sys.modules["torch"]
+    torch.float16 = "float16"
+    torch.cuda = SimpleNamespace(is_available=lambda: True, get_device_name=lambda _i: "gpu")
+    backend, offered = backend_for(quantization="F16"), []
+    monkeypatch.setattr(_Model, "to", lambda self, _d: offered.append(backend._model) or self, raising=False)
+    assert backend.warmup() and offered == [None]
+
+
+def test_a_missing_package_is_named_on_every_call(monkeypatch) -> None:
+    def missing(name, **_k):
+        raise OptionalDependencyError(name, extra="llm-torch", feature="x")
+
+    monkeypatch.setattr("maxim.models.language.transformers_backend.require_optional_dependency", missing)
+    backend = backend_for()
+    for _ in range(2):  # the second call used to be an empty reply
+        with pytest.raises(OptionalDependencyError):
+            ask(backend)
+
+
+@pytest.mark.parametrize(("window", "used"), [(20, 20), (None, 4096), (0, 4096), (9999, 4096)])
+def test_the_models_own_window_limits_a_larger_n_ctx(libraries, caplog, window, used) -> None:
+    libraries.window = window
+    backend = backend_for(n_ctx=4096)
+    assert backend.warmup() and backend._n_ctx == used
+    assert ("more than the model's own 20" in caplog.text) == (window == 20)
+    if window == 20:
+        with pytest.raises(BackendContextOverflow):
+            complete(backend)
+
+
+def test_every_in_process_backend_picks_its_own_format() -> None:
+    """The router builds a prompt only for a backend without ``complete_chat``, and then from the profile alone: a
+    shipped one on that path is #2106 again."""
+    for cls in (_LlamaCppBackend, _PyTorchTransformersBackend):
+        assert cls(LLMConfig()).requires_prompt_formatting and _picks_its_format(cls(LLMConfig()))
+    language = Path(maxim.models.language.__file__).parent
+    asking = {
+        p.name for p in language.glob("*.py") if re.search(r"requires_prompt_formatting\b.*= True", p.read_text())
+    }
+    assert asking == {"llama_backend.py", "transformers_backend.py"}
 
 
 def _router(**entry) -> LLMRouter:

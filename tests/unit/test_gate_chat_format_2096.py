@@ -72,6 +72,12 @@ BAD = {
     "unknown_that_names_a_format": ({"narrator": {"chat_format": "chatml"}}, "unknown"),
     "unknown_without_the_field": ({"narrator": {"chat_format": DROP}}, "unknown"),
     "file_format_unhashed_server": ({"narrator": FILE}, "not hashed"),
+    # A Hugging Face model that used its tokenizer's own template (#2106): the writer can stamp this one, but nothing
+    # hashed its files, so it is no evidence.
+    "tokenizer_template": (
+        {"narrator": {**FILE, "identity": "Org/A", "identity_source": "provider_name"}},
+        "not hashed",
+    ),
 }
 
 
@@ -83,7 +89,7 @@ def test_a_record_the_writer_can_stamp_passes_both(name: str, monkeypatch) -> No
 
 
 @pytest.mark.parametrize("name", sorted(BAD))
-def test_a_record_the_writer_cannot_stamp_fails_both(name: str, monkeypatch) -> None:
+def test_a_record_that_proves_no_format_fails_both(name: str, monkeypatch) -> None:
     fields, why = BAD[name]
     sim = _record(**fields)
     gate, judge = _gate(sim, monkeypatch), V.b0_problems(sim, "sim")

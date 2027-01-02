@@ -35,6 +35,7 @@ class _PyTorchTransformersBackend:
         self._device: str = "cpu"
         self._lock = threading.Lock()
         self._init_attempted = False
+        self._n_ctx = 0  # known once the model is loaded
         self.requires_prompt_formatting = True
         self.prompt_format: PromptFormat | None = None  # decided when the tokenizer is loaded (#2106)
         self._format_refusal: PromptStyleUnknown | None = None  # remembered until unload(), so later calls fail fast
@@ -235,11 +236,9 @@ class _PyTorchTransformersBackend:
             return False
 
     def _ensure(self) -> bool:
-        """Lazy-load model on first use (thread-safe)."""
+        """Lazy-load model on first use (thread-safe). A call made during the load waits for it."""
         if self._model is not None:
             return True
-        if self._init_attempted:
-            return self._refused_or_failed()
 
         with self._lock:
             if self._model is not None:
@@ -247,7 +246,6 @@ class _PyTorchTransformersBackend:
             if self._init_attempted:
                 return self._refused_or_failed()
 
-            self._init_attempted = True
             # Requested-but-missing dependency is a SETUP error: raise loudly
             # with an actionable hint BEFORE the broad try below (which is for
             # genuine model-load failures, not missing packages). Otherwise a
@@ -255,6 +253,7 @@ class _PyTorchTransformersBackend:
             # model" + return False — degraded and unactionable.
             require_optional_dependency("torch", extra="llm-torch", feature="Transformers backend")
             require_optional_dependency("transformers", extra="llm-torch", feature="Transformers backend")
+            self._init_attempted = True  # after the two checks, so a missing package is named on every call
             try:
                 import torch
                 from transformers import AutoModelForCausalLM, AutoTokenizer
@@ -293,7 +292,7 @@ class _PyTorchTransformersBackend:
 
                 # Load model with appropriate dtype/quantization
                 load_kwargs = self._get_load_kwargs()
-                self._model = AutoModelForCausalLM.from_pretrained(
+                model = AutoModelForCausalLM.from_pretrained(
                     model_id,
                     trust_remote_code=self._offline_trust_remote_code(),
                     revision=self._revision,
@@ -303,8 +302,10 @@ class _PyTorchTransformersBackend:
                 )
 
                 if self._device == "cuda" and not load_kwargs.get("device_map"):
-                    self._model = self._model.to(self._device)
+                    model = model.to(self._device)
 
+                self._n_ctx = self._context_size(model)
+                self._model = model  # last: another thread may use it from here on
                 logger.info(f"Model loaded successfully on {self._device}")
                 return True
 
@@ -314,6 +315,15 @@ class _PyTorchTransformersBackend:
             except Exception as e:
                 logger.error(f"Failed to load PyTorch model: {e}")
                 return False
+
+    def _context_size(self, model: Any) -> int:
+        """The configured ``n_ctx``, or the model's own window when that is smaller: past it a model fails or writes
+        nonsense."""
+        n_ctx, own = int(self.cfg.n_ctx), getattr(getattr(model, "config", None), "max_position_embeddings", None)
+        if not isinstance(own, int) or not 0 < own < n_ctx:
+            return n_ctx
+        logger.warning("n_ctx=%d is more than the model's own %d; using %d", n_ctx, own, own)
+        return own
 
     def _refused_or_failed(self) -> bool:
         """What a load that was already tried and failed gives: its refusal again, or ``False``."""
@@ -446,15 +456,14 @@ class _PyTorchTransformersBackend:
             # Never cut (#2106): the end of a prompt is the question and the opening of the reply.
             inputs = self._tokenized(prompt, add_special_tokens)
             input_len = inputs["input_ids"].shape[1]
-            n_ctx = int(getattr(self.cfg, "n_ctx", 4096))
-            if input_len >= n_ctx:
-                raise BackendContextOverflow("transformers", requested_tokens=input_len, context_window=n_ctx)
+            if input_len >= self._n_ctx:
+                raise BackendContextOverflow("transformers", requested_tokens=input_len, context_window=self._n_ctx)
             if self._device == "cuda":
                 inputs = {k: v.to(self._device) for k, v in inputs.items()}
 
             # Build generation kwargs
             gen_kwargs: dict[str, Any] = {
-                "max_new_tokens": min(max_tokens, n_ctx - input_len),
+                "max_new_tokens": min(max_tokens, self._n_ctx - input_len),
                 "do_sample": temperature > 0,
                 "pad_token_id": self._tokenizer.eos_token_id,
             }

@@ -11,9 +11,9 @@ without inheriting from it. The Protocol exists so that:
   3. Future backends have a clear spec to implement
 
 The router uses two dispatch paths:
-  Path A (requires_prompt_formatting=True): calls complete() with a pre-formatted
-    prompt string. Both in-process backends pick their format from the model's own template (#2097, #2106), so the
-    router hands them the system and user text instead: complete_chat().
+  Path A (requires_prompt_formatting=True): the in-process backends. Each must have complete_chat(): the router hands
+    it the system and user text, and it builds the prompt from the model's own template (#2097, #2106). A backend
+    without one (a test stand-in) gets a prompt built in its config's prompt_style through complete().
   Path B (requires_prompt_formatting=False): calls complete_with_usage() with
     structured system/user messages. Used by cloud backends (Anthropic, OpenAI).
   Path C (fallback): calls complete() if complete_with_usage is missing.
@@ -34,8 +34,8 @@ class LLMBackend(Protocol):
     """Structural protocol for LLM backend implementations.
 
     Required attributes:
-        requires_prompt_formatting: If True, the router pre-formats the
-            prompt before calling complete(). If False, the router calls
+        requires_prompt_formatting: If True, the router calls
+            complete_chat() (Path A above). If False, it calls
             complete_with_usage() with separate system/user messages.
 
     Optional attributes (checked via getattr with defaults):

@@ -217,13 +217,13 @@ def test_a_provider_with_its_own_file_and_no_style_is_marked_for_its_backend(llm
     ],
     ids=["default", "typo", "own-style", "root-style", "provider-style", "served"],
 )
-def test_no_style_warning_when_the_format_is_right_or_unused(llm_json, unstyled, payload, profile) -> None:
+def test_no_mark_when_the_format_is_right_or_unused(llm_json, unstyled, payload, profile) -> None:
     llm_json(payload)
     assert unstyled(load_llm_config(profile_override=profile)) == []
 
 
-def test_the_warning_is_about_the_model_the_backend_loads(llm_json, unstyled, monkeypatch, tmp_path) -> None:
-    """llama.cpp loads model_path, transformers model_base: comparing or naming the other one is a false warning."""
+def test_the_mark_is_about_the_model_the_backend_loads(llm_json, unstyled, monkeypatch, tmp_path) -> None:
+    """llama.cpp loads model_path, transformers model_base: comparing or naming the other one is a false mark."""
     session = load_llm_config(profile_override=_profile("chatml"))
     session = dataclasses.replace(session, model_path=str(tmp_path / "sess.gguf"))
     monkeypatch.chdir(tmp_path)
@@ -259,7 +259,7 @@ def test_the_model_base_is_named_when_there_is_no_file() -> None:
     assert _model_loaded(LLMConfig(model_base="mine", model_path=""), "llama_cpp") == "mine"
 
 
-def test_a_transformers_profile_with_only_a_file_runs_the_default_model_unwarned(llm_json, unstyled) -> None:
+def test_a_transformers_profile_with_only_a_file_runs_the_default_model_unmarked(llm_json, unstyled) -> None:
     llm_json({"profiles": {"mine": {"backend": "pytorch", "model_path": "/m/unread.gguf"}}})
     assert unstyled(load_llm_config(profile_override="mine")) == []
 
@@ -359,7 +359,7 @@ def test_a_fallback_whose_file_is_missing_loads_nothing_else(llm_json, monkeypat
     assert asked == ["mine"] and loaded == []
 
 
-def test_a_style_chosen_later_ends_the_warning(llm_json, unstyled) -> None:
+def test_a_style_chosen_later_ends_the_mark(llm_json, unstyled) -> None:
     llm_json({"profiles": {"mine": {"model_path": "/m/mine.gguf"}}})
     cfg = load_llm_config(profile_override="mine")
     assert unstyled(dataclasses.replace(cfg, prompt_style="chatml")) == []

@@ -167,6 +167,8 @@ llm-torch = [
     "bitsandbytes>=0.43.0",
     "sentencepiece>=0.2.0",
     "huggingface-hub>=0.24.0",
+    # A tokenizer's chat template runs in Jinja's sandbox (#2106); older releases have known ways out of it.
+    "jinja2>=3.1.6",
 ]
 llm-anthropic = [
     # <1: anthropic 1.0 moved to httpx2 and rejects the httpx client utils/http.py hands it (address check +

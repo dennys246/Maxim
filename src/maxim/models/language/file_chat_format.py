@@ -117,7 +117,8 @@ def carries_both(formatter: Any) -> tuple[bool, str]:
 @dataclass(frozen=True)
 class PromptFormat:
     """How a model in this process is prompted. In-process only, so CC3 does not apply. ``name`` and ``source``
-    (``profile``, ``model_file`` or ``model_file_folded``) are what a sim report says (#2096); ``stop`` is added to the
+    (``profile``, ``model_file`` or ``model_file_folded``; a tokenizer's template counts as the model file's) are what a
+    sim report says (#2096); ``stop`` is added to the
     config's stop words."""
 
     name: str
@@ -136,7 +137,7 @@ def _styled(style: str) -> PromptFormat:
 class _Model:
     """A model as the rules below see it. In-process only, so CC3 does not apply. ``place`` is where its template is
     kept, for messages, and ``missing`` is why ``file`` has none. ``compiled`` turns a template into a formatter called
-    with ``messages=``, whose result has the text as ``.prompt``."""
+    with ``messages=``, whose result has the text as ``.prompt`` (``transformers`` only parses it on the first call)."""
 
     name: str
     file: FileTemplate

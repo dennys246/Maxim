@@ -1952,7 +1952,7 @@ class LLMRouter:
         window = "?" if e.context_window is None else str(e.context_window)
         believed = self._provider_n_ctx(self._providers.get(provider_key, {}))
         warn(
-            "LLM prompt overflows %s's context window: requested %s tokens, server window %s, router belief %s "
+            "LLM prompt overflows %s's context window: requested %s tokens, its window %s, router belief %s "
             "(HTTP %s). Not cooling the provider down. %s",
             provider_key,
             requested,
@@ -2088,7 +2088,7 @@ class LLMRouter:
         kind=="cloud" URL lanes) to opt out of the pre-dispatch estimate gate,
         so reusing that flag at record time silently unmeters real cloud spend.
         """
-        # Path A: backend wants pre-formatted prompt (legacy llama-cpp style)
+        # Path A: an in-process backend. Every shipped one picks its own format; only a stand-in gets a built prompt.
         if getattr(backend, "requires_prompt_formatting", True):
             prompt_cfg = getattr(backend, "cfg", self.cfg)
             limits: dict[str, Any] = {
@@ -2392,7 +2392,9 @@ class LLMRouter:
                 # the next dispatch re-raises it typed. The finally still sets the ready event.
                 self._warmup_failed = True
                 warn("LLM warmup refused: %s", refusal)
-            except PromptStyleUnknown as refusal:  # known only once the model file is read; wait_ready re-raises it
+            except (
+                PromptStyleUnknown
+            ) as refusal:  # known only once the model's template is read; wait_ready re-raises it
                 self._warmup_failed = True
                 self._warmup_refusal = refusal
                 warn("LLM warmup refused: %s. %s", refusal, refusal.fix_hint)
