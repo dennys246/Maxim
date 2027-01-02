@@ -4,7 +4,7 @@
   "min_package_statements": 200,
   "overall": {
     "percent": 80.6,
-    "missing": 22455
+    "missing": 22437
   },
   "packages": {
     "maxim/<root>": {
